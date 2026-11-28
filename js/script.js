@@ -11,7 +11,32 @@
 (function(){
 'use strict';
 
-const SIGNAL_URL='wss://signal-server-aipd.onrender.com';
+// Адрес сигнального сервера. Для локальной отладки можно открыть
+// index.html?server=ws://127.0.0.1:3000 — внешние адреса игнорируются.
+const SIGNAL_URL=(function(){
+  try{
+    const qp=new URLSearchParams(location.search).get('server');
+    if(qp&&/^wss?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(qp))return qp;
+  }catch(e){}
+  return 'wss://signal-server-aipd.onrender.com';
+})();
+
+// ── СЕКРЕТ УСТРОЙСТВА ────────────────────────────────────────────────────────
+// Генерируется один раз и хранится локально. Сервер получает только его хэш,
+// поэтому занять чужой peerId, зная ID, невозможно.
+function getDeviceSecret(){
+  let s=null;
+  try{s=localStorage.getItem('bc_auth_secret');}catch(e){}
+  if(!s||s.length<16){
+    const b=new Uint8Array(32);
+    crypto.getRandomValues(b);
+    let bin='';
+    for(let i=0;i<b.length;i++)bin+=String.fromCharCode(b[i]);
+    s=btoa(bin);
+    try{localStorage.setItem('bc_auth_secret',s);}catch(e){}
+  }
+  return s;
+}
 const A2_MEM=65536,A2_TIME=3,A2_PAR=1;
 const QUICK_EMOJIS=['❤️','👍','😂','🔥','👏','😮','😢','➕'];
 const EXTENDED_EMOJIS=['❤️‍🔥','😁','👎','🥴','👌','😭','😱','💋','🤝','🥰','🤔','🤯','😡','🎉','🤩','🤮','💩','🙏','🕊️','🤡','🥱','😍','🐳','🌚','🌭','💯','⚡','🍌','🏆','💔','😑','🍓','🍾','🖕','😈','😴','🤓','👻','👨‍💻','👀','🎃','🙈','😇','✍️','🤗','🫡','💅','🤪','🗿','🆒','💘','🦄','😘','💊','😎','👾','🤨','🙉','🥺','☠️','💦','🫂','💪','🤧'];
@@ -301,41 +326,25 @@ async function saveToFiles(dataUrlOrBlobId,mimeType,fileName,isBlob){
 function mkId(){let id=localStorage.getItem('bc_my_id');if(!id){const h=()=>Math.random().toString(36).slice(2,6);id=`bc-${h()}-${h()}`;localStorage.setItem('bc_my_id',id);}return id.toLowerCase();}
 const MY_ID=mkId();
 // ── ОЧЕРЕДЬ ОТПРАВКИ (OUTBOX) ──
-let outbox = JSON.parse(localStorage.getItem('kchat_outbox') || '[]');
-function saveOutbox() { localStorage.setItem('kchat_outbox', JSON.stringify(outbox)); }
-
-async function processOutbox() {
-    if (!wsUp || outbox.length === 0) return;
-    const item = outbox[0];
-    try {
-        if (item.type === 'msg') {
-            await sendSingleMsg(item.text, null, item.msgId);
-        } else if (item.type === 'file') {
-            // ФИКС: загружаем blob по fileId = msgId (так сохраняли при офлайн-отправке)
-            const buf = await loadBlob(item.fileId || item.msgId);
-            if(buf){
-              const fileInfo = {
-                blob: new Blob([buf], {type: item.fileInfo.type}),
-                name: item.fileInfo.name,
-                type: item.fileInfo.type,
-                size: item.fileInfo.size
-              };
-              // skipCreate=true: сообщение уже есть в IDB/DOM — не дублируем
-              await sendFileToServer(fileInfo, item.text, item.msgId, true);
-            } else {
-              console.warn('[Outbox] Blob not found for file', item.msgId, '- skipping');
-            }
+// Раньше было две очереди: устаревшая kchat_outbox (которую никто не разбирал)
+// и bc_outbox_v2. Теперь очередь одна — см. _outboxPush/_drainOutbox ниже.
+// Здесь только разовая миграция старых записей.
+function _migrateLegacyOutbox(){
+  try{
+    const legacy=JSON.parse(localStorage.getItem('kchat_outbox')||'[]');
+    if(Array.isArray(legacy)&&legacy.length){
+      for(const it of legacy){
+        if(!it||!it.msgId||!it.target)continue;
+        const base={msgId:it.msgId,peerId:it.target,ts:it.ts||Date.now()};
+        if(it.type==='file'){
+          _outboxPush({...base,type:'file',text:it.text||'',fileBlobId:it.fileId||it.msgId,fileInfo:it.fileInfo||null});
+        }else if(it.type==='msg'&&it.text){
+          _outboxPush({...base,type:'msg',text:it.text});
         }
-        outbox.shift();
-        saveOutbox();
-        // ФИКС: не вызываем _markMsgDelivered — это ложная доставка!
-        // Отправлено на сервер — показываем одну галочку (отправлено)
-        _markMsgSent(item.target, item.msgId);
-        setTimeout(processOutbox, 300);
-    } catch (e) {
-        console.error('Outbox processing error', e);
-        setTimeout(processOutbox, 5000);
+      }
     }
+    localStorage.removeItem('kchat_outbox');
+  }catch(e){}
 }
 $('homeMyId').title=MY_ID+' — нажми чтобы скопировать';
 window.copyMyId=()=>copyToClipboard(MY_ID).then(()=>toast('ID скопирован ✓'));
@@ -381,8 +390,8 @@ function _vib(style='impactLight'){
   }
 }
 const DB_NAME='KChatMessages',STORE_NAME='messages';
-// IDB version 3: добавлен store 'meta' для chats и других метаданных
-const DB_VERSION=3;
+// IDB version 4: добавлен store 'keys' (CryptoKey вместо raw-ключа в localStorage)
+const DB_VERSION=4;
 let db=null;
 let _dbOpenPromise=null;
 
@@ -423,6 +432,9 @@ function openMessagesDB(){
       // NEW в v3: хранилище для метаданных (чаты, настройки и т.д.)
       if(!d.objectStoreNames.contains('meta'))
         d.createObjectStore('meta');
+      // NEW в v4: CryptoKey на каждый чат (неэкспортируемый, без пароля в LS)
+      if(!d.objectStoreNames.contains('keys'))
+        d.createObjectStore('keys');
     };
   });
   return _dbOpenPromise;
@@ -487,19 +499,8 @@ async function _metaPut(key,value){
   });
 }
 
-// ── Stripped ls-backup: убираем бинарные данные перед записью в localStorage ──
-// Это предотвращает QuotaExceededError от фото/видео/голосовых в backup
-function _stripBinaryForBackup(msgs){
-  return msgs.map(m=>{
-    if(!m.media&&!m.voice&&!m.file) return m; // текстовые сообщения — без изменений
-    const stripped={...m};
-    if(m.media?.data){stripped.media={...m.media};delete stripped.media.data;}
-    if(m.voice?.data){stripped.voice={...m.voice};delete stripped.voice.data;}
-    if(m.file?.data){stripped.file={...m.file};delete stripped.file.data;}
-    return stripped;
-  });
-}
-
+// История сообщений хранится ТОЛЬКО в IndexedDB. Раньше здесь был
+// открытый текстовый бэкап в localStorage — убран по требованиям безопасности.
 async function loadMsgs(peerId){
   let idbResult=null,idbOk=false;
   // Попытка 1: IDB (основное хранилище)
@@ -509,33 +510,28 @@ async function loadMsgs(peerId){
     await new Promise(r=>setTimeout(r,120));
     try{ idbResult=await _idbGet(peerId); idbOk=true; }catch(e){ db=null;_dbOpenPromise=null; }
   }
-  const ls=lsGet(`bc_msgs_${peerId}`,null);
+  // Разовая миграция из старого открытого бэкапа (v<=1.0.5).
+  // После переноса в IDB запись удаляется и больше не создаётся.
+  const legacy=lsGet(`bc_msgs_${peerId}`,null);
   if(idbOk){
-    // Защита: если IDB пуст, но ls-backup есть — возвращаем backup
-    if((!idbResult||!idbResult.length)&&ls&&ls.length){
-      // Пишем backup обратно в IDB чтобы починить рассинхронизацию
-      _idbPut(peerId,ls).catch(()=>{});
-      return ls;
+    if((!idbResult||!idbResult.length)&&legacy&&legacy.length){
+      try{ await _idbPut(peerId,legacy); }catch(e){}
+      localStorage.removeItem(`bc_msgs_${peerId}`);
+      return legacy;
     }
+    if(legacy) localStorage.removeItem(`bc_msgs_${peerId}`);
     return idbResult||[];
   }
-  // IDB недоступен — fallback на ls-backup
-  return ls&&ls.length?ls:[];
+  // IDB недоступен — показываем старый бэкап, чтобы не потерять данные в этот раз
+  return legacy&&legacy.length?legacy:[];
 }
 
 async function saveMsgs(peerId,messages){
-  // ls-backup: только структура БЕЗ binary data — не переполняет localStorage quota
-  const lsLimit=200;
-  try{
-    const stripped=_stripBinaryForBackup(messages.slice(-lsLimit));
-    lsSet(`bc_msgs_${peerId}`,stripped);
-  }catch(e){}
-  // Основное хранилище — IDB (хранит всё включая binary data)
   for(let i=0;i<3;i++){
     try{ await _idbPut(peerId,messages); return; }catch(e){ db=null;_dbOpenPromise=null; }
     if(i<2) await new Promise(r=>setTimeout(r,i===0?80:200));
   }
-  // IDB недоступен — ls-backup уже записан выше
+  console.warn('[storage] saveMsgs failed for',peerId);
 }
 
 async function clearMsgs(peerId){
@@ -655,17 +651,67 @@ async function upsertMsg(pid,m){return withChatLock(pid,async()=>{let a=await lo
 
 // ── CRYPTO ──
 const keyCache={};
-async function deriveKey(pwd,peerId){const saltStr=[MY_ID,peerId].sort().join(':');const saltBuf=new Uint8Array(32);const encoded=ENC.encode(saltStr);saltBuf.set(encoded.slice(0,32));const result=await argon2.hash({pass:pwd,salt:saltBuf,time:A2_TIME,mem:A2_MEM,parallelism:A2_PAR,hashLen:32,type:argon2.ArgonType.Argon2id});const key=await crypto.subtle.importKey('raw',result.hash,{name:'AES-GCM'},true,['encrypt','decrypt']);result.hash.fill(0);return key;}
-async function persistKey(pid,key){const raw=await crypto.subtle.exportKey('raw',key);localStorage.setItem(`bc_secret_${pid}`,btoa(String.fromCharCode(...new Uint8Array(raw))));}
-async function loadPersistedKey(pid){const b64=localStorage.getItem(`bc_secret_${pid}`);if(!b64)return null;const raw=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));return crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt','decrypt']);}
+async function deriveKey(pwd,peerId){const saltStr=[MY_ID,peerId].sort().join(':');const saltBuf=new Uint8Array(32);const encoded=ENC.encode(saltStr);saltBuf.set(encoded.slice(0,32));const result=await argon2.hash({pass:pwd,salt:saltBuf,time:A2_TIME,mem:A2_MEM,parallelism:A2_PAR,hashLen:32,type:argon2.ArgonType.Argon2id});const key=await crypto.subtle.importKey('raw',result.hash,{name:'AES-GCM'},false,['encrypt','decrypt']);result.hash.fill(0);return key;}
+
+// Ключ чата хранится в IndexedDB как CryptoKey (неэкспортируемый объект).
+// Раньше здесь в localStorage лежали и сам ключ (base64), и пароль открытым
+// текстом — теперь пароль не сохраняется вообще, а ключ нельзя выгрузить в JS.
+async function persistKey(pid,key){
+  for(let i=0;i<2;i++){
+    try{
+      const d=await openMessagesDB();
+      await new Promise((res,rej)=>{
+        const tx=d.transaction('keys','readwrite');
+        tx.objectStore('keys').put(key,pid);
+        tx.oncomplete=()=>res();
+        tx.onerror=()=>rej(tx.error);
+      });
+      return true;
+    }catch(e){db=null;_dbOpenPromise=null;if(i===0)await new Promise(r=>setTimeout(r,80));}
+  }
+  return false;
+}
+async function loadPersistedKey(pid){
+  // 1) IndexedDB (актуальный формат)
+  try{
+    const d=await openMessagesDB();
+    const key=await new Promise((res,rej)=>{
+      const tx=d.transaction('keys','readonly');
+      const req=tx.objectStore('keys').get(pid);
+      req.onsuccess=()=>res(req.result||null);
+      req.onerror=()=>rej(req.error);
+    });
+    if(key)return key;
+  }catch(e){db=null;_dbOpenPromise=null;}
+  // 2) Разовая миграция старого raw-ключа из localStorage
+  const b64=localStorage.getItem(`bc_secret_${pid}`);
+  if(b64){
+    try{
+      const raw=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
+      const key=await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt','decrypt']);
+      await persistKey(pid,key);
+      localStorage.removeItem(`bc_secret_${pid}`);
+      return key;
+    }catch(e){}
+  }
+  return null;
+}
 async function getKey(pid){if(keyCache[pid])return keyCache[pid];const k=await loadPersistedKey(pid);if(k)keyCache[pid]=k;return k||null;}
-function warmKey(pid){getKey(pid).then(k=>{if(!k){const pwd=localStorage.getItem(`bc_pwd_${pid}`)||sessionStorage.getItem(`bc_pwd_${pid}`);if(pwd)deriveKey(pwd,pid).then(async key=>{keyCache[pid]=key;await persistKey(pid,key);updateSendBtn();}).catch(()=>{});}else updateSendBtn();});}
+function warmKey(pid){getKey(pid).then(()=>updateSendBtn()).catch(()=>{});}
+async function forgetKey(pid){
+  delete keyCache[pid];
+  try{
+    const d=await openMessagesDB();
+    await new Promise((res)=>{const tx=d.transaction('keys','readwrite');tx.objectStore('keys').delete(pid);tx.oncomplete=()=>res();tx.onerror=()=>res();});
+  }catch(e){}
+  try{localStorage.removeItem(`bc_secret_${pid}`);}catch(e){}
+}
 async function encData(data,key){const iv=crypto.getRandomValues(new Uint8Array(12));const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,data);const out=new Uint8Array(12+ct.byteLength);out.set(iv);out.set(new Uint8Array(ct),12);return out.buffer;}
 async function decData(buf,key){const d=new Uint8Array(buf);return crypto.subtle.decrypt({name:'AES-GCM',iv:d.slice(0,12)},key,d.slice(12));}
 let _kmResolve=null,_kmReject=null,_kmPid=null;
-function promptKey(pid){return new Promise((res,rej)=>{_kmResolve=res;_kmReject=rej;_kmPid=pid;loadChats().then(chats=>{const chat=chats.find(c=>c.peerId===pid)||{};$('keyModalTitle').innerHTML=`<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" /> <path d="m21 2-9.6 9.6" /> <circle cx="7.5" cy="15.5" r="5.5" /> </svg> Ключ для «${chat.peerName||pid}»`;});$('keyModalPwd').value='';$('keySpinner').style.display='none';$('keyModalBtn').disabled=false;$('keyModalBtn').textContent='Продолжить';$('keyModalOverlay').classList.add('open');setTimeout(()=>$('keyModalPwd').focus(),300);});}
+function promptKey(pid){return new Promise((res,rej)=>{_kmResolve=res;_kmReject=rej;_kmPid=pid;loadChats().then(chats=>{const chat=chats.find(c=>c.peerId===pid)||{};$('keyModalTitle').innerHTML=`<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" /> <path d="m21 2-9.6 9.6" /> <circle cx="7.5" cy="15.5" r="5.5" /> </svg> Ключ для «${esc(chat.peerName||pid)}»`;});$('keyModalPwd').value='';$('keySpinner').style.display='none';$('keyModalBtn').disabled=false;$('keyModalBtn').textContent='Продолжить';$('keyModalOverlay').classList.add('open');setTimeout(()=>$('keyModalPwd').focus(),300);});}
 $('keyModalPwd')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();submitKeyModal();}});
-window.submitKeyModal=async function(){const pwd=$('keyModalPwd').value;if(pwd.length<16){toast('Пароль должен быть не менее 16 символов','err');return;}$('keySpinner').style.display='flex';$('keyModalBtn').disabled=true;$('keyModalBtn').textContent='Вычисление…';try{const key=await deriveKey(pwd,_kmPid);keyCache[_kmPid]=key;if($('keyModalRemember').checked){localStorage.setItem(`bc_pwd_${_kmPid}`,pwd);await persistKey(_kmPid,key);}else sessionStorage.setItem(`bc_pwd_${_kmPid}`,pwd);$('keyModalOverlay').classList.remove('open');if(_kmResolve){_kmResolve(key);_kmResolve=null;}updateSendBtn();}catch(e){toast('Ошибка вычисления ключа','err');$('keySpinner').style.display='none';$('keyModalBtn').disabled=false;$('keyModalBtn').textContent='Продолжить';}};
+window.submitKeyModal=async function(){const pwd=$('keyModalPwd').value;if(pwd.length<16){toast('Пароль должен быть не менее 16 символов','err');return;}$('keySpinner').style.display='flex';$('keyModalBtn').disabled=true;$('keyModalBtn').textContent='Вычисление…';try{const key=await deriveKey(pwd,_kmPid);keyCache[_kmPid]=key;localStorage.removeItem(`bc_pwd_${_kmPid}`);sessionStorage.removeItem(`bc_pwd_${_kmPid}`);if($('keyModalRemember').checked){await persistKey(_kmPid,key);}$('keyModalOverlay').classList.remove('open');if(_kmResolve){_kmResolve(key);_kmResolve=null;}updateSendBtn();_resolvePendingFileMeta(_kmPid).catch(()=>{});}catch(e){toast('Ошибка вычисления ключа','err');$('keySpinner').style.display='none';$('keyModalBtn').disabled=false;$('keyModalBtn').textContent='Продолжить';}};
 window.cancelKeyModal=function(){$('keyModalOverlay').classList.remove('open');if(_kmReject){_kmReject(new Error('cancelled'));_kmReject=null;}};
 async function ensureKey(pid){let key=await getKey(pid);if(key)return key;return promptKey(pid);}
 
@@ -788,75 +834,124 @@ function wsReconnectDelay(attempt) {
   return Math.round(scaled - jitter + Math.random() * jitter * 2);
 }
 
-// ── ОПТИМИЗАЦИЯ 3: Persistent Outbox ────────────────────────────────────────
-// Дурабельная очередь исходящих сообщений в localStorage (bc_outbox_v2).
-// При отсутствии соединения сообщение сохраняется в очередь и
-// автоматически отправляется при reconnect. Переживает reload страницы.
+// ── Persistent Outbox (единая очередь) ───────────────────────────────────────
+// Поддерживает: msg, media, file, voice, sticker, video_note.
+// Метаданные — в localStorage, сами бинарные данные — в IndexedDB ('blobs').
 const OUTBOX_KEY = 'bc_outbox_v2';
-// ГАРАНТИРОВАННАЯ ДОСТАВКА: TTL увеличен до 30 дней (аналог Telegram)
-// Раньше было 5 минут — сообщения терялись если пользователь был офлайн больше 5 минут
 const OUTBOX_TTL = 30 * 24 * 60 * 60 * 1000; // 30 дней
+const OUTBOX_MAX = 200;
 function _outboxLoad() {
   const now = Date.now();
-  const items = lsGet(OUTBOX_KEY, []);
-  return items.filter(x => x && x.ts && (now - x.ts) < OUTBOX_TTL);
+  return lsGet(OUTBOX_KEY, []).filter(x => x && x.ts && (now - x.ts) < OUTBOX_TTL);
 }
 function _outboxSave(items) {
-  try { lsSet(OUTBOX_KEY, items); } catch(e) {}
+  try { lsSet(OUTBOX_KEY, items.slice(-OUTBOX_MAX)); } catch(e) {}
 }
 function _outboxPush(item) {
   const items = _outboxLoad();
   if (!items.some(x => x.msgId === item.msgId)) {
-    items.push({ ...item, ts: Date.now() });
+    items.push({ ...item, ts: item.ts || Date.now() });
     _outboxSave(items);
   }
 }
 function _outboxRemove(msgId) {
-  const items = _outboxLoad().filter(x => x.msgId !== msgId);
-  _outboxSave(items);
+  _outboxSave(_outboxLoad().filter(x => x.msgId !== msgId));
 }
-// ГАРАНТИРОВАННАЯ ДОСТАВКА: _drainOutbox поддерживает все типы сообщений: msg, media, voice, sticker
-async function _drainOutbox() {
-  if (!wsUp) return;
-  const items = _outboxLoad();
-  if (!items.length) return;
-  const remaining = [];
-  for (const item of items) {
-    if (!wsUp) { remaining.push(item); continue; }
-    try {
-      const key = await getKey(item.peerId);
-      if (!key) { remaining.push(item); continue; }
-      let env;
-      if (item.type === 'voice') {
-        // Голосовое сообщение
-        env = { type: 'voice', id: item.msgId, text: '', ts: item.ts, replyTo: item.replyTo || null, forwarded: false,
-          voice: { data: item.voiceData, waveform: item.waveform }, voiceDuration: item.duration };
-      } else if (item.type === 'sticker') {
-        // Стикер
-        env = { type: 'sticker', id: item.msgId, sticker: item.emoji, ts: item.ts, replyTo: item.replyTo || null };
-      } else if (item.type === 'media') {
-        // Медиа (фото)
-        env = { type: 'media', id: item.msgId, text: item.text || '', ts: item.ts, replyTo: item.replyTo || null, forwarded: false,
-          media: item.media, caption: item.caption || '' };
-      } else if (item.type === 'video_note') {
-        // Видео-кружок: загружаем blob из IDB и отправляем через sendFileToServer
-        const vnBuf = await loadBlob(item.videoBlobId);
-        if (!vnBuf) { remaining.push(item); continue; }
-        const vnBlob = new Blob([vnBuf], {type: item.videoMime || 'video/webm'});
-        const vnFileInfo = { blob: vnBlob, name: item.msgId+'.webm', type: item.videoMime||'video/webm', size: vnBuf.byteLength, isVideoNote: true, durSec: item.durSec, replyTo: item.replyTo };
-        // Отправляем через sendFileToServer с skipCreate=true (сообщение уже есть в IDB)
-        sendFileToServer(vnFileInfo, '', item.msgId, true).catch(()=>{ remaining.push(item); });
-        continue; // Не добавляем в remaining — sendFileToServer сам уберёт из outbox при успехе
-      } else {
-        // Обычное текстовое сообщение
-        env = { type: 'msg', id: item.msgId, text: item.text, ts: item.ts, replyTo: item.replyTo || null, forwarded: false };
-      }
-      const enc = await encData(ENC.encode(JSON.stringify(env)), key);
-      wsSend({ type: 'send-msg', target: item.peerId, msgId: item.msgId, payload: payloadToB64(enc) });
-      _markMsgSent(item.peerId, item.msgId);
-    } catch(e) { remaining.push(item); }
+// Разовая миграция старой очереди (после инициализации всех констант).
+try { _migrateLegacyOutbox(); } catch (e) {}
+
+function _blobToDataURL(buf, mime){
+  return new Promise(res=>{
+    try{
+      const r=new FileReader();
+      r.onload=()=>res(r.result);
+      r.onerror=()=>res(null);
+      r.readAsDataURL(new Blob([buf],{type:mime||'application/octet-stream'}));
+    }catch(e){res(null);}
+  });
+}
+
+// Возвращает true, если элемент удалось отправить (тогда его убирают из очереди).
+async function _sendOutboxItem(item) {
+  const pid = item.peerId;
+  if (!pid) return true;
+
+  if (item.type === 'video_note') {
+    const buf = await loadBlob(item.videoBlobId);
+    if (!buf) return false;
+    const fileInfo = {
+      blob: new Blob([buf], {type: item.videoMime || 'video/webm'}),
+      name: item.msgId + '.webm', type: item.videoMime || 'video/webm',
+      size: buf.byteLength, isVideoNote: true, durSec: item.durSec || 0, replyTo: item.replyTo || null
+    };
+    await sendFileToServer(fileInfo, '', item.msgId, true);
+    return true;
   }
-  _outboxSave(remaining);
+
+  if (item.type === 'file') {
+    const buf = item.fileBlobId ? await loadBlob(item.fileBlobId) : null;
+    if (!buf) return false;
+    const info = item.fileInfo || {};
+    const fileInfo = {
+      blob: new Blob([buf], {type: info.type || 'application/octet-stream'}),
+      name: info.name || 'file', type: info.type || 'application/octet-stream', size: buf.byteLength
+    };
+    await sendFileToServer(fileInfo, item.text || '', item.msgId, true);
+    return true;
+  }
+
+  const key = await getKey(pid);
+  if (!key) return false;
+
+  let env = null;
+  if (item.type === 'voice') {
+    const buf = item.voiceBlobId ? await loadBlob(item.voiceBlobId) : null;
+    if (!buf) return false;
+    const dataURL = await _blobToDataURL(buf, 'audio/webm');
+    if (!dataURL) return false;
+    env = { type: 'voice', id: item.msgId, text: '', ts: item.ts, replyTo: item.replyTo || null, forwarded: false,
+      voice: { data: dataURL, waveform: item.waveform || [] }, voiceDuration: item.duration || 0 };
+  } else if (item.type === 'sticker') {
+    env = { type: 'sticker', id: item.msgId, sticker: item.emoji, ts: item.ts, replyTo: item.replyTo || null };
+  } else if (item.type === 'media') {
+    let media = item.media;
+    if (!media && item.mediaBlobId) {
+      const buf = await loadBlob(item.mediaBlobId);
+      if (!buf) return false;
+      const dataURL = await _blobToDataURL(buf, item.mediaType || 'image/jpeg');
+      if (!dataURL) return false;
+      media = { type: item.mediaType || 'image/jpeg', data: dataURL };
+    }
+    if (!media) return false;
+    env = { type: 'media', id: item.msgId, text: item.text || '', ts: item.ts, replyTo: item.replyTo || null,
+      forwarded: false, media, caption: item.caption || item.text || '' };
+  } else {
+    env = { type: 'msg', id: item.msgId, text: item.text || '', ts: item.ts, replyTo: item.replyTo || null, forwarded: false };
+  }
+
+  const enc = await encData(ENC.encode(JSON.stringify(env)), key);
+  wsSend({ type: 'send-msg', target: pid, msgId: item.msgId, payload: payloadToB64(enc) });
+  return true;
+}
+
+let _drainOutboxRunning = false;
+async function _drainOutbox() {
+  if (!wsUp || _drainOutboxRunning) return;
+  _drainOutboxRunning = true;
+  try {
+    for (const item of _outboxLoad()) {
+      if (!wsUp) break;
+      let ok = false;
+      try { ok = await _sendOutboxItem(item); }
+      catch (e) { console.warn('[Outbox] send failed', item.msgId, e && e.message); }
+      if (ok) {
+        _outboxRemove(item.msgId);
+        _markMsgSent(item.peerId, item.msgId);
+      }
+    }
+  } finally {
+    _drainOutboxRunning = false;
+  }
 }
 
 // ── ОПТИМИЗАЦИЯ 5: wsSend с буферизацией ────────────────────────────────────
@@ -970,7 +1065,9 @@ function _flushAllPendingAcks(){
 
 let _wsLock = false;
 let _lastPong = Date.now();
+let _authFailed = false;
 function ensureWS(){
+  if(_authFailed) return;
   if(_wsLock) return;
   if(ws&&(ws.readyState===WebSocket.OPEN||ws.readyState===WebSocket.CONNECTING))return;
   
@@ -1003,12 +1100,13 @@ function ensureWS(){
     clearTimeout(connTimeout);
     _wsLock = false;
     wsUp=true;wsRetry=0;
+    _lastPong = Date.now(); // не считаем старый pong актуальным после reconnect
     // ОБНОВЛЕНИЕ ЗАГОЛОВКА (как в Telegram):
     // Подключились — возвращаем 'K-Chat' и зелёный индикатор
     _stopConnDots();
     updateBar();
-    // ОПТИМИЗАЦИЯ: Используем 'auth' вместо 'register' для единообразия с сервером
-    ws.send(encodeMessage({type:'auth',id:MY_ID}));
+    // Аутентификация по секрету устройства (сервер хранит только SHA-256)
+    ws.send(encodeMessage({type:'auth',id:MY_ID,secret:getDeviceSecret()}));
     updateSendBtn();
     if(activePid)wsSend({type:'query-presence',target:activePid});
     // ГАРАНТИРОВАННАЯ ДОСТАВКА: processOutbox() удалён здесь
@@ -1224,6 +1322,38 @@ async function finalizeUploadUI(fileId,pid){
   }
 }
 
+// ── МЕТАДАННЫЕ ФАЙЛОВ (E2EE) ────────────────────────────────────────────────
+// Имя, MIME, подпись и превью файла больше не уходят на сервер открытым
+// текстом: они шифруются ключом чата и кладутся в поле name как "K1:<base64>".
+// Сервер видит только непрозрачную строку.
+const FILE_META_PREFIX='K1:';
+async function encryptFileMeta(key,meta){
+  try{
+    const enc=await encData(ENC.encode(JSON.stringify(meta)),key);
+    return FILE_META_PREFIX+arrayBufferToBase64(enc);
+  }catch(e){return '';}
+}
+async function decryptFileMeta(name,key){
+  if(typeof name!=='string'||!name.startsWith(FILE_META_PREFIX)||!key)return null;
+  try{
+    const buf=base64ToArrayBuffer(name.slice(FILE_META_PREFIX.length));
+    const meta=JSON.parse(DEC.decode(await decData(buf,key)));
+    return (meta&&typeof meta==='object')?meta:null;
+  }catch(e){return null;}
+}
+function _fileMetaFields(meta,fallback){
+  const f=fallback||{};
+  return {
+    name:(meta&&typeof meta.n==='string'&&meta.n)?meta.n:(f.name||'Файл'),
+    mime:(meta&&typeof meta.m==='string'&&meta.m)?meta.m:(f.mime||'application/octet-stream'),
+    caption:(meta&&typeof meta.c==='string')?meta.c:(f.caption||''),
+    thumb:(meta&&typeof meta.t==='string')?meta.t:(f.thumb||''),
+    vnote:!!(meta&&meta.v),
+    durSec:Number(meta&&meta.d)||0,
+    replyTo:(meta&&meta.r)||f.replyTo||null
+  };
+}
+
 // ── ФАЙЛОВЫЙ ПРОТОКОЛ ──
 const fileTransfers=new Map();
 const storeAckWaiters=new Map();
@@ -1322,7 +1452,14 @@ async function sendFileToServer(fileInfo,caption,msgIdFromCaller,skipCreate){
   // Получатель увидит превью ТОЛЬКО после полной 100% загрузки всех чанков на сервер
   const thumb = await generateThumb(fileInfo).catch(()=>'');
 
-  wsSend({type:'store-file-header',fileId,recipientId:targetPid,name:fileInfo.name,size:fileInfo.size,mimeType:fileInfo.type,totalChunks,caption:caption||'',thumb:thumb||'',ts});
+  // Шифруем метаданные файла (имя, тип, подпись, превью) ключом чата.
+  const encName = await encryptFileMeta(key, {
+    n: fileInfo.name, m: fileInfo.type, c: caption || '', t: thumb || '',
+    v: fileInfo.isVideoNote ? 1 : 0, d: fileInfo.durSec || 0, r: fileInfo.replyTo || null
+  });
+  wsSend({type:'store-file-header',fileId,recipientId:targetPid,
+    name:encName||fileInfo.name,size:fileInfo.size,mimeType:'application/octet-stream',
+    totalChunks,caption:'',thumb:'',ts});
   // Запоминаем кому отправлен файл — нужно для file-delivered → ✔✔
   _fileSentToPeer.set(fileId, targetPid);
   // Сохраняем в localStorage — пережить перезагрузку страницы
@@ -1400,73 +1537,109 @@ async function sendFileToServer(fileInfo,caption,msgIdFromCaller,skipCreate){
 
 // ИСПРАВЛЕНИЕ: handleFileAvailable — строгая проверка дублей + правильный unread
 // ИСПРАВЛЕНИЕ: thumb показывается ТОЛЬКО после полной 100% загрузки файла отправителем
+// handleFileAvailable возвращает true, если событие можно подтвердить (ack-event).
+// false — если метаданные зашифрованы, а ключа ещё нет: событие останется в
+// очереди сервера и придёт снова после ввода пароля.
 async function handleFileAvailable(msg){
-  const{fileId,senderId,name,size,mimeType,totalChunks,caption,ts,thumb,chunksReady}=msg;
-  if(senderId===MY_ID)return;
+  const fileId=msg.fileId;
+  const senderId=(msg.senderId||'').toLowerCase();
+  const size=msg.size,totalChunks=msg.totalChunks,chunksReady=msg.chunksReady||0,ts=msg.ts;
+  const rawName=typeof msg.name==='string'?msg.name:'';
+  if(senderId===MY_ID)return true;
   const ct=loadContacts().find(c=>c.id===senderId);
   await getOrCreateChat(senderId,ct?.name,ct?.avatar);
+
+  const key=await getKey(senderId);
+  const isEncrypted=rawName.startsWith(FILE_META_PREFIX);
+  const meta=await decryptFileMeta(rawName,key);
+
+  // Ключа нет — показываем заглушку и НЕ подтверждаем событие, чтобы сервер
+  // прислал его ещё раз после того, как пользователь введёт пароль.
+  if(isEncrypted&&!meta){
+    const existingPending=(await loadMsgs(senderId)).find(m=>m.id===fileId);
+    if(!existingPending){
+      const ph={
+        id:fileId,text:'',type:'recv',time:new Date(ts||Date.now()).toISOString(),
+        reactions:{},edited:false,replyTo:null,delivered:true,forwarded:false,_metaPending:true,
+        fileAvailable:{name:'Зашифрованный файл',size,mimeType:'application/octet-stream',totalChunks,senderId,thumb:'',chunksReady,_encName:rawName}
+      };
+      await upsertMsg(senderId,ph);
+      await updateChat(senderId,{lastMsg:'Зашифрованный файл',lastMsgTime:new Date(ph.time).getTime()});
+      if(currentScreen==='scr-chat'&&activePid===senderId){
+        if(!document.querySelector(`.msg-row[data-msgid="${fileId}"]`))appendOrReloadMsg(senderId,ph);
+      }
+    }
+    return false;
+  }
+
+  const f=_fileMetaFields(meta,{name:rawName,mime:msg.mimeType,caption:msg.caption,thumb:msg.thumb});
+  // Совместимость со старыми видео-кружками (до шифрования метаданных):
+  // имя начиналось с '__vnote__', а длительность лежала в caption-JSON.
+  if(!meta&&rawName.startsWith(VN_FILE_PREFIX)){
+    f.vnote=true;
+    f.mime=msg.mimeType||'video/webm';
+    try{const legacy=JSON.parse(msg.caption||'{}');f.durSec=legacy.durSec||0;f.replyTo=legacy.replyTo||null;}catch(e){}
+  }
+
   const existing=await loadMsgs(senderId);
   const existingMsg=existing.find(m=>m.id===fileId);
   if(existingMsg){
-    // Дубль — проверяем: пришёл обновлённый file-available с thumb (файл загрузился полностью)?
-    if(thumb && existingMsg.fileAvailable && !existingMsg.fileAvailable.thumb){
-      // Обновляем thumb и chunksReady в существующем сообщении
+    // Дубль: если раньше метаданные не расшифровались — обновляем запись.
+    if(existingMsg._metaPending&&meta){
       await withChatLock(senderId,async()=>{
         const msgs=await loadMsgs(senderId);
         const idx=msgs.findIndex(m=>m.id===fileId);
-        if(idx!==-1&&msgs[idx].fileAvailable){
-          msgs[idx].fileAvailable.thumb=thumb;
-          msgs[idx].fileAvailable.chunksReady=chunksReady||totalChunks;
+        if(idx!==-1){
+          const m=msgs[idx];
+          m._metaPending=false;
+          m.text=f.caption;
+          m.voiceDuration=f.durSec||m.voiceDuration||0;
+          m.replyTo=f.replyTo||m.replyTo||null;
+          m.videoMime=f.mime;
+          if(m.fileAvailable){
+            m.fileAvailable.name=f.name;
+            m.fileAvailable.mimeType=f.mime;
+            m.fileAvailable.thumb=f.thumb;
+            m.fileAvailable.chunksReady=chunksReady||totalChunks;
+          }
           await saveMsgs(senderId,msgs);
         }
       });
-      // Перерисовываем сообщение в DOM чтобы показать миниатюру
       if(currentScreen==='scr-chat'&&activePid===senderId){
-        const updatedMsgs=await loadMsgs(senderId);
-        const updatedMsg=updatedMsgs.find(m=>m.id===fileId);
-        if(updatedMsg){
-          const existingRow=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);
-          if(existingRow)(existingRow.closest('.msg-row-outer')||existingRow).replaceWith(buildRow(updatedMsg));
-          else appendOrReloadMsg(senderId,updatedMsg);
+        const updated=(await loadMsgs(senderId)).find(m=>m.id===fileId);
+        if(updated){
+          const row=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);
+          if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));
+          else appendOrReloadMsg(senderId,updated);
         }
       }
-      return;
+      return true;
     }
-    // Дубль без изменений — только обновляем DOM если нужно, счётчик НЕ трогаем
     if(currentScreen==='scr-chat'&&activePid===senderId){
       const existingRow=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);
-      if(!existingRow){
-        const placeholderMsg=existing.find(m=>m.id===fileId);
-        if(placeholderMsg)appendOrReloadMsg(senderId,placeholderMsg);
-      }
+      if(!existingRow){const pm=existing.find(m=>m.id===fileId);if(pm)appendOrReloadMsg(senderId,pm);}
     }
-    return;
+    return true;
   }
 
-  // ── Детект видео-кружка ──
-  // Имя файла начинается с '__vnote__' — это видео-кружок, отправленный через чанковый протокол
-  if(name&&name.startsWith(VN_FILE_PREFIX)){
-    let vnMeta={durSec:0,videoMime:mimeType||'video/webm',replyTo:null};
-    try{ if(caption) vnMeta={...vnMeta,...JSON.parse(caption)}; }catch(e){}
-    // НЕ скачиваем автоматически — показываем кнопку скачивания (как у файлов)
+  // ── Видео-кружок ──
+  if(f.vnote){
     const vnMsg={
       id:fileId,text:'',type:'recv',
       time:new Date(ts||Date.now()).toISOString(),
-      reactions:{},edited:false,replyTo:vnMeta.replyTo||null,
+      reactions:{},edited:false,replyTo:f.replyTo||null,
       delivered:true,forwarded:false,
-      videoNote:true,voiceDuration:vnMeta.durSec||0,voiceListened:false,
-      videoMime:vnMeta.videoMime||mimeType||'video/webm',
+      videoNote:true,voiceDuration:f.durSec||0,voiceListened:false,
+      videoMime:f.mime||'video/webm',
       // videoBlobId будет установлен после скачивания
       _vnPending:true,_vnFileId:fileId,_vnSenderId:senderId,
-      _vnSize:size,_vnTotalChunks:totalChunks,
+      _vnSize:size,_vnTotalChunks:totalChunks
     };
     await upsertMsg(senderId,vnMsg);
     await updateChat(senderId,{lastMsg:'Видео-кружок',lastMsgTime:new Date(vnMsg.time).getTime()});
     if(currentScreen==='scr-chat'&&activePid===senderId){
-      const existingRow=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);
-      if(!existingRow)appendOrReloadMsg(senderId,vnMsg);
+      if(!document.querySelector(`.msg-row[data-msgid="${fileId}"]`))appendOrReloadMsg(senderId,vnMsg);
     }else{
-      // ИСПРАВЛЕНИЕ: атомарный инкремент unread через withChatLock
       let _vnToastName;
       await withChatLock(senderId, async () => {
         const chats = await loadChats();
@@ -1476,19 +1649,20 @@ async function handleFileAvailable(msg){
       });
       toast(`${_vnToastName || senderId}: Видео-кружок`);
     }
-    return;
+    return true;
   }
 
-  // ИСПРАВЛЕНИЕ: thumb сохраняется каким пришёл — если пустой (файл ещё загружается), миниатюра не покажется.
-  // Когда файл загрузится полностью, сервер пришлёт повторный file-available с thumb — обрабатывается выше.
-  const placeholderMsg={id:fileId,text:caption||'',type:'recv',time:new Date(ts||Date.now()).toISOString(),reactions:{},edited:false,replyTo:null,delivered:true,forwarded:false,fileAvailable:{name,size,mimeType,totalChunks,senderId,thumb:thumb||'',chunksReady:chunksReady||0}};
+  // ── Обычный файл ──
+  const placeholderMsg={
+    id:fileId,text:f.caption,type:'recv',time:new Date(ts||Date.now()).toISOString(),
+    reactions:{},edited:false,replyTo:null,delivered:true,forwarded:false,
+    fileAvailable:{name:f.name,size,mimeType:f.mime,totalChunks,senderId,thumb:f.thumb,chunksReady:chunksReady||0,_encName:rawName}
+  };
   await upsertMsg(senderId,placeholderMsg);
-  await updateChat(senderId,{lastMsg:`${name}`,lastMsgTime:new Date(placeholderMsg.time).getTime()});
+  await updateChat(senderId,{lastMsg:`${f.name}`,lastMsgTime:new Date(placeholderMsg.time).getTime()});
   if(currentScreen==='scr-chat'&&activePid===senderId){
-    const existingRow=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);
-    if(!existingRow)appendOrReloadMsg(senderId,placeholderMsg);
+    if(!document.querySelector(`.msg-row[data-msgid="${fileId}"]`))appendOrReloadMsg(senderId,placeholderMsg);
   }else{
-    // ИСПРАВЛЕНИЕ: атомарный инкремент unread через withChatLock
     let _faToastName;
     await withChatLock(senderId, async () => {
       const chats = await loadChats();
@@ -1496,7 +1670,46 @@ async function handleFileAvailable(msg){
       _faToastName = chat?.peerName || senderId;
       await updateChat(senderId, { unread: (chat?.unread || 0) + 1 });
     });
-    toast(`${_faToastName || senderId}: ${name}`);
+    toast(`${_faToastName || senderId}: ${f.name}`);
+  }
+  return true;
+}
+
+// Расшифровывает метаданные файлов, которые пришли без ключа (после ввода пароля).
+async function _resolvePendingFileMeta(pid){
+  const key=await getKey(pid); if(!key)return;
+  const changedIds=[];
+  await withChatLock(pid,async()=>{
+    const msgs=await loadMsgs(pid);
+    for(const m of msgs){
+      if(!m._metaPending)continue;
+      const enc=(m.fileAvailable&&(m.fileAvailable._encName||m.fileAvailable.name))||'';
+      const meta=await decryptFileMeta(enc,key);
+      if(!meta)continue;
+      const f=_fileMetaFields(meta,{name:'Файл',mime:'application/octet-stream'});
+      m._metaPending=false;
+      m.text=f.caption;
+      m.voiceDuration=f.durSec||m.voiceDuration||0;
+      m.replyTo=f.replyTo||m.replyTo||null;
+      m.videoMime=f.mime;
+      if(m.fileAvailable){
+        m.fileAvailable.name=f.name;
+        m.fileAvailable.mimeType=f.mime;
+        m.fileAvailable.thumb=f.thumb;
+        m.fileAvailable._encName=enc;
+      }
+      changedIds.push(m.id);
+    }
+    if(changedIds.length)await saveMsgs(pid,msgs);
+  });
+  if(changedIds.length&&currentScreen==='scr-chat'&&activePid===pid){
+    const msgs=await loadMsgs(pid);
+    for(const id of changedIds){
+      const m=msgs.find(x=>x.id===id);
+      if(!m)continue;
+      const row=document.querySelector(`.msg-row[data-msgid="${id}"]`);
+      if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(m));
+    }
   }
 }
 
@@ -1525,6 +1738,17 @@ async function downloadFileFromServer(fileId,senderId){
     ft.state = 'downloading';
     ft.retries = 0;
   }
+  // Имя/тип/подпись уже сохранены в сообщении (расшифрованы при file-available).
+  try{
+    const stored=(await loadMsgs(senderId)).find(m=>m.id===fileId);
+    if(stored&&stored.fileAvailable){
+      ft.name=stored.fileAvailable.name;
+      ft.mimeType=stored.fileAvailable.mimeType;
+      ft.caption=stored.text||'';
+      ft.thumb=stored.fileAvailable.thumb||'';
+      ft.ts=stored.time?new Date(stored.time).getTime():Date.now();
+    }
+  }catch(e){}
   
   // ФИКС: Если мы уже что-то скачали, запрашиваем с нужного индекса
   const fromIndex = ft._lastReceivedIndex !== undefined ? ft._lastReceivedIndex + 1 : (ft.received || 0);
@@ -1588,7 +1812,12 @@ async function handleFileDataHeader(msg){
   }
 
   if(ft.received === undefined) ft.received = 0;
-  ft.name=name;ft.size=size;ft.mimeType=mimeType;ft.caption=caption;ft.ts=ts;ft.senderId=senderId;
+  // Метаданные приходят зашифрованными: расшифровываем ключом чата.
+  const meta=await decryptFileMeta(name,ft.key);
+  const f=_fileMetaFields(meta,{name:ft.name||name,mime:ft.mimeType||mimeType,caption:ft.caption||caption});
+  ft.name=f.name;ft.size=size;ft.mimeType=f.mime;ft.caption=f.caption;ft.ts=ts;ft.senderId=senderId;
+  if(f.durSec)ft._vnDur=f.durSec;
+  if(f.thumb)ft.thumb=f.thumb;
   ft._resumeFromIndex=fromIndex||0;
   ft._chunksReady=chunksReady||totalChunks;
   
@@ -1707,7 +1936,7 @@ async function assembleFile(fileId){
         _readReceiptSent:true,
       };
       // Восстанавливаем durSec из caption
-      try{const meta=JSON.parse(ft.caption||'{}');if(meta.durSec)finalMsg.voiceDuration=meta.durSec;}catch(e){}
+      try{if(ft._vnDur)finalMsg.voiceDuration=ft._vnDur;}catch(e){}
       await upsertMsg(ft.senderId,finalMsg);
       await updateChat(ft.senderId,{lastMsg:'Видео-кружок',lastMsgTime:new Date(finalMsg.time).getTime()});
       if(currentScreen==='scr-chat'&&activePid===ft.senderId){
@@ -2021,6 +2250,16 @@ async function syncDeliveredStatuses(){if(!activePid)return;const msgs=await loa
 
 const online={};
 
+// Подписка на presence только по своим контактам (+ открытый чат).
+// Сервер больше не рассылает список всех онлайн-пользователей.
+function _sendPresenceSubscriptions(){
+  try{
+    const ids=loadContacts().map(c=>c&&c.id).filter(id=>id&&id!==MY_ID);
+    if(activePid&&activePid!==MY_ID&&!ids.includes(activePid))ids.push(activePid);
+    if(wsUp)wsSend({type:'presence-subscribe',ids:ids.slice(0,500)});
+  }catch(e){}
+}
+
 async function onWS(msg){
   if(msg.type==='incoming-msg'&&msg.from===MY_ID)return;
   
@@ -2029,11 +2268,28 @@ async function onWS(msg){
   const eventId=msg.eventId;
   // НЕ обновляем bc_last_event_id здесь — делаем это в конце каждого case после обработки
   switch(msg.type){
+    case 'auth-failed':
+      // Сервер отклонил секрет устройства: ID занят другим устройством или
+      // локальный секрет потерян. Переподключения прекращаем, показываем диалог.
+      _authFailed=true;
+      try{wsUp=false;if(ws)ws.close();}catch(e){}
+      _stopConnDots();
+      showConfirm({
+        title:'Не удалось войти',
+        text:'Сервер отклонил ключ этого устройства. Если вы не сбрасывали данные браузера — возможно, ваш ID занят другим устройством. Создать новый профиль? Контакты придётся добавить заново.',
+        yesLabel:'Создать новый профиль',
+        noLabel:'Позже',
+        onYes:()=>{try{localStorage.removeItem('bc_my_id');localStorage.removeItem('bc_auth_secret');}catch(e){} location.reload();},
+        onNo:()=>{toast('Вход заблокирован. Перезагрузите страницу после проверки.','err');}
+      });
+      break;
     case 'registered':
       updateSendBtn();
       // ИСПРАВЛЕНИЕ: немедленно сбрасываем "Переподключение..."/"Соединение..." после успешной регистрации.
       // Не ждём presence-reply — сразу показываем текущий статус (как в Telegram).
       updateBar();
+      // Приватность: подписываемся только на статусы своих контактов.
+      _sendPresenceSubscriptions();
       if(activePid) wsSend({type:'query-presence',target:activePid});
       registerPushNotifications().catch(()=>{});
       broadcastLastSeen().catch(()=>{});
@@ -2078,7 +2334,17 @@ async function onWS(msg){
       break;
     case 'presence':setOnline(msg.peerId.toLowerCase(),!!msg.online,true);break;
     case 'presence-reply':setOnline((msg.target||'').toLowerCase(),!!msg.online,false);break;
-    case 'file-available':if(!isContactBlocked((msg.senderId||'').toLowerCase())){await handleFileAvailable(msg);}if(eventId){wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}break;
+    case 'file-available':{
+      const _faFrom=(msg.senderId||'').toLowerCase();
+      let _ackOk=true;
+      if(!isContactBlocked(_faFrom)){
+        // Если метаданные зашифрованы, а ключа нет — handleFileAvailable вернёт
+        // false, и событие останется в очереди сервера до ввода пароля.
+        _ackOk=await handleFileAvailable(msg);
+      }
+      if(eventId&&_ackOk){wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}
+      break;
+    }
     // ОПТИМИЗАЦИЯ 3+4: сервер сообщает сколько чанков уже есть — обновляем UI
     case 'file-chunks-update':{
       const{fileId:cuFileId,chunksReady:cuReady,totalChunks:cuTotal}=msg;
@@ -2202,8 +2468,7 @@ async function onWS(msg){
       }
       // Немедленно пробуем drain pending для этого отправителя (если есть ключ)
       getKey(from).then(k=>{if(k)drainPending(from,k).catch(()=>{});}).catch(()=>{});
-      let key=keyCache[from]||await loadPersistedKey(from);
-      if(!key){const pwd=localStorage.getItem(`bc_pwd_${from}`)||sessionStorage.getItem(`bc_pwd_${from}`);if(pwd){try{key=await deriveKey(pwd,from);keyCache[from]=key;await persistKey(from,key);}catch(e){}}}
+      let key=await getKey(from);
       if(!key){const pending=lsGet(`bc_pending_${from}`,[]);if(!pending.some(p=>p.msgId===msg.msgId))pending.push({msgId:msg.msgId,payload:msg.payload,ts:Date.now()});lsSet(`bc_pending_${from}`,pending);const ct=loadContacts().find(c=>c.id===from);await getOrCreateChat(from,ct?.name,ct?.avatar);const chat=(await loadChats()).find(c=>c.peerId===from);await withChatLock(from, async () => {
         const _chats = await loadChats();
         const _chat = _chats.find(c => c.peerId === from);
@@ -2709,13 +2974,13 @@ window.clearAllData=()=>{ showConfirm({icon:'<svg class=\"lucide-icon lucide\" x
 
 // ── TABS / FAB ──
 let currentTab='chats';
-window.setTab=t=>{currentTab=t;$('tabChats').classList.toggle('active',t==='chats');$('tabGroups').classList.toggle('active',t==='groups');renderChatList();};
+window.setTab=t=>{currentTab=t;const a=$('tabChats'),b=$('tabGroups');if(a)a.classList.toggle('active',t==='chats');if(b)b.classList.toggle('active',t==='groups');renderChatList();};
 let fabOpen=false;
 window.toggleFab=()=>{fabOpen=!fabOpen;$('fabMenu').classList.toggle('open',fabOpen);$('fabMain').classList.toggle('open',fabOpen);};
 function closeFab(){fabOpen=false;$('fabMenu').classList.remove('open');$('fabMain').classList.remove('open');}
 document.addEventListener('click',e=>{if(fabOpen&&!$('fabWrap').contains(e.target))closeFab();});
 window.onNewChat=()=>{closeFab();_openChatAfterSave=true;openAddContact();};
-window.onNewGroup=()=>{closeFab();toast('Создание групп скоро появится','warn');};
+// Группы в клиенте не реализованы — вкладка и пункт меню убраны из UI.
 // ── THROTTLE — ограничиваем частоту scroll-событий в power-save ──────────────
 function _throttle(fn, ms){
   let last=0, raf=null;
@@ -2989,7 +3254,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.0.5.0</span>
+          <span>v1.1.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -3412,11 +3677,8 @@ async function exportAllData(){
       const msgs=await loadMsgs(c.peerId);
       if(msgs.length)data.messages[c.peerId]=msgs;
     }
-    // Ключи шифрования (зашифрованные)
-    for(const k of Object.keys(localStorage)){
-      if(k.startsWith('bc_secret_')||k.startsWith('bc_pwd_'))
-        data.keys[k]=localStorage.getItem(k);
-    }
+    // Ключи шифрования в бэкап не попадают: они хранятся в IndexedDB
+    // как неэкспортируемые CryptoKey и не могут быть выгружены в JSON.
     const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob);
     const a=document.createElement('a');
@@ -3608,10 +3870,7 @@ async function showChatCtx(pid,tx,ty){
         }catch(e){}
         await clearMsgs(pid);
         await deleteChatData(pid);
-        delete keyCache[pid];
-        localStorage.removeItem('bc_pwd_'+pid);
-        localStorage.removeItem('bc_secret_'+pid);
-        sessionStorage.removeItem('bc_pwd_'+pid);
+        await forgetKey(pid);
         if(activePid===''&&document.getElementById('scr-chat')?.classList.contains('active'))goHome();
         toast('Чат удалён');
       }
@@ -3718,6 +3977,7 @@ window.delContact=(i,e)=>{
       list.splice(i,1);
       saveContacts(list);
       renderContacts();
+      _sendPresenceSubscriptions();
       toast('Контакт удалён');
     }
   });
@@ -3731,7 +3991,7 @@ let _openChatAfterSave=false;
 window.openAddContact=()=>{$('newContactId').value='';$('newContactName').value='';$('newContactAvatar').value='👤';document.querySelectorAll('#avatarSelector .icon-btn-sm').forEach(el=>{el.style.borderColor='var(--border)';el.style.background='rgba(0,255,136,.08)';});$('addContactModal').classList.add('open');setTimeout(()=>$('newContactName').focus(),300);};
 window.closeAddContact=()=>{$('addContactModal').classList.remove('open');_openChatAfterSave=false;};
 window.closeAddContactOverlay=e=>{if(e.target===$('addContactModal'))closeAddContact();};
-window.saveContact=async()=>{const name=$('newContactName').value.trim(),id=$('newContactId').value.trim().toLowerCase(),avatar=$('newContactAvatar').value;if(!name){toast('Введите имя','err');return;}if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}contacts.push({name,id,added:Date.now(),avatar});saveContacts(contacts);renderContacts();toast(`«${name}» добавлен`);closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,name,avatar);await renderChatList();openChatById(id);}};
+window.saveContact=async()=>{const name=$('newContactName').value.trim(),id=$('newContactId').value.trim().toLowerCase(),avatar=$('newContactAvatar').value;if(!name){toast('Введите имя','err');return;}if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}contacts.push({name,id,added:Date.now(),avatar});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast(`«${name}» добавлен`);closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,name,avatar);await renderChatList();openChatById(id);}};
 
 // ── SCREENS ──
 let currentScreen='scr-home';
@@ -3941,6 +4201,7 @@ let activePid='',renderedCount=0;
 window.openChatById=async function(pid){
   closeFab();await updateChat(pid,{unread:0,marked:false});resetMsgSearch();exitSelectionMode();goScreen('scr-chat');
   activePid=pid;stopPeerActivity();
+  _sendPresenceSubscriptions();
   const chat=(await loadChats()).find(c=>c.peerId===pid)||{};
   $('peerName').textContent=chat.peerName||pid;
   // ИСПРАВЛЕНИЕ: если WS уже подключён — не запускаем анимацию "Подключение..."
@@ -4013,11 +4274,7 @@ window.forgetPassword=()=>{
     yesLabel:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <circle cx="12" cy="16" r="1" /> <rect width="18" height="12" x="3" y="10" rx="2" /> <path d="M7 10V7a5 5 0 0 1 9.33-2.5" /> </svg> Удалить ключ',
     noLabel:'Отмена',
     onYes:()=>{
-      delete keyCache[activePid];
-      localStorage.removeItem(`bc_pwd_${activePid}`);
-      localStorage.removeItem(`bc_secret_${activePid}`);
-      sessionStorage.removeItem(`bc_pwd_${activePid}`);
-      toast('Ключ удалён');
+      forgetKey(activePid).then(()=>toast('Ключ удалён')).catch(()=>toast('Ключ удалён'));
     }
   });
 };
@@ -4035,7 +4292,7 @@ function compressImage(file,maxWidth,maxHeight,quality){
   return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=e=>{const img=new Image();img.onload=()=>{let w=img.width,h=img.height;if(w>maxWidth||h>maxHeight){const r=Math.min(maxWidth/w,maxHeight/h);w=Math.round(w*r);h=Math.round(h*r);}const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);resolve({dataURL:c.toDataURL('image/jpeg',quality),type:'image/jpeg',name:file.name});};img.onerror=reject;img.src=e.target.result;};reader.onerror=reject;reader.readAsDataURL(file);});}
 
 let pendingFiles=[];
-function updateFilePreview(){const container=$('mediaPreview');if(!pendingFiles.length){$('mediaPreviewContainer').style.display='none';return;}$('mediaPreviewContainer').style.display='flex';const file=pendingFiles[0];if(file.isMedia&&file.type.startsWith('image/')&&file.data)container.innerHTML=`<img class="media-preview-img" src="${file.data}"><span class="media-preview-info"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <rect width="18" height="18" x="3" y="3" rx="2" ry="2" /> <circle cx="9" cy="9" r="2" /> <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /> </svg> ${pendingFiles.length>1?pendingFiles.length+' фото':file.name}</span>`;else if(file.isVideo||file.type.startsWith('video/'))container.innerHTML=`<span style="class="media-preview-file-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" /> <rect x="2" y="6" width="14" height="12" rx="2" /> </svg></span><span class="media-preview-info">${pendingFiles.length>1?pendingFiles.length+' видео':file.name} (${formatSize(file.size)})</span>`;else{const icon=getFileIcon(file.type);container.innerHTML=`<span style="font-size:36px">${icon}</span><span class="media-preview-info">${file.name} (${formatSize(file.size)})</span>`;}}
+function updateFilePreview(){const container=$('mediaPreview');if(!pendingFiles.length){$('mediaPreviewContainer').style.display='none';return;}$('mediaPreviewContainer').style.display='flex';const file=pendingFiles[0];if(file.isMedia&&file.type.startsWith('image/')&&file.data)container.innerHTML=`<img class="media-preview-img" src="${file.data}"><span class="media-preview-info"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <rect width="18" height="18" x="3" y="3" rx="2" ry="2" /> <circle cx="9" cy="9" r="2" /> <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /> </svg> ${pendingFiles.length>1?pendingFiles.length+' фото':esc(file.name)}</span>`;else if(file.isVideo||file.type.startsWith('video/'))container.innerHTML=`<span style="class="media-preview-file-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" /> <rect x="2" y="6" width="14" height="12" rx="2" /> </svg></span><span class="media-preview-info">${pendingFiles.length>1?pendingFiles.length+' видео':esc(file.name)} (${formatSize(file.size)})</span>`;else{const icon=getFileIcon(file.type);container.innerHTML=`<span style="font-size:36px">${icon}</span><span class="media-preview-info">${esc(file.name)} (${formatSize(file.size)})</span>`;}}
 window.clearMediaPreview=()=>{pendingFiles=[];$('mediaPreviewContainer').style.display='none';$('mediaPreview').innerHTML='';};
 
 let processingFiles=false,queueInProgress=false,sendQueue=[];
@@ -4333,11 +4590,28 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
   }
 
   if(!wsUp){
-    // Сохраняем в Outbox для автоматической отправки
-    if(!outbox.some(o=>o.msgId===msgId)){
-        // ФИКС: для файлов сохраняем fileId = msgId (чтобы loadBlob работал при повторной отправке)
-        outbox.push({type:fileInfo?'file':'msg', text, msgId, target: targetPid, fileId: fileInfo?msgId:null, fileInfo: fileInfo?{name:fileInfo.name, type:fileInfo.type, size:fileInfo.size}:null, ts});
-        saveOutbox();
+    // Офлайн: кладём в единую очередь. Бинарные данные — в IndexedDB,
+    // в localStorage остаются только метаданные.
+    try{
+      if(fileInfo&&fileInfo.isMedia){
+        const mediaData=(fileInfo.media&&fileInfo.media.data)||fileInfo.data||'';
+        if(mediaData){
+          const b64=mediaData.replace(/^data:[^,]+,/,'');
+          await saveBlob(msgId+'_media',base64ToArrayBuffer(b64));
+          _outboxPush({type:'media',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,
+            caption:text,mediaType:fileInfo.type||'image/jpeg',mediaBlobId:msgId+'_media'});
+        }else{
+          _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null});
+        }
+      }else if(fileInfo&&fileInfo.blob){
+        await saveBlob(msgId,await readFileAsArrayBuffer(fileInfo.blob));
+        _outboxPush({type:'file',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,
+          fileBlobId:msgId,fileInfo:{name:fileInfo.name,type:fileInfo.type,size:fileInfo.size}});
+      }else{
+        _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null});
+      }
+    }catch(e){
+      _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null});
     }
     _markMsgPending(targetPid, msgId);
     return msgId;
@@ -5350,7 +5624,7 @@ function buildRow(m){
   outer.appendChild(row);
   const bubble=document.createElement('div');bubble.className='bubble';
   if(m.forwarded){const fl=document.createElement('span');fl.className='forwarded-label';fl.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"m15 17 5-5-5-5\" /> <path d=\"M4 18v-2a4 4 0 0 1 4-4h12\" /> </svg> переслано';bubble.appendChild(fl);}
-  if(m.replyTo){const rd=document.createElement('div');rd.className='reply-preview-inline';rd.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M20 20v-7a4 4 0 0 0-4-4H4\" /> <path d=\"M9 14 4 9l5-5\" /> </svg> '+(m.replyTo.text||'').slice(0,50);rd.onclick=async e=>{
+  if(m.replyTo){const rd=document.createElement('div');rd.className='reply-preview-inline';rd.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M20 20v-7a4 4 0 0 0-4-4H4\" /> <path d=\"M9 14 4 9l5-5\" /> </svg> '+esc((m.replyTo.text||'').slice(0,50));rd.onclick=async e=>{
     e.stopPropagation();
     // Закрываем панель стикеров
     const sp=$('stickerPanel');
@@ -5365,6 +5639,14 @@ function buildRow(m){
     // Получатель — плитка Telegram-стиль без пузыря
     bubble.style.cssText='padding:0;background:transparent;border:none;box-shadow:none;overflow:visible;';
     bubble.appendChild(buildFileAvailableCard(m));
+    // Подпись к файлу (пришла внутри зашифрованных метаданных)
+    if(m.text){
+      const tn=document.createElement('span');
+      tn.className='bubble-text';
+      tn.style.cssText='display:block;margin-top:4px;padding:6px 8px;background:rgba(255,255,255,.05);border-radius:12px;font-size:13px';
+      tn.innerHTML=formatText(m.text);
+      bubble.appendChild(tn);
+    }
 
   }else if(m.uploading&&m.file){
     // ОТПРАВИТЕЛЬ — ИДЁТ ЗАГРУЗКА
@@ -6288,7 +6570,7 @@ window.deleteChat=async()=>{
       if(m.file?.blobId)deleteBlob(m.file.blobId);
     }
   }catch(e){}
-  await clearMsgs(pid);await deleteChatData(pid);delete keyCache[pid];localStorage.removeItem(`bc_pwd_${pid}`);localStorage.removeItem(`bc_secret_${pid}`);sessionStorage.removeItem(`bc_pwd_${pid}`);goHome();toast('Чат удалён');}
+  await clearMsgs(pid);await deleteChatData(pid);await forgetKey(pid);goHome();toast('Чат удалён');}
   });
 };
 
@@ -6684,7 +6966,7 @@ async function sendVoiceMessage(dataURL,duration,waveform){
   await upsertMsg(activePid,m);await updateChat(activePid,{lastMsg:'Голосовое',lastMsgTime:ts});appendOrReloadMsg(activePid,m);cancelReply();
   if(!wsUp){
     // ГАРАНТИРОВАННАЯ ДОСТАВКА: Сохраняем в outbox для автоматической отправки при reconnect
-    _outboxPush({msgId,peerId:activePid,type:'voice',voiceData:dataURL,waveform,duration,replyTo:replyTo||null,ts});
+    _outboxPush({msgId,peerId:activePid,type:'voice',voiceBlobId:msgId+'_voice',waveform,duration,replyTo:replyTo||null,ts});
     _markMsgPending(activePid,msgId);
     toast('Голосовое будет отправлено при подключении','warn');
     return;
@@ -7281,7 +7563,13 @@ async function sendVideoNoteMessageBuffer(fileBuffer, durSec, mimeType, blob) {
     }
   },100);
 
-  const vnMeta = JSON.stringify({ durSec, videoMime: mimeType, replyTo: replyTo || null, ts });
+  // Ключ обязателен: без него кружок нельзя отправлять (никакого plaintext-fallback).
+  let vnKey = null;
+  try { vnKey = await ensureKey(activePid); } catch(e) {
+    toast('Нужен ключ шифрования — видео-кружок не отправлен','err');
+    return;
+  }
+
   // АДАПТИВНЫЕ ЧАНКИ ДЛЯ ВИДЕО-КРУЖКА
   const _vnChunkSize = getAdaptiveChunkSize();
   const totalChunks = Math.ceil(fileBuffer.byteLength / _vnChunkSize);
@@ -7295,6 +7583,12 @@ async function sendVideoNoteMessageBuffer(fileBuffer, durSec, mimeType, blob) {
       vnThumb = await generateThumb({type: mimeType, blob: vnBlob}).catch(()=>'');
     }
   } catch(e) {}
+
+  // Метаданные кружка (длительность, reply, превью) — внутри шифрованного конверта.
+  const vnEncName = await encryptFileMeta(vnKey, {
+    n: 'video-note.webm', m: mimeType || 'video/webm', c: '', t: vnThumb,
+    v: 1, d: durSec, r: replyTo || null
+  });
 
   wsSend({type:'get-file-status',fileId});
   const status = await new Promise(resolve=>{
@@ -7311,12 +7605,12 @@ async function sendVideoNoteMessageBuffer(fileBuffer, durSec, mimeType, blob) {
       type: 'store-file-header',
       fileId,
       recipientId: activePid,
-      name: VN_FILE_PREFIX + msgId,
+      name: vnEncName || (VN_FILE_PREFIX + msgId),
       size: fileBuffer.byteLength,
-      mimeType: mimeType || 'video/webm',
+      mimeType: 'application/octet-stream',
       totalChunks,
-      caption: vnMeta,
-      thumb: vnThumb,
+      caption: '',
+      thumb: '',
       ts
     });
     await new Promise(resolve => {
@@ -7325,9 +7619,6 @@ async function sendVideoNoteMessageBuffer(fileBuffer, durSec, mimeType, blob) {
     });
     storeAckWaiters.delete(fileId);
   }
-
-  let vnKey = null;
-  try { vnKey = await getKey(activePid); } catch(e) {}
 
   // ФИКС МЕДЛЕННОЙ ЗАГРУЗКИ КРУЖКОВ:
   // Раньше отправляли по 1 чанку и ждали store-chunks-ack на каждый (30 сек таймаут!).
@@ -7343,13 +7634,9 @@ async function sendVideoNoteMessageBuffer(fileBuffer, durSec, mimeType, blob) {
       if(receivedChunks.has(i)) continue;
       const start = i * _vnChunkSize;
       const slice = fileBuffer.slice(start, Math.min(start + _vnChunkSize, fileBuffer.byteLength));
-      let chunkData;
-      if (vnKey) {
-        const encBuf = await encData(slice, vnKey);
-        chunkData = arrayBufferToBase64(encBuf);
-      } else {
-        chunkData = arrayBufferToBase64(slice);
-      }
+      // Всегда шифруем: отправка открытым текстом недопустима.
+      const encBuf = await encData(slice, vnKey);
+      const chunkData = arrayBufferToBase64(encBuf);
       batch.push({ index: i, data: chunkData });
     }
     if (batch.length > 0) {
@@ -9193,3 +9480,4 @@ window.gonative_app_resumed = function(){
 setTimeout(function(){ bioInit(); }, 600);
 
 })();
+
