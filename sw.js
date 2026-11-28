@@ -1,12 +1,14 @@
 /* ================================================================
-   K-Chat Service Worker  —  v3
-   Стратегия: Cache-First для App Shell + Stale-While-Revalidate
-   Гарантирует запуск приложения без интернета после первого визита
+   K-Chat Service Worker — v4
+   Стратегия:
+     • index.html и код (js/css) — Network-First с таймаутом 3с и
+       фолбэком в кеш. Так обновления приложения подхватываются сразу,
+       но офлайн-запуск продолжает работать.
+     • картинки/шрифты — Cache-First.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v3';
+const CACHE_NAME = 'kchat-v4';
 
-// Ресурсы App Shell — кешируются при установке SW
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -14,146 +16,98 @@ const STATIC_ASSETS = [
   './css/style.css',
   './js/script.js',
   './stickers.js',
-  './lucide-icons.js',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
 ];
 
-// CDN-ресурсы кешируем отдельно (не блокируем установку при недоступности CDN)
 const CDN_ASSETS = [
   'https://cdn.jsdelivr.net/npm/argon2-browser@1.18.0/dist/argon2-bundled.min.js',
   'https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Syne:wght@400;600;700;800&display=swap'
 ];
 
-// ── УСТАНОВКА: кешируем App Shell ─────────────────────────────────
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => {
-        console.log('[SW] Кешируем App Shell…');
-        // Кешируем основные файлы — обязательно
-        return cache.addAll(STATIC_ASSETS)
-          .then(() => {
-            // Кешируем CDN-ресурсы по возможности (не критично)
-            return Promise.allSettled(
-              CDN_ASSETS.map(url =>
-                fetch(url, { mode: 'cors' })
-                  .then(res => {
-                    if (res.ok) return cache.put(url, res);
-                  })
-                  .catch(() => {}) // CDN недоступен — не страшно
-              )
-            );
-          });
-      })
-      .then(() => {
-        console.log('[SW] App Shell закеширован');
-        return self.skipWaiting(); // Активируемся немедленно
-      })
-      .catch(err => console.error('[SW] Ошибка кеширования:', err))
+      .then(cache => cache.addAll(STATIC_ASSETS)
+        .then(() => Promise.allSettled(
+          CDN_ASSETS.map(url => fetch(url, { mode: 'cors' })
+            .then(res => { if (res.ok) return cache.put(url, res); })
+            .catch(() => {}))
+        )))
+      .then(() => self.skipWaiting())
+      .catch(err => console.error('[SW] install failed:', err))
   );
 });
 
-// ── АКТИВАЦИЯ: удаляем старые кеши ───────────────────────────────
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(
-        keys
-          .filter(key => key !== CACHE_NAME)
-          .map(key => {
-            console.log('[SW] Удаляем старый кеш:', key);
-            return caches.delete(key);
-          })
-      ))
-      .then(() => {
-        console.log('[SW] Активирован, захватываем клиентов');
-        return self.clients.claim(); // Управляем страницами без перезагрузки
-      })
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 
-// ── ПЕРЕХВАТ ЗАПРОСОВ ─────────────────────────────────────────────
+function isCodeRequest(req, url) {
+  if (req.mode === 'navigate') return true;
+  return url.origin === self.location.origin &&
+    (url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.endsWith('.html'));
+}
+
+// Network-first с таймаутом: быстрый офлайн-фолбэк + свежий код при сети.
+function networkFirst(cache, req, timeoutMs) {
+  return new Promise(resolve => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cache.match(req).then(hit => resolve(hit || fetch(req))).catch(() => fetch(req));
+    }, timeoutMs);
+
+    fetch(req).then(res => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) {
+        cache.put(req, res.clone());
+      }
+      resolve(res);
+    }).catch(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cache.match(req).then(hit => resolve(hit || new Response('', { status: 503, statusText: 'offline' })));
+    });
+  });
+}
+
+async function cacheFirst(cache, req) {
+  const hit = await cache.match(req);
+  if (hit) return hit;
+  try {
+    const res = await fetch(req);
+    if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) cache.put(req, res.clone());
+    return res;
+  } catch (_e) {
+    return new Response('', { status: 503, statusText: 'offline' });
+  }
+}
+
 self.addEventListener('fetch', event => {
   const req = event.request;
-  const url = new URL(req.url);
-
-  // Пропускаем не-GET запросы (POST, WebSocket upgrade и т.д.)
   if (req.method !== 'GET') return;
-
-  // Пропускаем WebSocket и API-запросы к серверу
-  if (
-    url.pathname.includes('/api/') ||
-    url.pathname.includes('/socket.io') ||
-    url.protocol === 'ws:' ||
-    url.protocol === 'wss:'
-  ) {
-    return;
-  }
-
-  // Пропускаем chrome-extension и другие нестандартные схемы
+  const url = new URL(req.url);
   if (!url.protocol.startsWith('http')) return;
 
-  event.respondWith(handleFetch(req));
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    if (isCodeRequest(req, url)) {
+      const res = await networkFirst(cache, req, 3000);
+      // Для навигации при полном офлайне отдаём index.html.
+      if ((!res || res.status >= 500) && req.mode === 'navigate') {
+        return (await cache.match('./index.html')) || (await cache.match('./')) || res;
+      }
+      return res;
+    }
+    return cacheFirst(cache, req);
+  })());
 });
-
-async function handleFetch(req) {
-  const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(req);
-
-  if (cached) {
-    // ── Cache-First: отдаём из кеша немедленно ──────────────────
-    // Параллельно обновляем кеш в фоне (Stale-While-Revalidate)
-    updateCacheInBackground(cache, req);
-    return cached;
-  }
-
-  // ── Network-First: ресурс не закеширован ────────────────────────
-  try {
-    const networkRes = await fetch(req);
-
-    if (networkRes && networkRes.status === 200) {
-      // Кешируем только «безопасные» ответы (не opaque cross-origin без CORS)
-      const resType = networkRes.type; // 'basic' | 'cors' | 'opaque'
-      if (resType === 'basic' || resType === 'cors') {
-        cache.put(req, networkRes.clone());
-      }
-    }
-
-    return networkRes;
-  } catch (_networkError) {
-    // ── Офлайн-фолбэк ───────────────────────────────────────────
-    console.warn('[SW] Сеть недоступна, ищем фолбэк для:', req.url);
-
-    // Для навигационных запросов (открытие страницы) — возвращаем index.html
-    if (req.mode === 'navigate') {
-      const fallback =
-        (await cache.match('./index.html')) ||
-        (await cache.match('./')) ||
-        (await cache.match('/index.html')) ||
-        (await cache.match('/'));
-
-      if (fallback) {
-        console.log('[SW] Возвращаем закешированный index.html (офлайн)');
-        return fallback;
-      }
-    }
-
-    // Для остальных ресурсов — возвращаем пустой ответ, чтобы не крашить SW
-    return new Response('', {
-      status: 503,
-      statusText: 'Service Unavailable (offline)'
-    });
-  }
-}
-
-// Фоновое обновление кеша без блокировки ответа
-function updateCacheInBackground(cache, req) {
-  fetch(req)
-    .then(res => {
-      if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) {
-        cache.put(req, res);
-      }
-    })
-    .catch(() => {}); // Молча игнорируем — мы уже отдали ответ из кеша
-}
