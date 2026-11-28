@@ -43,22 +43,12 @@
     <span class="home-search-icon"><svg class="lucide-icon lucide lucide-search" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
     <input class="home-search-input" id="homeSearch" placeholder="Поиск чатов…" autocomplete="off">
   </div>
-  <div class="home-tabs-wrap">
-    <div class="home-tabs">
-      <div class="home-tab active" id="tabChats" onclick="setTab('chats')">Чаты</div>
-      <div class="home-tab" id="tabGroups" onclick="setTab('groups')">Группы</div>
-    </div>
-  </div>
   <div class="home-body" id="homeBody">
     <div class="chat-list" id="chatList"></div>
     <div id="emptyChatsPlaceholder" class="empty-chats" style="display:none">Нет чатов</div>
   </div>
   <div class="fab-wrap" id="fabWrap">
     <div class="fab-menu" id="fabMenu">
-      <div class="fab-menu-item">
-        <div class="fab-menu-btn new-group" onclick="onNewGroup()"><svg class="lucide-icon lucide lucide-users-round" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></svg></div>
-        <span class="fab-menu-label">Группа</span>
-      </div>
       <div class="fab-menu-item">
         <div class="fab-menu-btn new-chat" onclick="onNewChat()"><svg class="lucide-icon lucide lucide-user-round" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg></div>
         <span class="fab-menu-label">Новый чат</span>
@@ -269,9 +259,9 @@
       <input class="input" id="keyModalPwd" type="password" placeholder="Секретный пароль" autocomplete="off">
       <div style="font-size:11px;color:var(--muted);margin-top:6px;font-family:'JetBrains Mono',monospace">Оба собеседника должны использовать одинаковый пароль.</div>
     </div>
-    <div style="display:flex;align-items:center;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px">
       <input type="checkbox" id="keyModalRemember" checked style="accent-color:var(--g);width:16px;height:16px;flex-shrink:0">
-      <label for="keyModalRemember" style="font-size:13px;cursor:pointer;-webkit-user-select:none">Запомнить пароль</label>
+      <label for="keyModalRemember" style="font-size:13px;cursor:pointer;-webkit-user-select:none">Запомнить ключ на этом устройстве</label>
     </div>
     <div class="key-spinner" id="keySpinner" style="display:none">
       <div class="sdot"></div><div class="sdot"></div><div class="sdot"></div>
@@ -298,8 +288,6 @@
 </div>
 
 <script src="stickers.js"></script>
-<script src="lucide-icons.js"></script>
-<script src="script.js"></script>
 
 <!-- ═══════════════════════════════════════════════════════════════════
      ATTACH SHEET — панель выбора медиа (Фото/Видео/Файл/Стикер)
