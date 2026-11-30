@@ -1,4 +1,4 @@
-/* ================================================================
+﻿/* ================================================================
    K-Chat Service Worker — v4
    Стратегия:
      • index.html и код (js/css) — Network-First с таймаутом 3с и
@@ -7,7 +7,7 @@
      • картинки/шрифты — Cache-First.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v4';
+const CACHE_NAME = 'kchat-v5';
 
 const STATIC_ASSETS = [
   './',
@@ -111,3 +111,4 @@ self.addEventListener('fetch', event => {
     return cacheFirst(cache, req);
   })());
 });
+
