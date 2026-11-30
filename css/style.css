@@ -37,7 +37,11 @@
     .bg-orb-2{width:400px;height:400px;bottom:-100px;right:-100px;background:radial-gradient(circle,rgba(0,217,255,0.06) 0%,transparent 70%);animation:orb 16s ease-in-out infinite alternate-reverse}
     @keyframes orb{from{transform:translate(0,0) scale(1)}to{transform:translate(40px,30px) scale(1.12)}}
     body::before{content:'';position:fixed;inset:0;z-index:0;background-image:linear-gradient(var(--g-06,rgba(0,255,136,0.025)) 1px,transparent 1px),linear-gradient(90deg,var(--g-06,rgba(0,255,136,0.025)) 1px,transparent 1px);background-size:36px 36px;pointer-events:none}
-    .screen{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;transition:transform .42s cubic-bezier(.77,0,.18,1),opacity .35s ease;will-change:transform,opacity;overflow:hidden}
+    .screen{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;transition:transform .30s cubic-bezier(.22,.61,.36,1),opacity .24s ease;overflow:hidden}
+    /* Пока экран не участвует в переходе — не рисуем его вовсе.
+       Это сильно снижает нагрузку на композитор в Android WebView. */
+    .screen.is-offscreen{visibility:hidden;pointer-events:none}
+    .screen.is-animating{will-change:transform,opacity}
     .screen.hidden{pointer-events:none;opacity:0}
     #scr-home{transform:translateX(0);opacity:1}
     #scr-home.hidden{transform:translateX(-100%)}
@@ -1667,3 +1671,32 @@ button svg.lucide-icon, .btn svg.lucide-icon { vertical-align: middle; }
   }
   .modal, .settings-sheet { max-width: 560px; margin-left:auto; margin-right:auto; }
 }
+/* ═══════════════════════════════════════════════════════
+   PERFORMANCE-режим для мобильных WebView (Median/Android).
+   Убираем самые дорогие для композитора эффекты: blur-подложки,
+   анимированные орбы и маску скролла. Визуально почти незаметно,
+   но переходы перестают «дёргаться».
+   ═══════════════════════════════════════════════════════ */
+body.perf-mobile *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+body.perf-mobile .bg-orb{display:none!important;animation:none!important}
+body.perf-mobile .home-body{-webkit-mask-image:none!important;mask-image:none!important}
+body.perf-mobile .home-header,
+body.perf-mobile .chat-header,
+body.perf-mobile .top-bar,
+body.perf-mobile .home-search-wrap,
+body.perf-mobile .home-tabs-wrap,
+body.perf-mobile #pinnedBar,
+body.perf-mobile .chat-input-bar{background:rgba(7,7,15,.97)}
+body.perf-mobile .screen{transition-duration:.26s,.2s}
+body.perf-mobile .chat-item,
+body.perf-mobile .msg-bubble,
+body.perf-mobile .bubble{box-shadow:none}
+/* Тяжёлые медиа-оверлеи не должны пересобирать blur при движении экрана */
+body.perf-mobile .media-meta-overlay,
+body.perf-mobile .vid-meta-overlay,
+body.perf-mobile .date-separator-pill,
+body.perf-mobile .sys-msg-pill{background:rgba(0,0,0,.62)}
+
+/* Пока идёт переход — отключаем анимации внутри списка (рябь от появления) */
+body.is-transitioning .chat-item,
+body.is-transitioning .msg-row{animation:none!important}
