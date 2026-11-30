@@ -142,6 +142,18 @@ function downloadFile(dataUrl,fileName){const a=document.createElement('a');a.hr
 // ══════════════════════════════════════════════════════════════
 const IS_MEDIAN=/median|gonative/i.test(navigator.userAgent||'');
 
+// ── РЕЖИМ ПРОИЗВОДИТЕЛЬНОСТИ ────────────────────────────────────────────────
+// Android WebView (Median) и мобильные браузеры плохо переносят backdrop-filter,
+// blur-орбы и маски при анимации переходов. Включаем облегчённую отрисовку.
+(function initPerfMode(){
+  try{
+    const ua=navigator.userAgent||'';
+    const isMobile=IS_MEDIAN||/Android/i.test(ua)||/iPhone|iPad|iPod/i.test(ua)||
+      (navigator.maxTouchPoints>1&&window.matchMedia&&window.matchMedia('(pointer:coarse)').matches);
+    if(isMobile)document.body.classList.add('perf-mobile');
+  }catch(e){}
+})();
+
 function waitForMedianBridge(timeoutMs=1500){
   return new Promise(resolve=>{
     if(window.median&&window.median.share){resolve(window.median);return;}
@@ -849,13 +861,29 @@ function _outboxSave(items) {
 }
 function _outboxPush(item) {
   const items = _outboxLoad();
-  if (!items.some(x => x.msgId === item.msgId)) {
+  const i = items.findIndex(x => x.msgId === item.msgId);
+  if (i === -1) {
     items.push({ ...item, ts: item.ts || Date.now() });
-    _outboxSave(items);
+  } else {
+    items[i] = { ...items[i], ...item };
   }
+  _outboxSave(items);
+}
+function _outboxPatch(msgId, patch) {
+  const items = _outboxLoad();
+  const i = items.findIndex(x => x.msgId === msgId);
+  if (i === -1) return;
+  items[i] = { ...items[i], ...patch };
+  _outboxSave(items);
 }
 function _outboxRemove(msgId) {
   _outboxSave(_outboxLoad().filter(x => x.msgId !== msgId));
+}
+let _outboxSoonTimer = null;
+function _outboxDrainSoon() {
+  if (!wsUp) return;
+  if (_outboxSoonTimer) clearTimeout(_outboxSoonTimer);
+  _outboxSoonTimer = setTimeout(() => { _outboxSoonTimer = null; _drainOutbox().catch(() => {}); }, 30);
 }
 // Разовая миграция старой очереди (после инициализации всех констант).
 try { _migrateLegacyOutbox(); } catch (e) {}
@@ -871,34 +899,12 @@ function _blobToDataURL(buf, mime){
   });
 }
 
-// Возвращает true, если элемент удалось отправить (тогда его убирают из очереди).
+// Отправляет запись очереди. true = отправлено в сокет (но ещё не подтверждено
+// сервером; из очереди запись убирается только по msg-accepted).
 async function _sendOutboxItem(item) {
   const pid = item.peerId;
   if (!pid) return true;
-
-  if (item.type === 'video_note') {
-    const buf = await loadBlob(item.videoBlobId);
-    if (!buf) return false;
-    const fileInfo = {
-      blob: new Blob([buf], {type: item.videoMime || 'video/webm'}),
-      name: item.msgId + '.webm', type: item.videoMime || 'video/webm',
-      size: buf.byteLength, isVideoNote: true, durSec: item.durSec || 0, replyTo: item.replyTo || null
-    };
-    await sendFileToServer(fileInfo, '', item.msgId, true);
-    return true;
-  }
-
-  if (item.type === 'file') {
-    const buf = item.fileBlobId ? await loadBlob(item.fileBlobId) : null;
-    if (!buf) return false;
-    const info = item.fileInfo || {};
-    const fileInfo = {
-      blob: new Blob([buf], {type: info.type || 'application/octet-stream'}),
-      name: info.name || 'file', type: info.type || 'application/octet-stream', size: buf.byteLength
-    };
-    await sendFileToServer(fileInfo, item.text || '', item.msgId, true);
-    return true;
-  }
+  if (item.type === 'file' || item.type === 'video_note') return false; // ими занимается uploadFileToServer
 
   const key = await getKey(pid);
   if (!key) return false;
@@ -935,24 +941,67 @@ async function _sendOutboxItem(item) {
 }
 
 let _drainOutboxRunning = false;
+let _uploadingFileId = null;
 async function _drainOutbox() {
   if (!wsUp || _drainOutboxRunning) return;
   _drainOutboxRunning = true;
   try {
+    // 1) Текстовые/медиа/голосовые — быстро, не ждём загрузку файла.
+    const now = Date.now();
     for (const item of _outboxLoad()) {
       if (!wsUp) break;
+      if (item.type === 'file' || item.type === 'video_note') continue;
+      if (item.nextTry && item.nextTry > now) continue;
       let ok = false;
       try { ok = await _sendOutboxItem(item); }
       catch (e) { console.warn('[Outbox] send failed', item.msgId, e && e.message); }
-      if (ok) {
-        _outboxRemove(item.msgId);
-        _markMsgSent(item.peerId, item.msgId);
+      _outboxPatch(item.msgId, { nextTry: Date.now() + (ok ? 8000 : 15000), attempts: (item.attempts || 0) + 1 });
+    }
+    // 2) Файлы — по одному, с проверкой завершения.
+    if (!_uploadingFileId) {
+      const fileItem = _outboxLoad().find(it =>
+        (it.type === 'file' || it.type === 'video_note') && (!it.nextTry || it.nextTry <= now));
+      if (fileItem) {
+        _uploadingFileId = fileItem.msgId;
+        try {
+          const ok = await uploadFileToServer(fileItem);
+          if (ok) {
+            _outboxRemove(fileItem.msgId);
+            await _finalizeUploadedFile(fileItem.msgId, fileItem.peerId);
+          } else {
+            _outboxPatch(fileItem.msgId, { nextTry: Date.now() + 20000, attempts: (fileItem.attempts || 0) + 1 });
+          }
+        } catch (e) {
+          console.warn('[Outbox] upload failed', e);
+          _outboxPatch(fileItem.msgId, { nextTry: Date.now() + 20000, attempts: (fileItem.attempts || 0) + 1 });
+        } finally {
+          _uploadingFileId = null;
+        }
       }
     }
   } finally {
     _drainOutboxRunning = false;
   }
 }
+
+// Сервер подтвердил приём сообщения — только теперь убираем из очереди.
+function _onMsgAccepted(msgId) {
+  const item = _outboxLoad().find(x => x.msgId === msgId);
+  if (!item) return;
+  _outboxRemove(msgId);
+  _markMsgSent(item.peerId, msgId);
+  if (item.nextTry) _outboxPatch(msgId, { nextTry: 0 });
+}
+function _onMsgRejected(msgId, reason) {
+  const item = _outboxLoad().find(x => x.msgId === msgId);
+  if (item) {
+    _outboxRemove(msgId);
+    toast('Сообщение не отправлено: ' + (reason === 'bad-target' ? 'неверный ID' : reason), 'err');
+  }
+}
+
+// Периодическая досылка: если подтверждение не пришло — повторяем.
+setInterval(() => { if (wsUp) _drainOutbox().catch(() => {}); }, 5000);
 
 // ── ОПТИМИЗАЦИЯ 5: wsSend с буферизацией ────────────────────────────────────
 // Критические пакеты не дропаются при недоступном WS, а буферизуются.
@@ -1025,6 +1074,15 @@ function _savePendingAcks(){
   try{lsSet(PENDING_ACKS_LS_KEY,obj);}catch(e){}
 }
 const _pendingAcks = _loadPendingAcksMap();
+// Немедленное подтверждение события (доставка). Сервер удалит событие из
+// очереди и отправит отправителю msg-delivered (✓✓).
+function _ackEventNow(eventId){
+  if(!eventId||!wsUp)return;
+  try{
+    wsSend({type:'ack-event',eventId});
+    if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);
+  }catch(e){}
+}
 function _queuePendingAck(pid,msgId,eventId){
   pid=(pid||'').toLowerCase();
   if(!pid||!msgId)return;
@@ -1398,148 +1456,446 @@ async function _sendActivityStop(pid){await _sendActivitySignal(pid,null);}
 // ИСПРАВЛЕНИЕ 2: читаем blob → data: URL ДО сохранения в IndexedDB
 // msgIdFromCaller: если передан — используем его как fileId (не создаём новое сообщение в IDB/DOM)
 // skipCreate: если true — сообщение уже создано в IDB/DOM вызывающей функцией
-async function sendFileToServer(fileInfo,caption,msgIdFromCaller,skipCreate){
-  const targetPid=activePid;
-  const key=await ensureKey(targetPid);
-  // ФИКС ДУБЛИРОВАНИЯ: если msgId уже есть — используем его, иначе генерируем новый
-  const fileId=msgIdFromCaller||uid();
-  const ts=Date.now();
+// ══════════════════════════════════════════════════════════════════════════════
+// ФАЙЛОВЫЙ ПРОТОКОЛ v2 — надёжная отправка, докачка окнами, устойчивость к обрывам
+// ------------------------------------------------------------------------------
+// Отправка: заголовок → подтверждение → чанки с backpressure → проверка статуса
+//           на сервере (пока все чанки реально не приняты). Только после этого
+//           сообщение считается отправленным и убирается из outbox.
+// Получение: клиент запрашивает окно из 8 чанков, расшифровывает и сразу пишет
+//           Blob в IndexedDB. В памяти держится не весь файл, а одно окно.
+//           Прогресс сохраняется в localStorage — после перезапуска скачивание
+//           продолжается с того же места.
+// ══════════════════════════════════════════════════════════════════════════════
 
-  // Сохраняем содержимое файла в blobs-хранилище IDB (без data:URL в основных записях)
-  // fileBuffer читается ниже для чанков — сохраняем его в blobs заранее
+const _sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const DL_WINDOW=8;
+const MAX_WS_BUFFER=3*1024*1024;
+// Если IndexedDB не смог сохранить большой файл (квота), держим его в памяти
+// хотя бы до перезагрузки — отправка в этой сессии не сорвётся.
+const _memBlobs=new Map();
 
-  // ФИКС ДУБЛИРОВАНИЯ: создаём сообщение в IDB/DOM только если skipCreate !== true
-  if(!skipCreate){
-    const m={
-      id:fileId,text:caption||'',type:'sent',
-      time:new Date(ts).toISOString(),reactions:{},edited:false,
-      replyTo:replyTo||null,delivered:false,forwarded:false,
-      uploading:true,
-      file:{name:fileInfo.name,type:fileInfo.type,size:fileInfo.size,blobId:fileId}
-    };
-    await upsertMsg(targetPid,m);
-    await updateChat(targetPid,{lastMsg:`${fileInfo.name}`,lastMsgTime:ts});
-    appendOrReloadMsg(targetPid,m);
-  } else {
-    // Сообщение уже в IDB — обновляем uploading=true, blobId и сразу перерисовываем DOM
-    let _existingMsg=null;
-    await withChatLock(targetPid,async()=>{
-      const msgs=await loadMsgs(targetPid);
-      const idx=msgs.findIndex(x=>x.id===fileId);
-      if(idx!==-1){
-        msgs[idx].uploading=true;
-        if(msgs[idx].file)msgs[idx].file.blobId=fileId;
-        _existingMsg={...msgs[idx]};
-        await saveMsgs(targetPid,msgs);
-      }
-    });
-    if(_existingMsg)appendOrReloadMsg(targetPid,_existingMsg);
-  }
+function _dlChunkId(fileId,index){return 'dl:'+fileId+':'+index;}
+function _dlStateKey(fileId){return 'bc_dl_'+fileId;}
 
-  // Сигнал "отправляет файл" + heartbeat каждые 3с
-  _sendActivitySignal(targetPid,'sending_file');
-  const _fileActivityHb=setInterval(()=>{if(targetPid)_sendActivitySignal(targetPid,'sending_file');},3000);
-
-  const fileBuffer=await readFileAsArrayBuffer(fileInfo.blob);
-  // АДАПТИВНЫЕ ЧАНКИ: выбираем размер чанка и батч по типу сети
-  const _chunkSize = getAdaptiveChunkSize();
-  const _storeBatch = getAdaptiveStoreBatch();
-  const totalChunks=Math.ceil(fileBuffer.byteLength/_chunkSize);
-  // Сохраняем blob отправителя в IDB 'blobs' чтобы можно было воспроизвести без data:URL
-  await saveBlob(fileId, fileBuffer);
-
-  // ИСПРАВЛЕНИЕ: Генерируем thumb заранее и передаём в заголовке файла.
-  // Получатель увидит превью ТОЛЬКО после полной 100% загрузки всех чанков на сервер
-  const thumb = await generateThumb(fileInfo).catch(()=>'');
-
-  // Шифруем метаданные файла (имя, тип, подпись, превью) ключом чата.
-  const encName = await encryptFileMeta(key, {
-    n: fileInfo.name, m: fileInfo.type, c: caption || '', t: thumb || '',
-    v: fileInfo.isVideoNote ? 1 : 0, d: fileInfo.durSec || 0, r: fileInfo.replyTo || null
-  });
-  wsSend({type:'store-file-header',fileId,recipientId:targetPid,
-    name:encName||fileInfo.name,size:fileInfo.size,mimeType:'application/octet-stream',
-    totalChunks,caption:'',thumb:'',ts});
-  // Запоминаем кому отправлен файл — нужно для file-delivered → ✔✔
-  _fileSentToPeer.set(fileId, targetPid);
-  // Сохраняем в localStorage — пережить перезагрузку страницы
-  try{const _sftp=lsGet('_fileSentToPeer',{});_sftp[fileId]=targetPid;lsSet('_fileSentToPeer',_sftp);}catch(e){}
-
-  // ИСПРАВЛЕНИЕ: Докачка при отправке (Upload Resuming)
-  // Ждём ответа от сервера с информацией о том, какие чанки уже получены
-  // ФИКС: используем ключ 'status_'+fileId (тот же что резолвит case 'file-status' в onWS)
-  const status = await new Promise(resolve => {
-    const timer = setTimeout(() => resolve({ receivedChunks: [] }), 5000);
-    storeAckWaiters.set('status_' + fileId, {
-      resolve: (data) => { clearTimeout(timer); resolve(data); }
-    });
-    wsSend({ type: 'get-file-status', fileId });
-  });
-  storeAckWaiters.delete('status_' + fileId);
-
-  const receivedChunks = new Set(status.receivedChunks || []);
-
-  // Шифруем и отправляем чанки батчами — не блокируем UI
-  for(let b=0;b<totalChunks;b+=_storeBatch){
-    const batch=[];
-    const end=Math.min(b+_storeBatch,totalChunks);
-    let allReceived = true;
-    for(let i=b;i<end;i++){
-      if (!receivedChunks.has(i)) {
-        allReceived = false;
-        const start=i*_chunkSize;
-        const slice=fileBuffer.slice(start,Math.min(start+_chunkSize,fileBuffer.byteLength));
-        const encBuf=await encData(slice,key);
-        batch.push({index:i,data:arrayBufferToBase64(encBuf)});
-      }
-    }
-    if (batch.length > 0) {
-      wsSend({type:'store-chunks',fileId,chunks:batch});
-    }
-    
-    // ФИКС ПРОГРЕССА: обновляем кольцо СРАЗУ после отправки каждого батча
-    // Считаем реально отправленные чанки (включая уже полученные сервером)
-    const sentSoFar = Math.max(receivedChunks.size + batch.length, end);
-    const pct = Math.round(Math.min(sentSoFar, totalChunks) / totalChunks * 100);
-    updateUploadProgress(fileId, pct);
-    
-    // Yield UI thread между батчами чтобы интерфейс не замерзал
-    if(end<totalChunks){
-      const _delay = _netQuality.getParams().delay;
-      if(_delay > 0) await new Promise(r=>setTimeout(r, _delay));
-    }
-  }
-
-  // ФИКС ПРОГРЕССА: НЕ снимаем uploading до получения file-upload-complete от сервера!
-  // Если снять раньше — при перерендере (reload/переход в чат) спиннер исчезнет
-  // uploading=false будет снят в case 'file-upload-complete' после finalizeUploadUI
-
-  // ФОЛЛБЭК: если за 20 сек file-upload-complete не пришёл — финализируем всё равно
-  if(!window._uploadFinalizeTimers) window._uploadFinalizeTimers={};
-  window._uploadFinalizeTimers[fileId]=setTimeout(async()=>{
-    delete window._uploadFinalizeTimers[fileId];
-    // Снимаем uploading при fallback
-    await withChatLock(targetPid,async()=>{
-      const msgs=await loadMsgs(targetPid);
-      const idx=msgs.findIndex(x=>x.id===fileId);
-      if(idx!==-1){msgs[idx].uploading=false;await saveMsgs(targetPid,msgs);}
-    });
-    await finalizeUploadUI(fileId,targetPid);
-    // Убираем upload-спиннер с видео-кружка (фоллбэк)
-    const _vnUpOvFb=document.querySelector(`.vn-dl-spinner[data-fileid="${fileId}"]`)?.closest('.vn-dl-wrap');
-    if(_vnUpOvFb)_vnUpOvFb.remove();
-  },20000);
-  clearInterval(_fileActivityHb);
-  _sendActivityStop(targetPid);
-  setTimeout(()=>_sendActivityStop(targetPid),30000);
-  return fileId;
+async function _blobFromId(blobId){
+  if(_memBlobs.has(blobId))return _memBlobs.get(blobId);
+  try{
+    const v=await loadBlob(blobId);
+    if(!v)return null;
+    return (v instanceof Blob)?v:new Blob([v]);
+  }catch(e){return null;}
+}
+async function _storeBlobSafe(id,blob){
+  try{await saveBlob(id,blob);}
+  catch(e){console.warn('[blob] IDB save failed, keeping in memory',e&&e.message);_memBlobs.set(id,blob);}
 }
 
-// ИСПРАВЛЕНИЕ: handleFileAvailable — строгая проверка дублей + правильный unread
-// ИСПРАВЛЕНИЕ: thumb показывается ТОЛЬКО после полной 100% загрузки файла отправителем
-// handleFileAvailable возвращает true, если событие можно подтвердить (ack-event).
-// false — если метаданные зашифрованы, а ключа ещё нет: событие останется в
-// очереди сервера и придёт снова после ввода пароля.
+// Ждём, пока WebSocket-буфер разгрузится — защита от переполнения на больших файлах.
+async function _waitWsBuffer(maxBytes=MAX_WS_BUFFER,timeoutMs=20000){
+  const t0=Date.now();
+  while(ws&&ws.readyState===WebSocket.OPEN&&ws.bufferedAmount>maxBytes){
+    if(Date.now()-t0>timeoutMs)break;
+    await _sleep(60);
+  }
+  if(!ws||ws.readyState!==WebSocket.OPEN)throw new Error('offline');
+}
+
+function _waitStoreAck(key,timeoutMs=5000){
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>{storeAckWaiters.delete(key);resolve(null);},timeoutMs);
+    storeAckWaiters.set(key,{resolve:(data)=>{clearTimeout(timer);storeAckWaiters.delete(key);resolve(data===undefined?{}:data);}});
+  });
+}
+
+async function _requestFileStatus(fileId){
+  const p=_waitStoreAck('status_'+fileId,5000);
+  wsSend({type:'get-file-status',fileId});
+  return await p;
+}
+
+// Определяем размеры/постер видео заранее, чтобы интерфейс не «прыгал» при
+// повторной отрисовке (раньше каждый рендер начинался с 120×67 и увеличивался).
+async function probeVideoBlob(blob){
+  return new Promise(resolve=>{
+    if(!blob||!blob.type||!blob.type.startsWith('video/'))return resolve(null);
+    let url=null,done=false;
+    const finish=(res)=>{if(done)return;done=true;try{if(url)URL.revokeObjectURL(url);}catch(e){}resolve(res);};
+    try{
+      url=URL.createObjectURL(blob);
+      const v=document.createElement('video');
+      v.preload='metadata';v.muted=true;v.playsInline=true;v.src=url;
+      const to=setTimeout(()=>finish(null),8000);
+      v.onloadedmetadata=()=>{
+        const w=v.videoWidth,h=v.videoHeight,d=v.duration;
+        if(!w||!h){clearTimeout(to);return finish(null);}
+        try{v.currentTime=Math.min(0.1,Math.max(0.01,(isFinite(d)?d:1)/10));}catch(e){}
+        const draw=()=>{
+          let poster='';
+          try{
+            const maxW=480,ratio=Math.min(1,maxW/w);
+            const cw=Math.max(2,Math.round(w*ratio)),ch=Math.max(2,Math.round(h*ratio));
+            const c=document.createElement('canvas');c.width=cw;c.height=ch;
+            c.getContext('2d').drawImage(v,0,0,cw,ch);
+            poster=c.toDataURL('image/jpeg',0.6);
+          }catch(e){}
+          clearTimeout(to);
+          finish({w,h,d:(isFinite(d)?d:0),poster});
+        };
+        v.onseeked=draw;
+        setTimeout(draw,1500);
+      };
+      v.onerror=()=>{clearTimeout(to);finish(null);};
+    }catch(e){finish(null);}
+  });
+}
+
+// ── ОТПРАВКА ────────────────────────────────────────────────────────────────
+
+
+
+// Загружает файл до подтверждённого сервером состояния. true = все чанки на месте.
+async function uploadFileToServer(item){
+  const fileId=item.msgId,targetPid=item.peerId;
+  const blob=await _blobFromId(item.fileBlobId);
+  if(!blob){console.warn('[upload] blob missing',fileId);return false;}
+  const key=await getKey(targetPid);
+  if(!key)return false;
+
+  const size=blob.size||item.fileInfo.size||0;
+  if(!item.chunkSize)item.chunkSize=getAdaptiveChunkSize();
+  const chunkSize=item.chunkSize;
+  const totalChunks=Math.max(1,Math.ceil(size/chunkSize));
+  if(item.totalChunks!==totalChunks)_outboxPatch(fileId,{chunkSize,totalChunks});
+
+  // Метаданные шифруем один раз и переиспользуем при повторных попытках.
+  let metaName=item.metaName;
+  if(!metaName){
+    metaName=await encryptFileMeta(key,{
+      n:item.fileInfo.name,m:item.fileInfo.type,c:item.caption||'',t:item.thumb||'',
+      v:item.videoNote?1:0,d:item.duration||0,r:item.replyTo||null
+    });
+    _outboxPatch(fileId,{metaName});
+  }
+
+  // 1) Заголовок + подтверждение
+  const hdrKey='hdr_'+fileId;
+  const hdrWait=_waitStoreAck(hdrKey,5000);
+  wsSend({
+    type:'store-file-header',fileId,recipientId:targetPid,
+    name:metaName||item.fileInfo.name,size,mimeType:'application/octet-stream',
+    totalChunks,caption:'',thumb:'',ts:item.ts||Date.now()
+  });
+  const hdrAck=await hdrWait;
+  if(!hdrAck)return false;
+
+  // 2) Какие чанки уже есть на сервере (докачка)
+  let status=await _requestFileStatus(fileId);
+  let have=new Set((status&&status.receivedChunks)||[]);
+  if(have.size>=totalChunks)return true;
+
+  const batchSize=getAdaptiveStoreBatch();
+  let sentCounter=have.size;
+  let batch=[];
+  const flush=async()=>{
+    if(!batch.length)return;
+    await _waitWsBuffer();
+    wsSend({type:'store-chunks',fileId,chunks:batch});
+    batch=[];
+  };
+
+  for(let i=0;i<totalChunks;i++){
+    if(have.has(i))continue;
+    if(!wsUp)return false;
+    const slice=blob.slice(i*chunkSize,Math.min(size,(i+1)*chunkSize));
+    const buf=await slice.arrayBuffer();
+    const encBuf=await encData(buf,key);
+    batch.push({index:i,data:arrayBufferToBase64(encBuf)});
+    if(batch.length>=batchSize){await flush();sentCounter+=batchSize;updateUploadProgress(fileId,Math.round(Math.min(sentCounter,totalChunks)/totalChunks*100));}
+  }
+  await flush();
+  updateUploadProgress(fileId,100);
+
+  // 3) Проверяем, что сервер реально принял ВСЕ чанки, и досылаем недостающие.
+  for(let attempt=0;attempt<30;attempt++){
+    if(!wsUp)return false;
+    status=await _requestFileStatus(fileId);
+    if(status&&status.exists&&status.receivedChunks&&status.receivedChunks.length>=status.totalChunks)return true;
+    if(status&&status.exists){
+      const hs=new Set(status.receivedChunks);
+      let retryBatch=[];
+      const retryTotal=Math.min(status.totalChunks, totalChunks);
+      for(let k=0;k<retryTotal;k++){
+        if(hs.has(k))continue;
+        const slice=blob.slice(k*chunkSize,Math.min(size,(k+1)*chunkSize));
+        const buf=await slice.arrayBuffer();
+        const encBuf=await encData(buf,key);
+        retryBatch.push({index:k,data:arrayBufferToBase64(encBuf)});
+        if(retryBatch.length>=batchSize){
+          await _waitWsBuffer();
+          wsSend({type:'store-chunks',fileId,chunks:retryBatch});
+          retryBatch=[];
+        }
+      }
+      if(retryBatch.length){
+        await _waitWsBuffer();
+        wsSend({type:'store-chunks',fileId,chunks:retryBatch});
+      }
+    }
+    await _sleep(1500);
+  }
+  console.warn('[upload] verification failed',fileId);
+  return false;
+}
+
+async function _finalizeUploadedFile(fileId,pid){
+  await withChatLock(pid,async()=>{
+    const msgs=await loadMsgs(pid);
+    const idx=msgs.findIndex(x=>x.id===fileId);
+    if(idx!==-1){msgs[idx].uploading=false;msgs[idx]._pending=false;await saveMsgs(pid,msgs);}
+  });
+  updateUploadProgress(fileId,100);
+  await finalizeUploadUI(fileId,pid);
+  _sendActivityStop(pid);
+}
+
+// ── ПОЛУЧЕНИЕ ───────────────────────────────────────────────────────────────
+
+const _dlWindows=new Map(); // fileId -> {chunks, resolve, timer}
+
+function _openDownloadWindow(fileId,fromIndex){
+  return new Promise(resolve=>{
+    const w={chunks:[],resolve};
+    w.timer=setTimeout(()=>{
+      if(_dlWindows.get(fileId)===w){_dlWindows.delete(fileId);resolve({timeout:true,chunks:w.chunks});}
+    },20000);
+    _dlWindows.set(fileId,w);
+    try{wsSend({type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW});}
+    catch(e){clearTimeout(w.timer);_dlWindows.delete(fileId);resolve({timeout:true,chunks:[]});}
+  });
+}
+
+function handleFileDataHeader(msg){
+  const ft=fileTransfers.get(msg.fileId);
+  if(!ft)return;
+  if(msg.totalChunks)ft.total=msg.totalChunks;
+  if(msg.chunksReady!==undefined)ft.chunksReady=msg.chunksReady;
+  if(!ft.mime||ft.mime==='application/octet-stream')ft.mime=msg.mimeType||ft.mime;
+}
+
+function handleFileDataChunk(msg){
+  const w=_dlWindows.get(msg.fileId);
+  if(w)w.chunks.push(msg);
+}
+
+function handleFileDataEnd(msg){
+  const w=_dlWindows.get(msg.fileId);
+  if(!w)return;
+  clearTimeout(w.timer);
+  _dlWindows.delete(msg.fileId);
+  w.resolve({end:msg,chunks:w.chunks});
+}
+
+async function _driveDownload(ft){
+  if(!ft||ft._running)return;
+  if(ft.state==='done')return;
+  ft._running=true;
+  ft.state='downloading';
+  try{
+    while(ft.state==='downloading'){
+      if(!wsUp){ft.state='paused';break;}
+      if(ft.total&&ft.next>=ft.total){await _finalizeDownload(ft);return;}
+      const res=await _openDownloadWindow(ft.fileId,ft.next);
+      if(ft.state!=='downloading')break;
+      if(!res||res.timeout){
+        ft.waitTries=(ft.waitTries||0)+1;
+        if(ft.waitTries>10){ft.state='paused';resetDownloadSpinner(ft.fileId);toast('Скачивание приостановлено. Нажмите, чтобы продолжить.','warn');break;}
+        await _sleep(1500);
+        continue;
+      }
+      const end=res.end||{};
+      if(end.totalChunks)ft.total=end.totalChunks;
+      if(end.chunksReady!==undefined)ft.chunksReady=end.chunksReady;
+      const chunks=(res.chunks||[]).sort((a,b)=>a.index-b.index);
+      let advanced=false;
+      for(const c of chunks){
+        if(c.index<ft.next)continue;
+        if(c.index>ft.next)break; // дырка — запросим это окно заново
+        try{
+          const buf=await decData(base64ToArrayBuffer(c.data),ft.key);
+          await saveBlob(_dlChunkId(ft.fileId,c.index),new Blob([buf]));
+          ft.next=c.index+1;
+          advanced=true;
+          lsSet(_dlStateKey(ft.fileId),{next:ft.next,total:ft.total,ts:Date.now()});
+          if(ft.total)updateSpinnerProgress(ft.fileId,Math.round(ft.next/ft.total*100));
+        }catch(e){
+          console.warn('[download] decrypt failed',c.index,e);
+          ft.state='paused';resetDownloadSpinner(ft.fileId);
+          break;
+        }
+      }
+      if(ft.total&&ft.next>=ft.total){await _finalizeDownload(ft);return;}
+      if(!advanced){
+        ft.waitTries=(ft.waitTries||0)+1;
+        const noMoreOnServer=(end.chunksReady!==undefined&&end.chunksReady<=ft.next);
+        if(noMoreOnServer){
+          if(ft.waitTries>90){ft.state='paused';resetDownloadSpinner(ft.fileId);toast('Отправитель ещё загружает файл','warn');break;}
+          await _sleep(2000);
+        }else if(ft.waitTries>8){
+          ft.state='paused';resetDownloadSpinner(ft.fileId);toast('Не удалось продолжить скачивание','err');break;
+        }else{
+          await _sleep(1200);
+        }
+      }else{
+        ft.waitTries=0;
+      }
+      await _sleep(0);
+    }
+  }catch(e){
+    console.warn('[download] drive error',e);
+    ft.state='paused';resetDownloadSpinner(ft.fileId);
+  }finally{
+    ft._running=false;
+    if(ft.state==='downloading'&&!wsUp)ft.state='paused';
+  }
+}
+
+function resetDownloadSpinner(fileId){
+  const sp=document.querySelector(`.tg-spinner[data-fileid="${fileId}"]`);
+  if(sp)resetSpinnerToDownload(sp,fileId,fileTransfers.get(fileId)?.senderId||'');
+}
+
+async function _finalizeDownload(ft){
+  ft.state='assembling';
+  const parts=[];
+  for(let i=0;i<ft.total;i++){
+    const b=await loadBlob(_dlChunkId(ft.fileId,i));
+    if(!b){
+      ft.state='downloading';ft.next=i;
+      lsSet(_dlStateKey(ft.fileId),{next:i,total:ft.total,ts:Date.now()});
+      return _driveDownload(ft);
+    }
+    parts.push(b instanceof Blob?b:new Blob([b]));
+  }
+  const blob=new Blob(parts,{type:ft.mime||'application/octet-stream'});
+  await _storeBlobSafe(ft.fileId,blob);
+  for(let i=0;i<ft.total;i++){try{await deleteBlob(_dlChunkId(ft.fileId,i));}catch(e){}}
+  localStorage.removeItem(_dlStateKey(ft.fileId));
+
+  let probe=null;
+  if((ft.mime||'').startsWith('video/'))probe=await probeVideoBlob(blob);
+
+  const msgs=await loadMsgs(ft.senderId);
+  const idx=msgs.findIndex(m=>m.id===ft.fileId);
+  if(idx===-1){ft.state='done';fileTransfers.delete(ft.fileId);return;}
+  const old=msgs[idx];
+  let upd;
+  if(ft.vnote||old.videoNote){
+    upd={videoNote:true,videoBlobId:ft.fileId,videoMime:ft.mime||'video/webm',
+      voiceDuration:ft.duration||old.voiceDuration||0,voiceListened:false,
+      _vnPending:false,fileAvailable:null,file:null,text:''};
+  }else{
+    upd={fileAvailable:null,file:{
+      name:ft.name||old.fileAvailable?.name||'Файл',
+      type:ft.mime||old.fileAvailable?.mimeType||'application/octet-stream',
+      size:blob.size,blobId:ft.fileId,
+      width:probe&&probe.w||undefined,height:probe&&probe.h||undefined,
+      poster:probe&&probe.poster||undefined,duration:probe&&probe.d||undefined
+    },text:old.text||old.fileAvailable?.caption||''};
+  }
+  await withChatLock(ft.senderId,async()=>{
+    const list=await loadMsgs(ft.senderId);
+    const j=list.findIndex(m=>m.id===ft.fileId);
+    if(j!==-1){list[j]={...list[j],...upd};await saveMsgs(ft.senderId,list);}
+  });
+  await updateChat(ft.senderId,{lastMsg:ft.vnote?'Видео-кружок':(ft.name||'Файл'),lastMsgTime:Date.now()});
+
+  if(activePid===ft.senderId){
+    const updated=(await loadMsgs(ft.senderId)).find(m=>m.id===ft.fileId);
+    if(updated){
+      const row=document.querySelector(`.msg-row[data-msgid="${ft.fileId}"]`);
+      if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));
+      else appendOrReloadMsg(ft.senderId,updated);
+    }
+  }
+
+  // Сообщаем серверу, что файл сохранён — только теперь его можно удалять.
+  try{wsSend({type:'ack-file',fileId:ft.fileId});}catch(e){}
+  try{
+    if(wsUp&&ft.senderId!==MY_ID){
+      const key=await getKey(ft.senderId);
+      if(key){
+        const enc=await encData(ENC.encode(JSON.stringify({type:'file-delivered',fileId:ft.fileId,ts:Date.now()})),key);
+        wsSend({type:'send-msg',target:ft.senderId,msgId:uid(),payload:payloadToB64(enc)});
+      }
+    }
+  }catch(e){}
+  ft.state='done';
+  fileTransfers.delete(ft.fileId);
+  toast(`${ft.vnote?'Видео-кружок':(ft.name||'Файл')} загружен`);
+}
+
+async function startDownload(fileId,senderId,opts){
+  senderId=(senderId||'').toLowerCase();
+  if(!wsUp){toast('Нет соединения — попробуйте позже','warn');return;}
+  const existing=fileTransfers.get(fileId);
+  if(existing&&existing.state==='downloading')return;
+  const key=await getKey(senderId);
+  if(!key){toast('Нет ключа шифрования — введите пароль','err');return;}
+
+  const msgs=await loadMsgs(senderId);
+  const m=msgs.find(x=>x.id===fileId)||{};
+  const vnote=!!(opts&&opts.vnote)||!!m.videoNote||!!m._vnPending;
+  const total=(m.fileAvailable&&m.fileAvailable.totalChunks)||m._vnTotalChunks||0;
+  const state=lsGet(_dlStateKey(fileId),null);
+  let next=0;
+  if(state&&state.total===total&&state.next>0)next=state.next;
+  else{
+    // начинаем заново — чистим возможные старые чанки
+    if(total)for(let i=0;i<total;i++){try{await deleteBlob(_dlChunkId(fileId,i));}catch(e){}}
+    lsSet(_dlStateKey(fileId),{next:0,total,ts:Date.now()});
+  }
+
+  const ft={
+    fileId,senderId,key,next,total,state:'downloading',
+    mime:(opts&&opts.mime)||m.videoMime||(m.fileAvailable&&m.fileAvailable.mimeType)||'application/octet-stream',
+    name:(m.fileAvailable&&m.fileAvailable.name)||'Файл',
+    duration:m.voiceDuration||0,vnote,waitTries:0
+  };
+  fileTransfers.set(fileId,ft);
+  updateSpinnerProgress(fileId,Math.round((next/(total||1))*100));
+  _driveDownload(ft);
+}
+
+function downloadFileFromServer(fileId,senderId){return startDownload(fileId,senderId,{});}
+function _downloadVideoNote(fileId,senderId,videoMime){return startDownload(fileId,senderId,{vnote:true,mime:videoMime||'video/webm'});}
+
+// После перезапуска приложения продолжаем начатые ранее скачивания (не больше 2).
+async function _autoResumeDownloads(pid){
+  try{
+    if(activePid!==pid||!wsUp)return;
+    const msgs=await loadMsgs(pid);
+    let started=0;
+    for(const m of msgs){
+      if(!m.fileAvailable||!m.fileAvailable.totalChunks)continue;
+      const st=lsGet(_dlStateKey(m.id),null);
+      if(!st||!(st.next>0))continue;
+      if(fileTransfers.has(m.id))continue;
+      startDownload(m.id,pid,{vnote:!!m.videoNote});
+      if(++started>=2)break;
+    }
+  }catch(e){}
+}
+
+function _retryDownload(fileId){
+  const ft=fileTransfers.get(fileId);
+  if(!ft||ft.state==='done'||ft.state==='assembling'||ft._running)return;
+  ft.state='downloading';ft.waitTries=0;
+  _driveDownload(ft);
+}
+
+// ── ВХОДЯЩИЙ ФАЙЛ (file-available) ──────────────────────────────────────────
+
 async function handleFileAvailable(msg){
   const fileId=msg.fileId;
   const senderId=(msg.senderId||'').toLowerCase();
@@ -1553,8 +1909,6 @@ async function handleFileAvailable(msg){
   const isEncrypted=rawName.startsWith(FILE_META_PREFIX);
   const meta=await decryptFileMeta(rawName,key);
 
-  // Ключа нет — показываем заглушку и НЕ подтверждаем событие, чтобы сервер
-  // прислал его ещё раз после того, как пользователь введёт пароль.
   if(isEncrypted&&!meta){
     const existingPending=(await loadMsgs(senderId)).find(m=>m.id===fileId);
     if(!existingPending){
@@ -1573,45 +1927,29 @@ async function handleFileAvailable(msg){
   }
 
   const f=_fileMetaFields(meta,{name:rawName,mime:msg.mimeType,caption:msg.caption,thumb:msg.thumb});
-  // Совместимость со старыми видео-кружками (до шифрования метаданных):
-  // имя начиналось с '__vnote__', а длительность лежала в caption-JSON.
   if(!meta&&rawName.startsWith(VN_FILE_PREFIX)){
-    f.vnote=true;
-    f.mime=msg.mimeType||'video/webm';
+    f.vnote=true;f.mime=msg.mimeType||'video/webm';
     try{const legacy=JSON.parse(msg.caption||'{}');f.durSec=legacy.durSec||0;f.replyTo=legacy.replyTo||null;}catch(e){}
   }
 
   const existing=await loadMsgs(senderId);
   const existingMsg=existing.find(m=>m.id===fileId);
   if(existingMsg){
-    // Дубль: если раньше метаданные не расшифровались — обновляем запись.
     if(existingMsg._metaPending&&meta){
       await withChatLock(senderId,async()=>{
         const msgs=await loadMsgs(senderId);
         const idx=msgs.findIndex(m=>m.id===fileId);
         if(idx!==-1){
           const m=msgs[idx];
-          m._metaPending=false;
-          m.text=f.caption;
-          m.voiceDuration=f.durSec||m.voiceDuration||0;
-          m.replyTo=f.replyTo||m.replyTo||null;
-          m.videoMime=f.mime;
-          if(m.fileAvailable){
-            m.fileAvailable.name=f.name;
-            m.fileAvailable.mimeType=f.mime;
-            m.fileAvailable.thumb=f.thumb;
-            m.fileAvailable.chunksReady=chunksReady||totalChunks;
-          }
+          m._metaPending=false;m.text=f.caption;m.voiceDuration=f.durSec||m.voiceDuration||0;
+          m.replyTo=f.replyTo||m.replyTo||null;m.videoMime=f.mime;
+          if(m.fileAvailable){m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable.chunksReady=chunksReady||totalChunks;}
           await saveMsgs(senderId,msgs);
         }
       });
       if(currentScreen==='scr-chat'&&activePid===senderId){
         const updated=(await loadMsgs(senderId)).find(m=>m.id===fileId);
-        if(updated){
-          const row=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);
-          if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));
-          else appendOrReloadMsg(senderId,updated);
-        }
+        if(updated){const row=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));else appendOrReloadMsg(senderId,updated);}
       }
       return true;
     }
@@ -1622,17 +1960,12 @@ async function handleFileAvailable(msg){
     return true;
   }
 
-  // ── Видео-кружок ──
   if(f.vnote){
     const vnMsg={
-      id:fileId,text:'',type:'recv',
-      time:new Date(ts||Date.now()).toISOString(),
-      reactions:{},edited:false,replyTo:f.replyTo||null,
-      delivered:true,forwarded:false,
+      id:fileId,text:'',type:'recv',time:new Date(ts||Date.now()).toISOString(),
+      reactions:{},edited:false,replyTo:f.replyTo||null,delivered:true,forwarded:false,
       videoNote:true,voiceDuration:f.durSec||0,voiceListened:false,
-      videoMime:f.mime||'video/webm',
-      // videoBlobId будет установлен после скачивания
-      _vnPending:true,_vnFileId:fileId,_vnSenderId:senderId,
+      videoMime:f.mime||'video/webm',_vnPending:true,_vnFileId:fileId,_vnSenderId:senderId,
       _vnSize:size,_vnTotalChunks:totalChunks
     };
     await upsertMsg(senderId,vnMsg);
@@ -1641,18 +1974,17 @@ async function handleFileAvailable(msg){
       if(!document.querySelector(`.msg-row[data-msgid="${fileId}"]`))appendOrReloadMsg(senderId,vnMsg);
     }else{
       let _vnToastName;
-      await withChatLock(senderId, async () => {
-        const chats = await loadChats();
-        const chat = chats.find(c => c.peerId === senderId);
-        _vnToastName = chat?.peerName || senderId;
-        await updateChat(senderId, { unread: (chat?.unread || 0) + 1 });
+      await withChatLock(senderId,async()=>{
+        const chats=await loadChats();
+        const chat=chats.find(c=>c.peerId===senderId);
+        _vnToastName=chat?.peerName||senderId;
+        await updateChat(senderId,{unread:(chat?.unread||0)+1});
       });
-      toast(`${_vnToastName || senderId}: Видео-кружок`);
+      toast(`${_vnToastName||senderId}: Видео-кружок`);
     }
     return true;
   }
 
-  // ── Обычный файл ──
   const placeholderMsg={
     id:fileId,text:f.caption,type:'recv',time:new Date(ts||Date.now()).toISOString(),
     reactions:{},edited:false,replyTo:null,delivered:true,forwarded:false,
@@ -1664,20 +1996,19 @@ async function handleFileAvailable(msg){
     if(!document.querySelector(`.msg-row[data-msgid="${fileId}"]`))appendOrReloadMsg(senderId,placeholderMsg);
   }else{
     let _faToastName;
-    await withChatLock(senderId, async () => {
-      const chats = await loadChats();
-      const chat = chats.find(c => c.peerId === senderId);
-      _faToastName = chat?.peerName || senderId;
-      await updateChat(senderId, { unread: (chat?.unread || 0) + 1 });
+    await withChatLock(senderId,async()=>{
+      const chats=await loadChats();
+      const chat=chats.find(c=>c.peerId===senderId);
+      _faToastName=chat?.peerName||senderId;
+      await updateChat(senderId,{unread:(chat?.unread||0)+1});
     });
-    toast(`${_faToastName || senderId}: ${f.name}`);
+    toast(`${_faToastName||senderId}: ${f.name}`);
   }
   return true;
 }
 
-// Расшифровывает метаданные файлов, которые пришли без ключа (после ввода пароля).
 async function _resolvePendingFileMeta(pid){
-  const key=await getKey(pid); if(!key)return;
+  const key=await getKey(pid);if(!key)return;
   const changedIds=[];
   await withChatLock(pid,async()=>{
     const msgs=await loadMsgs(pid);
@@ -1687,17 +2018,9 @@ async function _resolvePendingFileMeta(pid){
       const meta=await decryptFileMeta(enc,key);
       if(!meta)continue;
       const f=_fileMetaFields(meta,{name:'Файл',mime:'application/octet-stream'});
-      m._metaPending=false;
-      m.text=f.caption;
-      m.voiceDuration=f.durSec||m.voiceDuration||0;
-      m.replyTo=f.replyTo||m.replyTo||null;
-      m.videoMime=f.mime;
-      if(m.fileAvailable){
-        m.fileAvailable.name=f.name;
-        m.fileAvailable.mimeType=f.mime;
-        m.fileAvailable.thumb=f.thumb;
-        m.fileAvailable._encName=enc;
-      }
+      m._metaPending=false;m.text=f.caption;m.voiceDuration=f.durSec||m.voiceDuration||0;
+      m.replyTo=f.replyTo||m.replyTo||null;m.videoMime=f.mime;
+      if(m.fileAvailable){m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable._encName=enc;}
       changedIds.push(m.id);
     }
     if(changedIds.length)await saveMsgs(pid,msgs);
@@ -1705,293 +2028,11 @@ async function _resolvePendingFileMeta(pid){
   if(changedIds.length&&currentScreen==='scr-chat'&&activePid===pid){
     const msgs=await loadMsgs(pid);
     for(const id of changedIds){
-      const m=msgs.find(x=>x.id===id);
-      if(!m)continue;
+      const m=msgs.find(x=>x.id===id);if(!m)continue;
       const row=document.querySelector(`.msg-row[data-msgid="${id}"]`);
       if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(m));
     }
   }
-}
-
-// Скачиваем видео-кружок в фоне и обновляем сообщение
-async function _downloadVideoNote(fileId, senderId, videoMime){
-  try{
-    // Используем существующий механизм скачивания файлов
-    const key=await getKey(senderId);
-    if(!key){console.warn('[vnote] no key for',senderId);return;}
-    fileTransfers.set(fileId,{state:'downloading',chunks:[],total:0,received:0,key,senderId,retries:0,maxRetries:6,_isVideoNote:true,_vnMime:videoMime});
-    wsSend({type:'fetch-file',fileId});
-    const ft=fileTransfers.get(fileId);
-    ft._timeoutTimer=setTimeout(()=>_retryDownload(fileId),30000);
-  }catch(e){console.error('[vnote] download error',e);}
-}
-
-async function downloadFileFromServer(fileId,senderId){
-  const key=await getKey(senderId);if(!key){toast('Нет ключа шифрования — введите пароль','err');return;}
-  
-  // ФИКС: Не перезаписываем объект, если он уже есть (чтобы не терять прогресс)
-  let ft = fileTransfers.get(fileId);
-  if (!ft) {
-    ft = {state:'downloading',chunks:[],total:0,received:0,key,senderId,retries:0,maxRetries:5};
-    fileTransfers.set(fileId, ft);
-  } else {
-    ft.state = 'downloading';
-    ft.retries = 0;
-  }
-  // Имя/тип/подпись уже сохранены в сообщении (расшифрованы при file-available).
-  try{
-    const stored=(await loadMsgs(senderId)).find(m=>m.id===fileId);
-    if(stored&&stored.fileAvailable){
-      ft.name=stored.fileAvailable.name;
-      ft.mimeType=stored.fileAvailable.mimeType;
-      ft.caption=stored.text||'';
-      ft.thumb=stored.fileAvailable.thumb||'';
-      ft.ts=stored.time?new Date(stored.time).getTime():Date.now();
-    }
-  }catch(e){}
-  
-  // ФИКС: Если мы уже что-то скачали, запрашиваем с нужного индекса
-  const fromIndex = ft._lastReceivedIndex !== undefined ? ft._lastReceivedIndex + 1 : (ft.received || 0);
-  wsSend({type:'fetch-file',fileId, fromIndex});
-  
-  if(ft._timeoutTimer) clearTimeout(ft._timeoutTimer);
-  ft._timeoutTimer=setTimeout(()=>_retryDownload(fileId),30000);
-}
-
-async function _retryDownload(fileId){
-  const ft=fileTransfers.get(fileId);
-  if(!ft||ft.state==='done')return;
-
-  // ОПТИМИЗАЦИЯ: Если очередь дешифровки ещё работает, не паникуем!
-  // Это значит, что чанки прилетели по сети, но CPU ещё занят их обработкой.
-  const q = _decryptQueue.get(fileId);
-  if (q && q.queue.length > 0) {
-    console.log(`[File] Decrypt queue is busy (${q.queue.length} left), delaying retry for ${fileId}`);
-    if(ft._timeoutTimer) clearTimeout(ft._timeoutTimer);
-    ft._timeoutTimer = setTimeout(() => _retryDownload(fileId), 10000); // Ждём ещё 10с
-    return;
-  }
-
-  // Убираем ограничение на количество попыток — теперь бесконечно!
-  ft.retries++;
-  ft.state='downloading';
-  
-  const fromIndex = ft._lastReceivedIndex !== undefined ? ft._lastReceivedIndex + 1 : (ft.received || 0);
-  
-  console.warn(`[File] Retry ${ft.retries} for ${fileId}, resuming from chunk ${fromIndex}/${ft.total}`);
-  if(ft._chunksReady!==undefined&&ft._chunksReady<ft.total&&fromIndex>=ft._chunksReady){
-    // Мы скачали всё что было на сервере, просто ждём новых чанков
-    console.log(`[File] Waiting for new chunks on server (${ft._chunksReady}/${ft.total})`);
-    toast(`Продолжаю скачивать…`,'warn');
-  } else {
-    toast(`Продолжаю загрузку…`,'warn');
-  }
-  if(!wsUp){
-    const _wait=()=>{if(wsUp){wsSend({type:'fetch-file',fileId,fromIndex});}else setTimeout(_wait,1000);};
-    setTimeout(_wait,1000);
-  } else {
-    wsSend({type:'fetch-file',fileId,fromIndex});
-  }
-  if(ft._timeoutTimer) clearTimeout(ft._timeoutTimer);
-  ft._timeoutTimer=setTimeout(()=>_retryDownload(fileId), 30000);
-}
-
-async function handleFileDataHeader(msg){
-  const{fileId,senderId,name,size,mimeType,totalChunks,caption,ts,fromIndex,chunksReady}=msg;
-  const ft=fileTransfers.get(fileId);if(!ft)return;
-  
-  ft.total=totalChunks;
-  // ФИКС: Инициализируем массив чанков только если он пустой
-  if(!ft.chunks || ft.chunks.length === 0){
-    ft.chunks = new Array(totalChunks).fill(null);
-  } else if (ft.chunks.length !== totalChunks) {
-    // Если размер изменился (странно, но бывает), расширяем
-    const newArr = new Array(totalChunks).fill(null);
-    for(let i=0; i<Math.min(ft.chunks.length, totalChunks); i++) newArr[i] = ft.chunks[i];
-    ft.chunks = newArr;
-  }
-
-  if(ft.received === undefined) ft.received = 0;
-  // Метаданные приходят зашифрованными: расшифровываем ключом чата.
-  const meta=await decryptFileMeta(name,ft.key);
-  const f=_fileMetaFields(meta,{name:ft.name||name,mime:ft.mimeType||mimeType,caption:ft.caption||caption});
-  ft.name=f.name;ft.size=size;ft.mimeType=f.mime;ft.caption=f.caption;ft.ts=ts;ft.senderId=senderId;
-  if(f.durSec)ft._vnDur=f.durSec;
-  if(f.thumb)ft.thumb=f.thumb;
-  ft._resumeFromIndex=fromIndex||0;
-  ft._chunksReady=chunksReady||totalChunks;
-  
-  console.log(`[File] Header for ${fileId}: ${totalChunks} chunks, ready on server: ${chunksReady}, resuming from ${fromIndex}`);
-  
-  if(ft._timeoutTimer){clearTimeout(ft._timeoutTimer);ft._timeoutTimer=null;}
-  ft._timeoutTimer=setTimeout(()=>_retryDownload(fileId),30000);
-}
-
-// Очередь декрипта чанков — обрабатываем по одному чтобы не блокировать UI
-const _decryptQueue=new Map(); // fileId -> {queue:[], running:bool}
-async function _processDecryptQueue(fileId){
-  const q=_decryptQueue.get(fileId);
-  if(!q||q.running)return;
-  q.running=true;
-  
-  // ОПТИМИЗАЦИЯ: Обрабатываем чанки пачками по 5 штук параллельно
-  // Это значительно ускоряет процесс на многоядерных CPU и не дает UI зависнуть
-  while(q.queue.length>0){
-    const batch = q.queue.splice(0, 5);
-    await Promise.all(batch.map(async (msg) => {
-      const ft=fileTransfers.get(msg.fileId);
-      if(!ft) return;
-      try{
-        const encBuf=base64ToArrayBuffer(msg.data);
-        const decBuf=await decData(encBuf,ft.key);
-        ft.chunks[msg.index]=decBuf;
-        ft.received=(ft.received||0)+1;
-        
-        // Сбрасываем тайм-аут ожидания
-        if(ft._timeoutTimer){clearTimeout(ft._timeoutTimer);ft._timeoutTimer=null;}
-        if(ft.received < ft.total){
-          ft._timeoutTimer=setTimeout(()=>_retryDownload(msg.fileId),30000);
-        }
-      }catch(e){console.warn(`chunk decrypt error index=${msg.index}`,e);}
-    }));
-
-    const ft=fileTransfers.get(fileId);
-    if(ft) {
-      const pct=Math.round((ft.received/ft.total)*100);
-      updateSpinnerProgress(fileId,pct);
-      
-      // ФИКС: Проверяем готовность к сборке.
-      // Если это последний чанк, запускаем сборку немедленно.
-      const isComplete = ft.received >= ft.total && ft.chunks.every(c => c !== null);
-      if(isComplete && ft.state !== 'done' && ft.state !== 'assembling'){
-        console.log(`[File] All chunks received for ${fileId}, assembling...`);
-        if(ft._timeoutTimer){clearTimeout(ft._timeoutTimer);ft._timeoutTimer=null;}
-        await assembleFile(fileId);
-      } else if (ft.received < ft.total) {
-        // Если мы скачали всё что было на сервере, но файл не закончен,
-        // запускаем retry через 30 секунд.
-        if (ft.received >= ft._chunksReady) {
-           if(ft._timeoutTimer) clearTimeout(ft._timeoutTimer);
-           ft._timeoutTimer = setTimeout(() => _retryDownload(fileId), 30000);
-        }
-      }
-    }
-    await new Promise(r=>setTimeout(r,0));
-  }
-  q.running=false;
-  _decryptQueue.delete(fileId);
-}
-
-async function handleFileDataChunk(msg){
-  const{fileId,index,total,data}=msg;
-  const ft=fileTransfers.get(fileId);if(!ft)return;
-  if(!ft.chunks)ft.chunks=new Array(total).fill(null);
-  if(ft.chunks[index]!==null)return;
-  
-  // ФИКС: Запоминаем индекс последнего прилетевшего по сети чанка.
-  // Если случится Retry, мы продолжим с index + 1, даже если этот чанк ещё не дешифрован.
-  ft._lastReceivedIndex = Math.max(ft._lastReceivedIndex || 0, index);
-
-  // Ставим в очередь — не await сразу чтобы WS мог принять следующий chunk
-  if(!_decryptQueue.has(fileId))_decryptQueue.set(fileId,{queue:[],running:false});
-  _decryptQueue.get(fileId).queue.push({fileId,index,total,data});
-  _processDecryptQueue(fileId); // fire-and-forget
-}
-
-async function assembleFile(fileId){
-  const ft=fileTransfers.get(fileId);if(!ft||ft.state==='done')return;ft.state='assembling';
-  try{
-    // ОПТИМИЗАЦИЯ 4: собираем чанки через Blob — не нужно копировать все данные в Uint8Array
-    // Браузер собирает Blob эффективно в памяти, без лишних копий
-    const blobParts = ft.chunks.map(buf => new Blob([buf]));
-    const combinedBlob = new Blob(blobParts, {type: ft.mimeType || 'application/octet-stream'});
-    // Получаем ArrayBuffer только для сохранения в IDB
-    const combined = { buffer: await combinedBlob.arrayBuffer() };
-
-    // ── Видео-кружок: особая обработка ──────────────────────────────────────
-    if(ft._isVideoNote){
-      const vnMime=ft._vnMime||'video/webm';
-      const vnBlobId=fileId+'_vnote';
-      try{
-        await saveBlob(vnBlobId,combined.buffer);
-      }catch(e){
-        console.error('[File] Failed to save video note blob:',e);
-        toast('Ошибка сохранения видео-кружка','err');
-        fileTransfers.delete(fileId);
-        return;
-      }
-      // ОПТИМИЗАЦИЯ 4: используем уже готовый combinedBlob для ObjectURL
-      const vnBlob=new Blob([combinedBlob],{type:vnMime});
-      const vnUrl=URL.createObjectURL(vnBlob);
-      const finalMsg={
-        id:fileId,text:'',type:'recv',
-        time:new Date(ft.ts||Date.now()).toISOString(),
-        reactions:{},edited:false,replyTo:null,delivered:true,forwarded:false,
-        videoNote:true,
-        voiceDuration:0, // durSec будет в ft.caption (JSON)
-        voiceListened:false,
-        videoBlobId:vnBlobId,
-        videoMime:vnMime,
-        _vnPending:false,
-        _readReceiptSent:true,
-      };
-      // Восстанавливаем durSec из caption
-      try{if(ft._vnDur)finalMsg.voiceDuration=ft._vnDur;}catch(e){}
-      await upsertMsg(ft.senderId,finalMsg);
-      await updateChat(ft.senderId,{lastMsg:'Видео-кружок',lastMsgTime:new Date(finalMsg.time).getTime()});
-      if(currentScreen==='scr-chat'&&activePid===ft.senderId){
-        const existingRow=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);
-        const renderMsg={...finalMsg,videoData:vnUrl};
-        if(existingRow)(existingRow.closest('.msg-row-outer')||existingRow).replaceWith(buildRow(renderMsg));
-        else appendOrReloadMsg(ft.senderId,renderMsg);
-      }
-      // ИСПРАВЛЕНИЕ: Отправляем ack-file ТОЛЬКО ПОСЛЕ сохранения в IDB
-      wsSend({type:'ack-file',fileId});
-      fileTransfers.delete(fileId);
-      // Уведомляем отправителя → ✔✔
-      const _vnKey=await getKey(ft.senderId).catch(()=>null);
-      if(_vnKey&&wsUp&&ft.senderId!==MY_ID){
-        try{
-          const _vnEnc=await encData(ENC.encode(JSON.stringify({type:'file-delivered',fileId,ts:Date.now()})),_vnKey);
-          wsSend({type:'send-msg',target:ft.senderId,msgId:uid(),payload:payloadToB64(_vnEnc)});
-        }catch(e){}
-      }
-      return;
-    }
-
-    // ОПТИМИЗАЦИЯ 4: используем уже готовый combinedBlob — не создаём лишних копий
-    const _combinedBlob=combinedBlob;
-    const _blobUrl=URL.createObjectURL(_combinedBlob);
-    try{
-      await saveBlob(fileId,combined.buffer);
-    }catch(e){
-      console.error('[File] Failed to save blob:',e);
-      toast('Ошибка сохранения файла','err');
-      fileTransfers.delete(fileId);
-      return;
-    }
-    const finalMsg={id:fileId,text:ft.caption||'',type:'recv',time:new Date(ft.ts||Date.now()).toISOString(),reactions:{},edited:false,replyTo:null,delivered:true,forwarded:false,fileAvailable:null,_readReceiptSent:true,file:{name:ft.name,type:ft.mimeType,size:ft.size,blobId:fileId}};
-    await upsertMsg(ft.senderId,finalMsg);
-    await updateChat(ft.senderId,{lastMsg:`${ft.name}`,lastMsgTime:new Date(finalMsg.time).getTime()});
-    const renderMsg={...finalMsg,file:{...finalMsg.file,_tempUrl:_blobUrl}};
-    if(currentScreen==='scr-chat'&&activePid===ft.senderId){
-      const existingRow=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);
-      if(existingRow)(existingRow.closest('.msg-row-outer')||existingRow).replaceWith(buildRow(renderMsg));
-      else appendOrReloadMsg(ft.senderId,renderMsg);
-    }
-    // ИСПРАВЛЕНИЕ: Отправляем ack-file ТОЛЬКО ПОСЛЕ сохранения в IDB
-    wsSend({type:'ack-file',fileId});
-    fileTransfers.delete(fileId);
-    toast(`${ft.name} загружен`);
-    const _fdKey=await getKey(ft.senderId).catch(()=>null);
-    if(_fdKey&&wsUp&&ft.senderId!==MY_ID){
-      try{
-        const _fdEnc=await encData(ENC.encode(JSON.stringify({type:'file-delivered',fileId,ts:Date.now()})),_fdKey);
-        wsSend({type:'send-msg',target:ft.senderId,msgId:uid(),payload:payloadToB64(_fdEnc)});
-      }catch(e){}
-    }
-  }catch(e){console.error('assembleFile error',e);toast('Ошибка сборки файла','err');const spinner=document.querySelector(`.tg-spinner[data-fileid="${fileId}"]`);if(spinner)resetSpinnerToDownload(spinner,fileId,ft.senderId);}
-  ft.state='done';
 }
 
 function updateSpinnerProgress(fileId, pct) {
@@ -2174,19 +2215,11 @@ function _enqueueVoiceListened(targetPid, voiceMsgId){
 // ИСПРАВЛЕНИЕ: Возобновляем все активные загрузки файлов при reconnect
 function _resumeAllFileTransfers(){
   if(!wsUp) return;
-  const activeTransfers = Array.from(fileTransfers.entries());
-  if(activeTransfers.length === 0) return;
-  console.log(`[File] Resuming ${activeTransfers.length} file transfers after reconnect`);
-  for(const [fileId, ft] of activeTransfers){
-    if(ft.state === 'downloading'){
-      const fromIndex = ft.received || 0;
-      console.log(`[File] Resuming ${fileId}: from chunk ${fromIndex}/${ft.total}`);
-      wsSend({type:'fetch-file', fileId, fromIndex});
-      // Сбрасываем таймер, чтобы не было двойного retry
-      if(ft._timeoutTimer){
-        clearTimeout(ft._timeoutTimer);
-      }
-      ft._timeoutTimer = setTimeout(()=>_retryDownload(fileId), 30000);
+  for(const [fileId,ft] of fileTransfers){
+    if(ft.state==='downloading'||ft.state==='paused'){
+      ft.state='downloading';
+      ft.waitTries=0;
+      _driveDownload(ft);
     }
   }
 }
@@ -2347,69 +2380,39 @@ async function onWS(msg){
     }
     // ОПТИМИЗАЦИЯ 3+4: сервер сообщает сколько чанков уже есть — обновляем UI
     case 'file-chunks-update':{
-      const{fileId:cuFileId,chunksReady:cuReady,totalChunks:cuTotal}=msg;
-      const ft=fileTransfers.get(cuFileId);
-      if(ft){
-        ft._chunksReady = cuReady;
-        if(ft.state==='downloading'){
-          const pct=Math.round((cuReady/cuTotal)*100);
-          updateSpinnerProgress(cuFileId,pct);
-          // Если мы "зависли" на ожидании чанков, а они появились — толкаем загрузку
-          if(ft.received >= (ft._lastReceivedIndex||0) && ft.received < cuTotal){
-            _retryDownload(cuFileId);
-          }
+      const cuFt=fileTransfers.get(msg.fileId);
+      if(cuFt){
+        cuFt.chunksReady=msg.chunksReady;
+        // Отправитель догрузил новые чанки — будим ожидающую докачку
+        if(cuFt.state==='downloading'&&!cuFt._running&&(msg.chunksReady||0)>(cuFt.next||0)){
+          _driveDownload(cuFt);
         }
       }
       break;
     }
-    case 'file-data-header':await handleFileDataHeader(msg);break;
-    case 'file-data-chunk':await handleFileDataChunk(msg);break;
+    case 'file-data-header':handleFileDataHeader(msg);break;
+    case 'file-data-chunk':handleFileDataChunk(msg);break;
+    case 'file-data-end':handleFileDataEnd(msg);break;
     case 'store-file-header-ack':{
-      // ФИКС: проверяем оба ключа — прямой fileId (для видео-кружков) и 'header_ack_'+fileId (для обычных файлов)
-      const waiter1=storeAckWaiters.get(msg.fileId);
-      if(waiter1)waiter1.resolve();
-      const waiter2=storeAckWaiters.get('header_ack_'+msg.fileId);
-      if(waiter2)waiter2.resolve({receivedChunks:[]});
+      const w=storeAckWaiters.get('hdr_'+msg.fileId);
+      if(w)w.resolve({});
       break;
     }
-    case 'store-chunks-ack':
-      if(storeAckWaiters.has(msg.fileId)) storeAckWaiters.get(msg.fileId).resolve();
-      if(msg.receivedCount !== undefined){
-        const lastIdx = msg.receivedCount - 1;
-        if(storeAckWaiters.has('chunk_'+msg.fileId+'_'+lastIdx)) storeAckWaiters.get('chunk_'+msg.fileId+'_'+lastIdx).resolve();
-      }
+    case 'store-chunks-ack':{
+      const w=storeAckWaiters.get('chunks_'+msg.fileId);
+      if(w)w.resolve(msg);
       break;
-    case 'file-status':
-      if(storeAckWaiters.has('status_'+msg.fileId)) storeAckWaiters.get('status_'+msg.fileId).resolve(msg);
+    }
+    case 'file-status':{
+      const w=storeAckWaiters.get('status_'+msg.fileId);
+      if(w)w.resolve(msg);
       break;
+    }
     case 'file-upload-complete':{
-      // Сервер получил все чанки — финализируем UI
-      const {fileId:fucId}=msg;
-      // Отменяем fallback таймер если есть
-      if(window._uploadFinalizeTimers?.[fucId]){
-        clearTimeout(window._uploadFinalizeTimers[fucId]);
-        delete window._uploadFinalizeTimers[fucId];
-      }
-      // ФИКС: для видео-кружков — сначала обновляем прогресс до 100%, потом финализируем
-      updateSpinnerProgress(fucId, 100);
-      updateUploadProgress(fucId, 100);
-      // Небольшая задержка чтобы пользователь увидел 100% перед заменой UI
-      await new Promise(r=>setTimeout(r,300));
-      // Снимаем uploading=false только после подтверждения сервером и ДО финального рендера строки
-      const _fucPid = _fileSentToPeer.get(fucId) || activePid;
-      await withChatLock(_fucPid,async()=>{
-        const msgs=await loadMsgs(_fucPid);
-        const idx=msgs.findIndex(x=>x.id===fucId);
-        if(idx!==-1){msgs[idx].uploading=false;await saveMsgs(_fucPid,msgs);}
-      });
-      await finalizeUploadUI(fucId,_fucPid);
-      // Убираем upload-спиннер с видео-кружка (vn-dl-wrap)
-      const _vnUpOv=document.querySelector(`.vn-dl-spinner[data-fileid="${fucId}"]`)?.closest('.vn-dl-wrap');
-      if(_vnUpOv){
-        _vnUpOv.style.transition='opacity .3s';
-        _vnUpOv.style.opacity='0';
-        setTimeout(()=>_vnUpOv.remove(),350);
-      }
+      updateSpinnerProgress(msg.fileId,100);
+      if(typeof updateUploadProgress==='function')updateUploadProgress(msg.fileId,100);
+      const w=storeAckWaiters.get('complete_'+msg.fileId);
+      if(w)w.resolve({});
       break;
     }
     case 'file-fetch-partial':{
@@ -2450,20 +2453,11 @@ async function onWS(msg){
     }
     case 'incoming-msg':{
       const from=(msg.from||'').toLowerCase();
-      // НЕ отправляем ack-msg «навсегда в память» — сначала надёжно
-      // кладём в persistent-очередь, а уже потом flush'им если чат открыт.
-      // Это защищает read-receipts при reconnect / leaveChat / reload.
-      _queuePendingAck(from,msg.msgId,eventId);
-      // Если я СЕЙЧАС нахожусь в чате с этим человеком — отправляем сразу
-      // (я уже вижу сообщение на экране)
-      if(activePid === from && currentScreen === 'scr-chat'){
-        _flushPendingAcks(from);
-      }
-      // Если контакт заблокирован — молча игнорируем входящее сообщение
+      // Подтверждение «доставлено» отправляем СРАЗУ после успешного сохранения
+      // (ниже). Прочитано — отдельным ack-msg, когда пользователь откроет чат.
       if(isContactBlocked(from)){
-        // Всё равно ackуем чтобы сервер не держал событие в очереди.
-        // eventId уже лежит внутри pending-ack и будет отправлен вместе с ack-msg.
-        _flushPendingAcks(from);
+        // Событие всё равно подтверждаем, чтобы сервер не держал его в очереди.
+        _ackEventNow(eventId);
         break;
       }
       // Немедленно пробуем drain pending для этого отправителя (если есть ключ)
@@ -2478,7 +2472,11 @@ async function onWS(msg){
         const buf=typeof msg.payload==='string'?base64ToArrayBuffer(msg.payload):new Uint8Array(msg.payload).buffer;
         const pt=DEC.decode(await decData(buf,key));
         await handleEnvelope(from,JSON.parse(pt));
-        // ГАРАНТИРОВАННАЯ ДОСТАВКА: Обновляем bc_last_event_id ТОЛЬКО после успешной расшифровки и сохранения
+        // Доставлено на устройство — подтверждаем событие сразу (очередь сервера
+        // очищается, повторов не будет). Прочтение уйдёт отдельно.
+        _ackEventNow(eventId);
+        _queuePendingAck(from,msg.msgId,null);
+        if(activePid===from&&currentScreen==='scr-chat')_flushPendingAcks(from);
         if(eventId && eventId > lsGet('bc_last_event_id', 0)) lsSet('bc_last_event_id', eventId);
       }catch(e){
         console.warn('decrypt fail',e);
@@ -2486,6 +2484,8 @@ async function onWS(msg){
       }
       break;
     }
+    case 'msg-accepted':_onMsgAccepted(msg.msgId);break;
+    case 'msg-rejected':_onMsgRejected(msg.msgId,msg.reason);break;
     case 'msg-delivered':await markDelivered(msg.msgId,msg.by);if(eventId){wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}break;
     case 'voice-listened':await markVoiceListened(msg.voiceMsgId,(msg.from||'').toLowerCase());if(eventId){wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}break;
     case 'vn-watched':await markVnWatched(msg.vnMsgId,(msg.from||'').toLowerCase());if(eventId){wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}break;
@@ -3005,6 +3005,9 @@ function _onMessagesScroll(){
   // ИСПРАВЛЕНИЕ: Логика Telegram — кнопка появляется при скролле вверх
   // если пользователь отдалился от конца чата
   const distanceFromBottom=area.scrollHeight-area.scrollTop-area.clientHeight;
+
+  // Догрузка старых сообщений при подходе к верхнему краю
+  if(currentScrollPos<80&&!_historyNoMore)loadOlderMessages();
   
   if(scrollDirection==='up'&&distanceFromBottom>100){
     // Скроллим вверх и далеко от конца — показываем кнопку
@@ -3254,7 +3257,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.1.0</span>
+          <span>v1.2.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -3995,7 +3998,35 @@ window.saveContact=async()=>{const name=$('newContactName').value.trim(),id=$('n
 
 // ── SCREENS ──
 let currentScreen='scr-home';
-function goScreen(id){document.querySelectorAll('.screen').forEach(s=>{s.classList.remove('active');s.classList.add('hidden');});$(id).classList.remove('hidden');$(id).classList.add('active');currentScreen=id;}
+let _goScreenTimer=null;
+function goScreen(id){
+  const target=$(id);if(!target)return;
+  if(_goScreenTimer){clearTimeout(_goScreenTimer);_goScreenTimer=null;}
+  target.classList.remove('is-offscreen');
+  document.body.classList.add('is-transitioning');
+  const others=[];
+  document.querySelectorAll('.screen').forEach(s=>{
+    if(s===target){
+      s.classList.remove('hidden');
+      s.classList.add('active');
+      s.classList.add('is-animating');
+    }else{
+      s.classList.remove('active');
+      s.classList.add('hidden');
+      others.push(s);
+    }
+  });
+  currentScreen=id;
+  _goScreenTimer=setTimeout(()=>{
+    _goScreenTimer=null;
+    target.classList.remove('is-animating');
+    document.body.classList.remove('is-transitioning');
+    // Покинутые экраны полностью убираем из отрисовки (меньше слоёв — плавнее).
+    others.forEach(s=>s.classList.add('is-offscreen'));
+  },360);
+}
+// Все экраны, кроме стартового, не рисуем до первого открытия.
+document.querySelectorAll('.screen:not(.active)').forEach(s=>s.classList.add('is-offscreen'));
 window.goHome=()=>{closeFab();goScreen('scr-home');renderChatList();};
 window.showContacts=()=>{renderContacts();goScreen('scr-contacts');};
 
@@ -4198,16 +4229,18 @@ window.closeShareScreen=function(){
 };
 
 let activePid='',renderedCount=0;
+let _openingToken=0;
 window.openChatById=async function(pid){
-  closeFab();await updateChat(pid,{unread:0,marked:false});resetMsgSearch();exitSelectionMode();goScreen('scr-chat');
-  activePid=pid;stopPeerActivity();
-  _sendPresenceSubscriptions();
+  // ВАЖНО: сначала готовим данные и разметку, и только потом запускаем
+  // анимацию перехода. Раньше экран уезжал, а затем главный поток блокировался
+  // на IndexedDB и построении сотен строк — отсюда «зависло-прыгнуло».
+  const token=++_openingToken;
+  closeFab();resetMsgSearch();exitSelectionMode();clearMediaPreview();
+  activePid=pid;stopPeerActivity();_sendPresenceSubscriptions();
   const chat=(await loadChats()).find(c=>c.peerId===pid)||{};
+  if(token!==_openingToken)return;
   $('peerName').textContent=chat.peerName||pid;
-  // ИСПРАВЛЕНИЕ: если WS уже подключён — не запускаем анимацию "Подключение..."
-  // Сразу показываем текущий статус (как в Telegram)
   if (wsUp) {
-    // WS уже готов — показываем текущий презенс (если известен)
     $('sendBtn').disabled=false;
     if (online[pid]) {
       _stopConnDots();
@@ -4221,48 +4254,48 @@ window.openChatById=async function(pid){
   } else {
     setPeerStatus('offline','Не в сети');$('sendBtn').disabled=true;_startConnDots('Подключение');
   }
-  renderedCount=0;clearMediaPreview();
-  // Инициализируем UI блокировки
+  renderedCount=0;
   const blockBtn=$('blockContactBtn');
   if(blockBtn){blockBtn.style.display=(pid===MY_ID)?'none':'flex';}
-  // Сбрасываем баннер к дефолту
   const banner=$('blockedBanner');
   if(banner)banner.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M4.929 4.929 19.07 19.071\" /> </svg> Контакт заблокирован — отправка сообщений недоступна';
   updateBlockUI(pid);
-  // Если нас заблокировали — показываем баннер "вы заблокированы"
   if(lsGet(`bc_blocked_by_${pid}`,false)&&!isContactBlocked(pid)){
     setPeerStatus('blocked','Вы заблокированы');
     const inputBar=$('chatInputBar');
     if(inputBar)inputBar.classList.add('blocked-mode');
     if(banner){banner.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M4.929 4.929 19.07 19.071\" /> </svg> Вы заблокированы этим контактом';banner.classList.add('visible');}
   }
+
+  // Рендер истории в ещё скрытый экран (последние 30 сообщений).
   await loadChatHistory(pid,true);
+  if(token!==_openingToken)return;
+
+  // Теперь переход: контент уже готов, главный поток свободен.
+  goScreen('scr-chat');
   initPinnedBar(pid);
   initAutoDelBtn(pid);
   ensureWS();warmKey(pid);
+
+  // Второстепенное — после завершения перехода.
+  updateChat(pid,{unread:0,marked:false}).catch(()=>{});
   if(wsUp){updateSendBtn();wsSend({type:'query-presence',target:pid});}
-  const key=await getKey(pid);
-  if(key){
-    await drainPending(pid,key);
-    // После drain пересчитываем renderedCount из реальной БД перед дозагрузкой
-    if(activePid===pid){
-      const msgsAfterDrain=await loadMsgs(pid);
-      const domRows=$('messagesArea')?.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]');
-      // renderedCount = кол-во строк в DOM (не в БД!) — чтобы slice не захватил лишнее
-      renderedCount=domRows?domRows.length:renderedCount;
-      await loadChatHistory(pid,false);
-    }
-  }
-  if(activePid===pid)requestAnimationFrame(()=>{const a=$('messagesArea');if(a)a.scrollTop=a.scrollHeight;});
-  // Отправляем read-receipt собеседнику — у него появятся ✔✔ на его отправленных
-  // Делаем это с небольшой задержкой чтобы чат успел отрисоваться
-  if(pid !== MY_ID){
-    // Flush pending acks — отправляем серверу ack-msg для всех сообщений этого чата
-    // Сервер пошлёт msg-delivered отправителю → у него появятся ✔✔
-    _flushPendingAcks(pid);
-    // Также шлём chat-read зашифрованный envelope (для файлов и старых сообщений)
-    setTimeout(()=>{ if(activePid===pid) _sendChatReadReceipt(pid).catch(()=>{}); }, 600);
-  }
+  _flushPendingAcks(pid);
+  setTimeout(()=>{
+    if(activePid!==pid)return;
+    const a=$('messagesArea');if(a)a.scrollTop=a.scrollHeight;
+    if(pid!==MY_ID)_sendChatReadReceipt(pid).catch(()=>{});
+    getKey(pid).then(async key=>{
+      if(!key)return;
+      await drainPending(pid,key);
+      if(activePid===pid){
+        const domRows=$('messagesArea')?.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]');
+        renderedCount=domRows?domRows.length:renderedCount;
+        loadChatHistory(pid,false).catch(()=>{});
+      }
+    }).catch(()=>{});
+    _autoResumeDownloads(pid).catch(()=>{});
+  },420);
 };
 
 window.forgetPassword=()=>{
@@ -4543,20 +4576,24 @@ window.handleFileSelect=async e=>{
 };
 
 // ── SEND ──
+// ── SEND ──
 async function sendSingleMsg(text,fileInfo=null,existingId=null){
-  // ИСПРАВЛЕНИЕ: При отправке сообщения сбрасываем флаг скроллинга вверх
   _isScrollingUp=false;
-  
+
   if(activePid===MY_ID){
     const msgId=existingId||uid(),ts=Date.now();
     const m={id:msgId,text,type:'sent',time:new Date(ts).toISOString(),reactions:{},edited:false,replyTo:replyTo||null,delivered:true,forwarded:false};
     if(fileInfo&&fileInfo.isMedia){m.media={type:fileInfo.type,data:fileInfo.data};m.caption=text;}
-    else if(fileInfo){
-      let data=fileInfo.data;
-      if(!data&&fileInfo.blob){
-        const ab=await readFileAsArrayBuffer(fileInfo.blob);
-        data=`data:${fileInfo.type};base64,${arrayBufferToBase64(ab)}`;
-      }
+    else if(fileInfo&&fileInfo.blob){
+      // Для «Избранного» храним Blob напрямую — без чтения всего файла в память.
+      await _storeBlobSafe(msgId,fileInfo.blob);
+      let probe=null;
+      if((fileInfo.type||'').startsWith('video/'))probe=await probeVideoBlob(fileInfo.blob);
+      m.file={name:fileInfo.name,type:fileInfo.type,size:fileInfo.size,blobId:msgId,
+        width:probe&&probe.w||undefined,height:probe&&probe.h||undefined,
+        poster:probe&&probe.poster||undefined,duration:probe&&probe.d||undefined};
+    }else if(fileInfo){
+      const data=fileInfo.data;
       if(data&&data.length>100000){
         try{
           const buf=base64ToArrayBuffer(data.replace(/^data:[^,]+,/,''));
@@ -4567,66 +4604,87 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
         m.file={name:fileInfo.name,type:fileInfo.type,size:fileInfo.size,data};
       }
     }
-    await upsertMsg(MY_ID,m);const lp=fileInfo&&!fileInfo.isMedia?`${fileInfo.name}`:fileInfo&&fileInfo.isMedia?'Фото':text.slice(0,28);await updateChat(MY_ID,{lastMsg:lp,lastMsgTime:ts});appendOrReloadMsg(MY_ID,m);return;
+    await upsertMsg(MY_ID,m);
+    const lp=fileInfo&&!fileInfo.isMedia?`${fileInfo.name}`:fileInfo&&fileInfo.isMedia?'Фото':text.slice(0,28);
+    await updateChat(MY_ID,{lastMsg:lp,lastMsgTime:ts});
+    appendOrReloadMsg(MY_ID,m);
+    return;
   }
 
   const msgId=existingId||uid(),ts=Date.now();
-  const targetPid = activePid;
+  const targetPid=activePid;
 
-  // Если это не переотправка существующего сообщения
+  // Ключ нужен до постановки в очередь — иначе сообщение нечем зашифровать.
+  try{await ensureKey(targetPid);}catch(e){return msgId;}
+
+  // Для видео сразу узнаём размеры/постер, чтобы карточка не «прыгала» в размере.
+  let probe=null;
+  if(fileInfo&&fileInfo.blob&&!fileInfo.isMedia&&(fileInfo.type||'').startsWith('video/')){
+    probe=await probeVideoBlob(fileInfo.blob);
+  }
+
   if(!existingId){
-    const m={id:msgId,text,type:'sent',time:new Date(ts).toISOString(),reactions:{},edited:false,replyTo:replyTo||null,delivered:false,forwarded:false,_pending:!wsUp};
+    const m={id:msgId,text,type:'sent',time:new Date(ts).toISOString(),reactions:{},edited:false,
+      replyTo:replyTo||null,delivered:false,forwarded:false,_pending:true};
     if(fileInfo&&fileInfo.isMedia){
       m.media=fileInfo.media||{type:fileInfo.type,data:fileInfo.data};
       m.caption=text;
-    } else if(fileInfo){
+    }else if(fileInfo&&fileInfo.isVideoNote){
+      m.videoNote=true;
+      m.videoBlobId=msgId;
+      m.videoMime=fileInfo.type||'video/webm';
+      m.voiceDuration=fileInfo.durSec||0;
+      m.voiceListened=false;
       m.uploading=true;
-      m.file={name:fileInfo.name,type:fileInfo.type,size:fileInfo.size,blobId:msgId};
+    }else if(fileInfo){
+      m.uploading=true;
+      m.file={name:fileInfo.name,type:fileInfo.type,size:fileInfo.size,blobId:msgId,
+        width:probe&&probe.w||undefined,height:probe&&probe.h||undefined,
+        poster:probe&&probe.poster||undefined,
+        duration:probe&&probe.d||fileInfo.durSec||undefined};
     }
-    
     await upsertMsg(targetPid,m);
     await updateChat(targetPid,{lastMsg:fileInfo&&!fileInfo.isMedia?fileInfo.name:fileInfo&&fileInfo.isMedia?'Фото':text.slice(0,28),lastMsgTime:ts});
     appendOrReloadMsg(targetPid,m);
   }
 
-  if(!wsUp){
-    // Офлайн: кладём в единую очередь. Бинарные данные — в IndexedDB,
-    // в localStorage остаются только метаданные.
-    try{
-      if(fileInfo&&fileInfo.isMedia){
-        const mediaData=(fileInfo.media&&fileInfo.media.data)||fileInfo.data||'';
-        if(mediaData){
-          const b64=mediaData.replace(/^data:[^,]+,/,'');
-          await saveBlob(msgId+'_media',base64ToArrayBuffer(b64));
-          _outboxPush({type:'media',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,
-            caption:text,mediaType:fileInfo.type||'image/jpeg',mediaBlobId:msgId+'_media'});
-        }else{
-          _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null});
-        }
-      }else if(fileInfo&&fileInfo.blob){
-        await saveBlob(msgId,await readFileAsArrayBuffer(fileInfo.blob));
-        _outboxPush({type:'file',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,
-          fileBlobId:msgId,fileInfo:{name:fileInfo.name,type:fileInfo.type,size:fileInfo.size}});
+  // Долговечная очередь: запись попадает в localStorage ДО отправки.
+  // Из очереди она исчезнет только после подтверждения сервером
+  // (msg-accepted) или проверенной загрузки файла.
+  try{
+    if(fileInfo&&fileInfo.isMedia){
+      const mediaData=(fileInfo.media&&fileInfo.media.data)||fileInfo.data||'';
+      if(mediaData){
+        const b64=mediaData.replace(/^data:[^,]+,/,'');
+        await _storeBlobSafe(msgId+'_media',new Blob([base64ToArrayBuffer(b64)],{type:fileInfo.type||'image/jpeg'}));
+        _outboxPush({type:'media',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,
+          caption:text,mediaType:fileInfo.type||'image/jpeg',mediaBlobId:msgId+'_media',
+          nextTry:0,attempts:0});
       }else{
-        _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null});
+        _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,nextTry:0,attempts:0});
       }
-    }catch(e){
-      _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null});
+    }else if(fileInfo&&fileInfo.blob){
+      await _storeBlobSafe(msgId,fileInfo.blob);
+      let thumb='';
+      try{thumb=await generateThumb(fileInfo);}catch(e){}
+      _outboxPush({type:'file',peerId:targetPid,msgId,fileBlobId:msgId,
+        fileInfo:{name:fileInfo.name,type:fileInfo.type,size:fileInfo.size},
+        text:text||'',caption:text||'',replyTo:replyTo||fileInfo.replyTo||null,ts,thumb,
+        videoNote:!!fileInfo.isVideoNote,duration:fileInfo.durSec||0,
+        nextTry:0,attempts:0});
+      _fileSentToPeer.set(msgId,targetPid);
+      try{const _sftp=lsGet('_fileSentToPeer',{});_sftp[msgId]=targetPid;lsSet('_fileSentToPeer',_sftp);}catch(e){}
+    }else{
+      _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,nextTry:0,attempts:0});
     }
-    _markMsgPending(targetPid, msgId);
-    return msgId;
+  }catch(e){
+    console.warn('[send] queue error',e);
+    _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,nextTry:0,attempts:0});
   }
 
-  const key=await ensureKey(targetPid);
-  if(!fileInfo||fileInfo.isMedia){
-    const envType=fileInfo&&fileInfo.isMedia?'media':'msg';
-    const env={type:envType,id:msgId,text,ts,replyTo:replyTo||null,forwarded:false};
-    if(fileInfo&&fileInfo.isMedia){env.media=fileInfo.media||{type:fileInfo.type,data:fileInfo.data};env.caption=text;}
-    const enc=await encData(ENC.encode(JSON.stringify(env)),key);
-    wsSend({type:'send-msg',target:targetPid,msgId,payload:payloadToB64(enc)});
-    return msgId;
-  }
-  return sendFileToServer(fileInfo,text,msgId,true);
+  _markMsgPending(targetPid,msgId);
+  if(wsUp)_outboxDrainSoon();
+  return msgId;
 }
 
 async function sendMsg(){
@@ -5661,8 +5719,14 @@ function buildRow(m){
       bubble.appendChild(mediaWrap);
       if(m.text){const tn=document.createElement('span');tn.className='bubble-text';tn.style.cssText='display:block;padding:4px 6px 0;';tn.innerHTML=formatText(m.text);bubble.appendChild(tn);}
       bubble.appendChild(mkMeta(m,isSent));
+    }else if(isVid&&m.file.width&&m.file.height){
+      // Видео уже имеет известные размеры/постер — показываем плеер сразу,
+      // пока идёт загрузка. Никакой замены «карточка → плеер» и прыжка размера.
+      bubble.style.cssText='padding:0;background:transparent;border:none;box-shadow:none;overflow:visible;';
+      bubble.appendChild(buildVideoPlayer(m.file,m.type==='sent',m));
+      if(m.text){const tn=document.createElement('span');tn.className='bubble-text';tn.style.cssText='display:block;margin-top:4px;padding:6px 8px;background:rgba(255,255,255,.05);border-radius:12px;font-size:13px';tn.innerHTML=formatText(m.text);bubble.appendChild(tn);}
     }else{
-      // Файл загружается — плитка без пузыря (видео, аудио, прочее)
+      // Файл загружается — плитка без пузыря (аудио, прочее)
       bubble.style.cssText='padding:0;background:transparent;border:none;box-shadow:none;overflow:visible;';
       bubble.appendChild(buildFileCardUploading(m.file,m.id,m,isSent));
       if(m.text){const tn=document.createElement('span');tn.className='bubble-text';tn.style.cssText='display:block;margin-top:4px;padding:6px 8px;background:rgba(255,255,255,.05);border-radius:12px;font-size:13px';tn.innerHTML=formatText(m.text);bubble.appendChild(tn);}
@@ -6120,17 +6184,20 @@ function deleteSelectedMessages(){
 window.deleteSelectedMessages=deleteSelectedMessages;window.exitSelectionMode=exitSelectionMode;
 
 // ── HISTORY ──
+let _historyOldestTime=null,_historyNoMore=true,_loadingOlder=false;
 async function loadChatHistory(pid,reset=false){
   const area=$('messagesArea');const msgs=await loadMsgs(pid);const total=msgs.length;
-  const INITIAL_BATCH=50;
+  const INITIAL_BATCH=30;
   if(reset){
     // Очищаем область сообщений (floatingDate теперь снаружи — не трогаем)
     area.innerHTML='';
     renderedCount=0;
+    _historyOldestTime=null;_historyNoMore=true;
     if(!total){
       const ec=document.createElement('div');ec.className='empty-chat';ec.innerHTML=`<div class="empty-chat-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /> </svg></div><div class="empty-chat-text">Нет сообщений<br><span style="font-size:11px;font-family:'JetBrains Mono',monospace;opacity:.6">Напишите первое сообщение</span></div>`;area.appendChild(ec);
     }else{
-      // Рендерим последние INITIAL_BATCH сообщений сразу
+      // Рендерим ТОЛЬКО последние N сообщений. Остальные подгружаются при скролле
+      // вверх — иначе открытие чата с сотнями сообщений блокирует анимацию.
       const frag=document.createDocumentFragment();
       let prevTs=null;
       const startIdx=Math.max(0,msgs.length-INITIAL_BATCH);
@@ -6145,23 +6212,8 @@ async function loadChatHistory(pid,reset=false){
       }
       area.appendChild(frag);
       renderedCount=total;
-      // Предпендим оставшиеся старые сообщения
-      if(startIdx>0){
-        const scrollHeightBefore=area.scrollHeight;
-        const prepFrag=document.createDocumentFragment();
-        let prevTs2=null;
-        for(let i=0;i<startIdx;i++){
-          const m=msgs[i];
-          const ts=new Date(m.time).getTime();
-          if(prevTs2===null||!isSameDay(prevTs2,ts)){
-            prepFrag.appendChild(buildDateSeparator(ts));
-          }
-          prepFrag.appendChild(buildRow(m));
-          prevTs2=ts;
-        }
-        area.insertBefore(prepFrag,area.firstChild);
-        area.scrollTop=area.scrollHeight-scrollHeightBefore;
-      }
+      _historyOldestTime=new Date(msgs[startIdx].time).getTime();
+      _historyNoMore=startIdx===0;
     }
     area.scrollTop=area.scrollHeight;
     initFloatingDate();
@@ -6190,10 +6242,51 @@ async function loadChatHistory(pid,reset=false){
       }
       area.appendChild(frag);
       renderedCount=total;
+      if(_historyOldestTime===null&&msgs.length)_historyOldestTime=new Date(msgs[0].time).getTime();
       if(wasBot)area.scrollTop=area.scrollHeight;
     }
   }
   updateScrollBtn();syncDeliveredStatuses();
+}
+
+// Догрузка более старых сообщений порциями по 30 при скролле к верхнему краю.
+async function loadOlderMessages(){
+  if(_loadingOlder||_historyNoMore||!activePid)return;
+  const area=$('messagesArea');if(!area)return;
+  _loadingOlder=true;
+  try{
+    const all=await loadMsgs(activePid);
+    if(_historyOldestTime===null){
+      _historyNoMore=true;return;
+    }
+    const older=all.filter(m=>new Date(m.time).getTime()<_historyOldestTime);
+    if(!older.length){_historyNoMore=true;return;}
+    const batch=older.slice(-30);
+    const frag=document.createDocumentFragment();
+    let prevTs=null;
+    for(const m of batch){
+      const ts=new Date(m.time).getTime();
+      if(prevTs===null||!isSameDay(prevTs,ts))frag.appendChild(buildDateSeparator(ts));
+      frag.appendChild(buildRow(m));
+      prevTs=ts;
+    }
+    const prevHeight=area.scrollHeight;
+    area.insertBefore(frag,area.firstChild);
+    // Если день на стыке совпадает — убираем дублирующий разделитель
+    const after=frag.nextElementSibling;
+    if(after&&after.classList&&after.classList.contains('date-separator')&&prevTs!==null){
+      const afterTs=parseInt(after.dataset.dateTs);
+      if(!isNaN(afterTs)&&isSameDay(prevTs,afterTs))after.remove();
+    }
+    area.scrollTop+=(area.scrollHeight-prevHeight);
+    _historyOldestTime=new Date(batch[0].time).getTime();
+    if(batch.length===older.length)_historyNoMore=true;
+    renderedCount=area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]').length;
+  }catch(e){
+    console.warn('[history] loadOlder failed',e);
+  }finally{
+    _loadingOlder=false;
+  }
 }
 function appendOrReloadMsg(pid,m){
   if(activePid!==pid)return;
@@ -6964,21 +7057,12 @@ async function sendVoiceMessage(dataURL,duration,waveform){
   try{const vbuf=base64ToArrayBuffer(dataURL.replace(/^data:[^,]+,/,''));await saveBlob(msgId+'_voice',vbuf);}catch(e){}
   const m={id:msgId,text:'',type:'sent',time:new Date(ts).toISOString(),reactions:{},edited:false,replyTo:replyTo||null,delivered:false,forwarded:false,voice:{waveform,blobId:msgId+'_voice',data:dataURL},voiceDuration:duration,voiceListened:false,_pending:!wsUp};
   await upsertMsg(activePid,m);await updateChat(activePid,{lastMsg:'Голосовое',lastMsgTime:ts});appendOrReloadMsg(activePid,m);cancelReply();
-  if(!wsUp){
-    // ГАРАНТИРОВАННАЯ ДОСТАВКА: Сохраняем в outbox для автоматической отправки при reconnect
-    _outboxPush({msgId,peerId:activePid,type:'voice',voiceBlobId:msgId+'_voice',waveform,duration,replyTo:replyTo||null,ts});
-    _markMsgPending(activePid,msgId);
-    toast('Голосовое будет отправлено при подключении','warn');
-    return;
-  }
-  await drainPending(activePid,key);
-  const env={type:'voice',id:msgId,text:'',ts,replyTo:replyTo||null,forwarded:false,voice:{data:dataURL,waveform},voiceDuration:duration};
-  try{
-    const enc=await encData(ENC.encode(JSON.stringify(env)),key);
-    wsSend({type:'send-msg',target:activePid,msgId,payload:payloadToB64(enc)});
-    _markMsgSent(activePid,msgId);
-    _sendActivityStop(activePid);
-  }catch(e){toast('Ошибка отправки голосового','err');}
+  if(!wsUp)toast('Голосовое будет отправлено при подключении','warn');
+  await drainPending(activePid,key).catch(()=>{});
+  // В очередь — до отправки. Уберётся только после msg-accepted от сервера.
+  _outboxPush({msgId,peerId:activePid,type:'voice',voiceBlobId:msgId+'_voice',waveform,duration,replyTo:replyTo||null,ts,nextTry:0,attempts:0});
+  _markMsgPending(activePid,msgId);
+  if(wsUp)_outboxDrainSoon();
 }
 
 
@@ -7497,169 +7581,21 @@ window.togglePauseVideoNote=function(){
 const VN_FILE_PREFIX = '__vnote__';
 
 async function sendVideoNoteMessageBuffer(fileBuffer, durSec, mimeType, blob) {
+  // Кружок отправляется тем же надёжным файловым путём: очередь → чанки →
+  // подтверждение сервера. Никаких отдельных «ручных» загрузок.
+  const fileBlob = blob || new Blob([fileBuffer], {type: mimeType||'video/webm'});
   const msgId = uid();
-  const ts = Date.now();
-
-  // Сохраняем blob локально
-  try { await saveBlob(msgId + '_vnote', fileBuffer); } catch(e) {}
-
-  // ObjectURL для немедленного рендера у отправителя
-  let previewURL = null;
-  try { previewURL = URL.createObjectURL(blob || new Blob([fileBuffer],{type:mimeType})); } catch(e) {}
-
-  // Режим "Избранное"
-  if (activePid === MY_ID) {
-    const m = {
-      id: msgId, text: '', type: 'sent',
-      time: new Date(ts).toISOString(),
-      reactions: {}, edited: false, replyTo: replyTo || null,
-      delivered: true, forwarded: false,
-      videoNote: true, voiceDuration: durSec, voiceListened: true,
-      videoBlobId: msgId + '_vnote', videoMime: mimeType
-    };
-    await upsertMsg(MY_ID, m);
-    await updateChat(MY_ID, { lastMsg: 'Видео-кружок', lastMsgTime: ts });
-    appendOrReloadMsg(MY_ID, { ...m, videoData: previewURL, _previewURL: previewURL });
-    cancelReply();
-    return;
-  }
-
-  const mSender = {
-    id: msgId, text: '', type: 'sent',
-    time: new Date(ts).toISOString(),
-    reactions: {}, edited: false, replyTo: replyTo || null,
-    delivered: false, forwarded: false,
-    videoNote: true, voiceDuration: durSec, voiceListened: false,
-    videoBlobId: msgId + '_vnote', videoMime: mimeType,
-    _pending: !wsUp
+  const fileInfo = {
+    blob: fileBlob,
+    name: msgId + '.webm',
+    type: mimeType || 'video/webm',
+    size: fileBlob.size,
+    isVideoNote: true,
+    durSec: durSec || 0,
+    replyTo: replyTo || null
   };
-  await upsertMsg(activePid, mSender);
-  await updateChat(activePid, { lastMsg: 'Видео-кружок', lastMsgTime: ts });
-  appendOrReloadMsg(activePid, { ...mSender, videoData: previewURL, _previewURL: previewURL });
+  await sendSingleMsg('', fileInfo, msgId);
   cancelReply();
-
-  if (!wsUp) {
-    // ГАРАНТИРОВАННАЯ ДОСТАВКА: Сохраняем видео-кружок в outbox для отправки при reconnect
-    // Видео-кружок будет отправлен через sendFileToServer при reconnect
-    _outboxPush({msgId, peerId: activePid, type: 'video_note', videoBlobId: msgId+'_vnote', videoMime: mimeType, durSec, replyTo: replyTo||null, ts});
-    _markMsgPending(activePid, msgId);
-    toast('Видео-кружок будет отправлен при подключении', 'warn');
-    return;
-  }
-  // Сигнал "отправляет видео" + heartbeat пока идёт загрузка чанков
-  _sendActivitySignal(activePid,'sending_video');
-  const _vnSendActivityHb=setInterval(()=>{if(activePid)_sendActivitySignal(activePid,'sending_video');},3000);
-
-  // ФИКС ПРОГРЕССА ОТПРАВКИ КРУЖКА:
-  // Если buildVideoNoteBubble ещё не зарегистрировал upload-спиннер — делаем это здесь
-  // чтобы updateUploadProgress работал сразу при отправке чанков
-  setTimeout(()=>{
-    if(!uploadUIs.has(msgId)){
-      const _vnSpEl=document.querySelector(`.vn-dl-spinner[data-fileid="${msgId}"]`);
-      if(_vnSpEl){
-        const _vnFillEl=_vnSpEl.querySelector('.vn-dl-spinner-fill');
-        if(_vnFillEl)registerUploadUI(msgId,_vnSpEl,_vnFillEl,null);
-      }
-    }
-  },100);
-
-  // Ключ обязателен: без него кружок нельзя отправлять (никакого plaintext-fallback).
-  let vnKey = null;
-  try { vnKey = await ensureKey(activePid); } catch(e) {
-    toast('Нужен ключ шифрования — видео-кружок не отправлен','err');
-    return;
-  }
-
-  // АДАПТИВНЫЕ ЧАНКИ ДЛЯ ВИДЕО-КРУЖКА
-  const _vnChunkSize = getAdaptiveChunkSize();
-  const totalChunks = Math.ceil(fileBuffer.byteLength / _vnChunkSize);
-  const fileId = msgId;
-
-  // ОПТИМИЗАЦИЯ 1: генерируем thumb для видео-кружка
-  let vnThumb = '';
-  try {
-    if (blob || fileBuffer) {
-      const vnBlob = blob || new Blob([fileBuffer], {type: mimeType});
-      vnThumb = await generateThumb({type: mimeType, blob: vnBlob}).catch(()=>'');
-    }
-  } catch(e) {}
-
-  // Метаданные кружка (длительность, reply, превью) — внутри шифрованного конверта.
-  const vnEncName = await encryptFileMeta(vnKey, {
-    n: 'video-note.webm', m: mimeType || 'video/webm', c: '', t: vnThumb,
-    v: 1, d: durSec, r: replyTo || null
-  });
-
-  wsSend({type:'get-file-status',fileId});
-  const status = await new Promise(resolve=>{
-    const timer=setTimeout(()=>resolve({exists:false}),5000);
-    storeAckWaiters.set('status_'+fileId,{resolve:(res)=>{clearTimeout(timer);resolve(res);}});
-  });
-  storeAckWaiters.delete('status_'+fileId);
-
-  let receivedChunks = new Set();
-  if(status.exists){
-    receivedChunks = new Set(status.receivedChunks);
-  } else {
-    wsSend({
-      type: 'store-file-header',
-      fileId,
-      recipientId: activePid,
-      name: vnEncName || (VN_FILE_PREFIX + msgId),
-      size: fileBuffer.byteLength,
-      mimeType: 'application/octet-stream',
-      totalChunks,
-      caption: '',
-      thumb: '',
-      ts
-    });
-    await new Promise(resolve => {
-      const timer = setTimeout(resolve, 4000);
-      storeAckWaiters.set(fileId, { resolve: () => { clearTimeout(timer); resolve(); }, timer });
-    });
-    storeAckWaiters.delete(fileId);
-  }
-
-  // ФИКС МЕДЛЕННОЙ ЗАГРУЗКИ КРУЖКОВ:
-  // Раньше отправляли по 1 чанку и ждали store-chunks-ack на каждый (30 сек таймаут!).
-  // Но сервер отправляет store-chunks-ack ТОЛЬКО если файл не завершён,
-  // а при последнем чанке отправляет file-upload-complete — waiter зависал на 30 сек!
-  // Решение: отправляем чанки БАТЧАМИ (как в sendFileToServer) без ожидания на каждый ack
-  const _vnBatch = getAdaptiveStoreBatch();
-  const _vnPid = activePid; // сохраняем activePid до начала асинхронной записи
-  for (let b = 0; b < totalChunks; b += _vnBatch) {
-    const batch = [];
-    const end = Math.min(b + _vnBatch, totalChunks);
-    for (let i = b; i < end; i++) {
-      if(receivedChunks.has(i)) continue;
-      const start = i * _vnChunkSize;
-      const slice = fileBuffer.slice(start, Math.min(start + _vnChunkSize, fileBuffer.byteLength));
-      // Всегда шифруем: отправка открытым текстом недопустима.
-      const encBuf = await encData(slice, vnKey);
-      const chunkData = arrayBufferToBase64(encBuf);
-      batch.push({ index: i, data: chunkData });
-    }
-    if (batch.length > 0) {
-      wsSend({ type: 'store-chunks', fileId, chunks: batch });
-    }
-    // Обновляем прогресс отправки в DOM
-    const vnPct = Math.round(Math.min(end, totalChunks) / totalChunks * 100);
-    updateUploadProgress(fileId, vnPct);
-    // Пауза между батчами чтобы не забивать WS буфер
-    if(end < totalChunks){
-      const _delay = _netQuality.getParams().delay;
-      await new Promise(r=>setTimeout(r, Math.max(_delay, 50)));
-    }
-  }
-  // Останавливаем heartbeat "отправляет видео" после отправки всех чанков
-  clearInterval(_vnSendActivityHb);
-  _sendActivityStop(activePid);
-  // Фоллбэк: если file-upload-complete не пришёл за 20 сек — финализируем UI
-  if(!window._uploadFinalizeTimers) window._uploadFinalizeTimers={};
-  window._uploadFinalizeTimers[fileId]=setTimeout(async()=>{
-    delete window._uploadFinalizeTimers[fileId];
-    await finalizeUploadUI(fileId,_vnPid);
-  },20000);
 }
 
 // Старая функция оставлена как fallback (dataURL → buffer)
@@ -8469,6 +8405,22 @@ function buildVideoPlayer(file, isSent, m){
   thumb.className = 'vid-bubble-thumb';
   thumb.style.cssText = `width:${MIN_W}px;height:${Math.round(MIN_W*9/16)}px;display:block;background:#111;border-radius:0`;
 
+  // Если размеры уже известны (сохранены при отправке/после скачивания),
+  // задаём их ДО вставки в DOM — никакого «прыжка» размера при перерисовке.
+  const _knownW = Number(file.width) || 0;
+  const _knownH = Number(file.height) || 0;
+  if (_knownW && _knownH) {
+    applySizeFromVideo(_knownW, _knownH);
+    const _aw = parseInt(outerWrap.style.width) || MIN_W;
+    const _ah = parseInt(outerWrap.style.height) || Math.round(MIN_W*9/16);
+    thumb.width = _aw; thumb.height = _ah;
+    if (file.poster) {
+      const _pi = new Image();
+      _pi.onload = () => { try { thumb.getContext('2d').drawImage(_pi, 0, 0, _aw, _ah); } catch(e) {} };
+      _pi.src = file.poster;
+    }
+  }
+
   // Кнопка Play поверх превью
   const playOverlay = document.createElement('div');
   playOverlay.className = 'vid-play-overlay';
@@ -8480,7 +8432,12 @@ function buildVideoPlayer(file, isSent, m){
   // Значок длительности (левый верхний угол)
   const durBadge = document.createElement('div');
   durBadge.className = 'vid-dur-badge';
-  durBadge.textContent = '0:00';
+  if(file.duration && isFinite(file.duration)){
+    const _s=Math.floor(file.duration);
+    durBadge.textContent = `${Math.floor(_s/60)}:${String(_s%60).padStart(2,'0')}`;
+  } else {
+    durBadge.textContent = '0:00';
+  }
 
   // Мета-overlay (время+галочки, правый нижний угол)
   const metaOverlay = document.createElement('div');
@@ -8513,6 +8470,7 @@ function buildVideoPlayer(file, isSent, m){
   outerWrap.style.height = Math.round(MIN_W*9/16) + 'px';
 
   // Функция получения постера из первого кадра
+  let _probeSaved=false;
   function captureFrame(videoEl){
     try{
       const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
@@ -8522,6 +8480,27 @@ function buildVideoPlayer(file, isSent, m){
       thumb.height = parseInt(outerWrap.style.height);
       const ctx = thumb.getContext('2d');
       ctx.drawImage(videoEl, 0, 0, thumb.width, thumb.height);
+      // Сохраняем размеры/постер в сообщение, чтобы следующие перерисовки
+      // сразу рисовались в правильном размере (без «прыжка»).
+      if(!_knownW && !_probeSaved && m && m.file && activePid){
+        _probeSaved=true;
+        try{
+          m.file.width=vw; m.file.height=vh;
+          m.file.duration=isFinite(videoEl.duration)?videoEl.duration:(m.file.duration||0);
+          if(!m.file.poster)m.file.poster=thumb.toDataURL('image/jpeg',0.6);
+          const _pid=activePid;
+          withChatLock(_pid,async()=>{
+            const list=await loadMsgs(_pid);
+            const idx=list.findIndex(x=>x.id===m.id);
+            if(idx!==-1&&list[idx].file){
+              list[idx].file.width=vw;list[idx].file.height=vh;
+              list[idx].file.duration=m.file.duration;
+              if(!list[idx].file.poster)list[idx].file.poster=m.file.poster;
+              await saveMsgs(_pid,list);
+            }
+          }).catch(()=>{});
+        }catch(e){}
+      }
     }catch(e){}
   }
 
@@ -9350,17 +9329,10 @@ async function sendSticker(emoji){
   await updateChat(activePid,{lastMsg:`${emoji} Стикер`,lastMsgTime:ts});
   appendOrReloadMsg(activePid,localMsg);
   renderChatList();
-  if(!wsUp){
-    // ГАРАНТИРОВАННАЯ ДОСТАВКА: Сохраняем стикер в outbox для отправки при reconnect
-    _outboxPush({msgId,peerId:activePid,type:'sticker',emoji,replyTo:replyTo||null,ts});
-    _markMsgPending(activePid,msgId);
-    toast('Стикер будет отправлен при подключении','warn');
-    return;
-  }
-  try{
-    const enc=await encData(ENC.encode(JSON.stringify(envelope)),key);
-    wsSend({type:'send-msg',target:activePid,msgId,payload:payloadToB64(enc)});
-  }catch(e){toast('Ошибка отправки стикера','err');}
+  if(!wsUp)toast('Стикер будет отправлен при подключении','warn');
+  _outboxPush({msgId,peerId:activePid,type:'sticker',emoji,replyTo:replyTo||null,ts,nextTry:0,attempts:0});
+  _markMsgPending(activePid,msgId);
+  if(wsUp)_outboxDrainSoon();
 }
 // ── КОНЕЦ СТИКЕРОВ ──
 
@@ -9480,4 +9452,5 @@ window.gonative_app_resumed = function(){
 setTimeout(function(){ bioInit(); }, 600);
 
 })();
+
 
