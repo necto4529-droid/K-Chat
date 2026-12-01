@@ -3313,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.4</span>
+          <span>v1.3.5</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9563,15 +9563,23 @@ window.gonative_app_resumed = function(){
 };
 
 // ── Клавиатура не должна прятать статус-бар и шапку ────────────────────────
-// Android WebView при фокусе на поле ввода иногда прокручивает документ вверх,
-// из-за чего шапка уезжает, а Median прячет системный статус-бар. Держим
-// документ на нуле и явно просим Median показать статус-бар.
-function _keepStatusBarOnKeyboard(){
+// При overlay:true Median рисует контент под статус-баром, а клавиатура может
+// перекрывать страницу и прятать статус-бар. Через официальный мост Median
+// отключаем overlay и выходим из fullscreen, чтобы статус-бар был видим.
+function _medianFixBars(){
   try{
-    if(window.median && median.statusBar && typeof median.statusBar.show === 'function'){
-      median.statusBar.show();
+    const m=window.median;
+    if(!m) return;
+    if(m.android && m.android.screen && typeof m.android.screen.normal === 'function'){
+      m.android.screen.normal();
+    }
+    if(m.statusbar && typeof m.statusbar.set === 'function'){
+      m.statusbar.set({ overlay:false, style:'dark', color:'ff07070f' });
     }
   }catch(e){}
+}
+function _keepStatusBarOnKeyboard(){
+  _medianFixBars();
   try{
     const se=document.scrollingElement||document.documentElement;
     if(se && se.scrollTop) se.scrollTop=0;
@@ -9579,12 +9587,24 @@ function _keepStatusBarOnKeyboard(){
     if(window.scrollY || window.pageYOffset) window.scrollTo(0,0);
   }catch(e){}
 }
+// Median вызывает этот колбэк, когда его JS-мост готов.
+window.median_library_ready=function(){ _medianFixBars(); };
 document.addEventListener('focusin', e=>{
   const t=e.target;
   if(t && (t.tagName==='INPUT' || t.tagName==='TEXTAREA')){
     setTimeout(_keepStatusBarOnKeyboard, 80);
   }
 });
+// Официальный слушатель клавиатуры Median.
+try{
+  if(window.median && median.keyboard && typeof median.keyboard.listen === 'function'){
+    median.keyboard.listen(function(state){
+      if(state && state.visible) _medianFixBars();
+    });
+  }
+}catch(e){}
+setTimeout(_medianFixBars, 600);
+setTimeout(_medianFixBars, 1800);
 if(window.visualViewport){
   try{
     visualViewport.addEventListener('resize', ()=>{
@@ -9682,7 +9702,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.4';
+      s.src='js/uitest.js?v=1.3.5';
       document.body.appendChild(s);
     }
   }catch(e){}
@@ -9707,6 +9727,8 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
+
+
 
 
 
