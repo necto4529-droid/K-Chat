@@ -3313,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.3</span>
+          <span>v1.3.4</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9562,6 +9562,46 @@ window.gonative_app_resumed = function(){
   if(lsGet('bc_bio_lock', false) && !_bioUnlocked) bioLock();
 };
 
+// ── Клавиатура не должна прятать статус-бар и шапку ────────────────────────
+// Android WebView при фокусе на поле ввода иногда прокручивает документ вверх,
+// из-за чего шапка уезжает, а Median прячет системный статус-бар. Держим
+// документ на нуле и явно просим Median показать статус-бар.
+function _keepStatusBarOnKeyboard(){
+  try{
+    if(window.median && median.statusBar && typeof median.statusBar.show === 'function'){
+      median.statusBar.show();
+    }
+  }catch(e){}
+  try{
+    const se=document.scrollingElement||document.documentElement;
+    if(se && se.scrollTop) se.scrollTop=0;
+    if(document.body && document.body.scrollTop) document.body.scrollTop=0;
+    if(window.scrollY || window.pageYOffset) window.scrollTo(0,0);
+  }catch(e){}
+}
+document.addEventListener('focusin', e=>{
+  const t=e.target;
+  if(t && (t.tagName==='INPUT' || t.tagName==='TEXTAREA')){
+    setTimeout(_keepStatusBarOnKeyboard, 80);
+  }
+});
+if(window.visualViewport){
+  try{
+    visualViewport.addEventListener('resize', ()=>{
+      const a=document.activeElement;
+      if(a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA')) setTimeout(_keepStatusBarOnKeyboard, 30);
+    });
+    visualViewport.addEventListener('scroll', ()=>{
+      const a=document.activeElement;
+      if(a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA')) _keepStatusBarOnKeyboard();
+    });
+  }catch(e){}
+}
+window.addEventListener('resize', ()=>{
+  const a=document.activeElement;
+  if(a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA')) setTimeout(_keepStatusBarOnKeyboard, 30);
+});
+
 // Запускаем с небольшой задержкой (Median API должен загрузиться)
 setTimeout(function(){ bioInit(); }, 600);
 
@@ -9642,7 +9682,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.3';
+      s.src='js/uitest.js?v=1.3.4';
       document.body.appendChild(s);
     }
   }catch(e){}
@@ -9667,6 +9707,8 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
+
+
 
 
 

@@ -32,6 +32,7 @@
       --bubble-sent-border:rgba(0,255,136,0.50);
     }
     html.median-android{--safe-t:0px!important}
+    html{height:100%;overflow:hidden;overscroll-behavior:none}
     *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
     body{font-family:'Syne',sans-serif;background:var(--bg);color:var(--text);height:100dvh;overflow:hidden;touch-action:pan-y;overscroll-behavior-y:contain}
     *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
