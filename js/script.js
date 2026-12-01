@@ -3313,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.5</span>
+          <span>v1.3.6</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9562,65 +9562,38 @@ window.gonative_app_resumed = function(){
   if(lsGet('bc_bio_lock', false) && !_bioUnlocked) bioLock();
 };
 
-// ── Клавиатура не должна прятать статус-бар и шапку ────────────────────────
-// При overlay:true Median рисует контент под статус-баром, а клавиатура может
-// перекрывать страницу и прятать статус-бар. Через официальный мост Median
-// отключаем overlay и выходим из fullscreen, чтобы статус-бар был видим.
-function _medianFixBars(){
-  try{
-    const m=window.median;
-    if(!m) return;
-    if(m.android && m.android.screen && typeof m.android.screen.normal === 'function'){
-      m.android.screen.normal();
-    }
-    if(m.statusbar && typeof m.statusbar.set === 'function'){
-      m.statusbar.set({ overlay:false, style:'dark', color:'ff07070f' });
-    }
-  }catch(e){}
-}
-function _keepStatusBarOnKeyboard(){
-  _medianFixBars();
-  try{
-    const se=document.scrollingElement||document.documentElement;
-    if(se && se.scrollTop) se.scrollTop=0;
-    if(document.body && document.body.scrollTop) document.body.scrollTop=0;
-    if(window.scrollY || window.pageYOffset) window.scrollTo(0,0);
-  }catch(e){}
-}
-// Median вызывает этот колбэк, когда его JS-мост готов.
-window.median_library_ready=function(){ _medianFixBars(); };
-document.addEventListener('focusin', e=>{
-  const t=e.target;
-  if(t && (t.tagName==='INPUT' || t.tagName==='TEXTAREA')){
-    setTimeout(_keepStatusBarOnKeyboard, 80);
-  }
-});
-// Официальный слушатель клавиатуры Median.
-try{
-  if(window.median && median.keyboard && typeof median.keyboard.listen === 'function'){
-    median.keyboard.listen(function(state){
-      if(state && state.visible) _medianFixBars();
-    });
-  }
-}catch(e){}
-setTimeout(_medianFixBars, 600);
-setTimeout(_medianFixBars, 1800);
-if(window.visualViewport){
-  try{
-    visualViewport.addEventListener('resize', ()=>{
-      const a=document.activeElement;
-      if(a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA')) setTimeout(_keepStatusBarOnKeyboard, 30);
-    });
-    visualViewport.addEventListener('scroll', ()=>{
-      const a=document.activeElement;
-      if(a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA')) _keepStatusBarOnKeyboard();
-    });
-  }catch(e){}
-}
-window.addEventListener('resize', ()=>{
-  const a=document.activeElement;
-  if(a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA')) setTimeout(_keepStatusBarOnKeyboard, 30);
-});
+// ── Статус-бар Median: один раз при старте ──────────────────────────────────
+// Не переключаем fullscreen/overlay на каждый фокус и клавиатуру — это
+// вызывало гонку с нативным поведением Median («то работает, то нет»).
+// Один раз настраиваем так, как было в ранних версиях: статус-бар видим,
+// контент начинается под ним.
+(function initMedianSystemBars(){
+  let applied=false;
+  const apply=()=>{
+    if(applied || !window.median) return;
+    try{
+      const m=window.median;
+      const canScreen=!!(m.android && m.android.screen && typeof m.android.screen.normal === 'function');
+      const canStatus=!!(m.statusbar && typeof m.statusbar.set === 'function');
+      if(!canScreen && !canStatus) return; // мост ещё не готов — повторим позже
+      applied=true;
+      if(canScreen) m.android.screen.normal();
+      if(canStatus) m.statusbar.set({ overlay:false, style:'dark', color:'ff07070f' });
+    }catch(e){}
+  };
+  apply();
+  let tries=0;
+  const iv=setInterval(()=>{
+    if(window.median){ apply(); clearInterval(iv); }
+    else if(++tries>20) clearInterval(iv);
+  },250);
+  window.addEventListener('load', ()=>setTimeout(apply,600), {once:true});
+  const prevReady=window.median_library_ready;
+  window.median_library_ready=function(){
+    try{ if(typeof prevReady==='function') prevReady.apply(this,arguments); }catch(e){}
+    apply();
+  };
+})();
 
 // Запускаем с небольшой задержкой (Median API должен загрузиться)
 setTimeout(function(){ bioInit(); }, 600);
@@ -9702,7 +9675,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.5';
+      s.src='js/uitest.js?v=1.3.6';
       document.body.appendChild(s);
     }
   }catch(e){}
@@ -9727,6 +9700,7 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
+
 
 
 
