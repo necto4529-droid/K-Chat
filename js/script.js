@@ -2328,6 +2328,8 @@ async function onWS(msg){
       updateBar();
       // Приватность: подписываемся только на статусы своих контактов.
       _sendPresenceSubscriptions();
+      // Сообщаем серверу, можно ли показывать наше «был(а) в сети».
+      if(wsUp) wsSend({type:'presence-visibility', visible: lsGet('bc_last_seen_enabled', false)});
       if(activePid) wsSend({type:'query-presence',target:activePid});
       registerPushNotifications().catch(()=>{});
       broadcastLastSeen().catch(()=>{});
@@ -2370,8 +2372,8 @@ async function onWS(msg){
         }
       }
       break;
-    case 'presence':setOnline(msg.peerId.toLowerCase(),!!msg.online,true);break;
-    case 'presence-reply':setOnline((msg.target||'').toLowerCase(),!!msg.online,false);break;
+    case 'presence':setOnline(msg.peerId.toLowerCase(),!!msg.online,true,msg.lastSeen,msg.now);break;
+    case 'presence-reply':setOnline((msg.target||'').toLowerCase(),!!msg.online,false,msg.lastSeen,msg.now);break;
     case 'file-available':{
       const _faFrom=(msg.senderId||'').toLowerCase();
       let _ackOk=true;
@@ -2783,28 +2785,40 @@ async function drainPending(pid,key){
 }
 
 // ── PRESENCE ──
-function setOnline(pid, isOnline, isRealEvent){
-  // isRealEvent=true  → 'presence' — сервер пушит событие выхода/входа прямо сейчас
-  // isRealEvent=false → 'presence-reply' — ответ на наш запрос текущего статуса
-  //
-  // КРИТИЧЕСКИ ВАЖНО: bc_last_seen_* пишем ТОЛЬКО при isRealEvent=true && !isOnline
-  // Иначе каждый query-presence (presence-reply: offline) будет перезаписывать
-  // last-seen текущим временем → всегда "только что"
-  const wasOnline = online[pid];
+// Время последнего выхода храним как СЕРВЕРНОЕ: {ts, offset}, где
+// offset = serverNow - Date.now(). Тогда часы телефона не влияют на «N минут назад».
+function _saveLastSeen(pid, ts, serverNow){
+  if(!pid || !ts) return;
+  const prev = lsGet(`bc_last_seen_${pid}`, null);
+  // Не откатываем уже сохранённое серверное время назад.
+  if(prev && typeof prev==='object' && prev.server && prev.ts && ts < prev.ts) return;
+  const hasServer = typeof serverNow==='number' && serverNow>0;
+  lsSet(`bc_last_seen_${pid}`, {
+    ts,
+    offset: hasServer ? (serverNow - Date.now()) : 0,
+    server: hasServer
+  });
+}
+function _getLastSeen(pid){ return lsGet(`bc_last_seen_${pid}`, null); }
+function setOnline(pid, isOnline, isRealEvent, lastSeen, serverNow){
   online[pid] = isOnline;
 
-  if(!isOnline && isRealEvent){
-    // Контакт вышел из сети прямо сейчас — записываем точный timestamp
-    lsSet(`bc_last_seen_${pid}`, Date.now());
-    // ИСПРАВЛЕНИЕ: при реальном выходе собеседника — немедленно сбрасываем "печатает..."/"записывает..."
-    // Не ждём таймаута — сразу показываем "Не в сети" (как в Telegram)
+  if(!isOnline){
+    // Сервер прислал точное время выхода — используем его (не Date.now()).
+    if(typeof lastSeen==='number' && lastSeen>0){
+      lsSet(`bc_ls_allowed_${pid}`, true);
+      _saveLastSeen(pid, lastSeen, serverNow);
+    }else if(lastSeen === null){
+      // Сервер явно говорит: собеседник скрыл время захода.
+      lsSet(`bc_ls_allowed_${pid}`, false);
+    }else if(isRealEvent){
+      // Совместимость со старым сервером: время получения события.
+      _saveLastSeen(pid, serverNow || Date.now(), serverNow);
+    }
     if(pid===activePid && currentScreen==='scr-chat'){
       stopPeerActivity();
     }
   }
-  // presence-reply: если offline — НЕ обновляем bc_last_seen_*
-  // (не знаем когда он реально вышел, реальный ts придёт через last-seen envelope)
-
   if(pid===activePid && currentScreen==='scr-chat') updateBar();
   renderChatList(); renderContacts();
 }
@@ -2920,47 +2934,57 @@ function updateBar(){
     }
   }
 }
-function fmtLastSeen(ts){
+function fmtLastSeen(v){
+  if(!v) return 'Не в сети';
+  let ts=0, offset=0;
+  if(typeof v==='object'){ ts=Number(v.ts)||0; offset=Number(v.offset)||0; }
+  else { ts=Number(v)||0; }
   if(!ts) return 'Не в сети';
-  const now = new Date();
-  const d   = new Date(ts);
-  const diffMs  = now - d;
-  const diffMin = Math.floor(diffMs / 30000);
-  const diffH   = Math.floor(diffMs / 3300000);
 
-  // Менее минуты назад
+  // Считаем по серверным часам: Date.now() + (serverNow - clientNow).
+  const nowMs = Date.now() + offset;
+  const d = new Date(ts);
+  const now = new Date(nowMs);
+  const diffMs = Math.max(0, nowMs - ts);
+  const diffMin = Math.floor(diffMs / 60000);
+
   if(diffMin < 1) return 'только что в сети';
 
-  // Менее часа
   if(diffMin < 60){
     const m = diffMin;
-    const word = m===1?'минуту':m<5?'минуты':'минут';
+    const word = (m % 10 === 1 && m % 100 !== 11) ? 'минуту'
+      : ((m % 10 >= 2 && m % 10 <= 4 && (m % 100 < 10 || m % 100 >= 20)) ? 'минуты' : 'минут');
     return `был(а) ${m} ${word} назад`;
   }
 
-  // Сегодня
-  const nowDay   = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const dDay     = new Date(d.getFullYear(),   d.getMonth(),   d.getDate());
-  const dayDiff  = Math.round((nowDay - dDay) / 86400000);
-
-  const timeStr  = d.toLocaleTimeString('ru', {hour:'2-digit', minute:'2-digit'});
+  // Сегодня / вчера / дата — по локальному представлению серверного времени.
+  const nowDay  = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const dDay    = new Date(d.getFullYear(),   d.getMonth(),   d.getDate());
+  const dayDiff = Math.round((nowDay - dDay) / 86400000);
+  const timeStr = d.toLocaleTimeString('ru', {hour:'2-digit', minute:'2-digit'});
 
   if(dayDiff === 0) return `был(а) в ${timeStr}`;
   if(dayDiff === 1) return `был(а) вчера в ${timeStr}`;
 
-  // Этот год
   const thisYear = now.getFullYear();
-  const months   = ['янв.','февр.','марта','апр.','мая','июня','июля','авг.','сент.','окт.','нояб.','дек.'];
-  const dayNum   = d.getDate();
-  const mon      = months[d.getMonth()];
+  const months = ['янв.','февр.','марта','апр.','мая','июня','июля','авг.','сент.','окт.','нояб.','дек.'];
+  const dayNum = d.getDate();
+  const mon = months[d.getMonth()];
 
-  if(d.getFullYear() === thisYear){
-    return `был(а) ${dayNum} ${mon} в ${timeStr}`;
-  }
-
-  // Прошлый год и ранее
+  if(d.getFullYear() === thisYear) return `был(а) ${dayNum} ${mon} в ${timeStr}`;
   return `был(а) ${dayNum} ${mon} ${d.getFullYear()} г. в ${timeStr}`;
 }
+
+// Пока чат открыт — раз в 30 секунд пересчитываем «N минут назад»
+// и раз в минуту сверяем статус с сервером (если событие потерялось).
+setInterval(()=>{
+  if(activePid && currentScreen==='scr-chat' && !online[activePid]) updateBar();
+}, 30000);
+setInterval(()=>{
+  if(activePid && wsUp && currentScreen==='scr-chat'){
+    wsSend({type:'query-presence', target:activePid});
+  }
+}, 60000);
 
 function updateSendBtn(){
   if(!activePid){$('sendBtn').disabled=true;return;}
@@ -3262,7 +3286,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.2.2</span>
+          <span>v1.3.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -3425,8 +3449,10 @@ function openSettingsModal(){
       if(!sw2) return;
       const nowOn = sw2.classList.toggle('on');
       lsSet('bc_last_seen_enabled', nowOn);
+      if(wsUp) wsSend({type:'presence-visibility', visible: nowOn});
       _vib('tick');
       if(!nowOn) broadcastLastSeenOff().catch(()=>{});
+      else broadcastLastSeen().catch(()=>{});
       toast(nowOn ? 'Время захода включено' : 'Время захода скрыто');
     };
   }
@@ -6786,8 +6812,11 @@ document.addEventListener('visibilitychange',()=>{
       _sendActivityStop(activePid).catch(()=>{});
     }
     broadcastLastSeen().catch(()=>{});
+    // Точное серверное время выхода — сразу, не ждём закрытия сокета.
+    if(wsUp) wsSend({type:'presence-hide'});
   } else {
     ensureWS();
+    if(wsUp) wsSend({type:'presence-show'});
     const hd=Date.now()-lastHiddenTime;
     if(ignoreNextVisibilityReturn){ignoreNextVisibilityReturn=false;}
     else if(hd>3000){if(activePid)leaveChat();else goHome();}
@@ -6804,6 +6833,7 @@ window.addEventListener('pagehide', () => {
     _sendActivityStop(activePid).catch(()=>{});
   }
   broadcastLastSeen().catch(()=>{});
+  if(wsUp) wsSend({type:'presence-hide'});
 });
 window.addEventListener('beforeunload', () => {
   _lastSeenBroadcastTs=0;
@@ -6814,6 +6844,7 @@ window.addEventListener('beforeunload', () => {
     _sendActivityStop(activePid).catch(()=>{});
   }
   broadcastLastSeen().catch(()=>{});
+  if(wsUp) wsSend({type:'presence-hide'});
 });
 
 $('contactsSearch')?.addEventListener('input',renderContacts);
@@ -9452,8 +9483,17 @@ document.addEventListener('visibilitychange', function(){
   }
 });
 
+// Median callback при сворачивании/закрытии приложения (Android)
+window.gonative_app_paused = function(){
+  _lastSeenBroadcastTs = 0;
+  broadcastLastSeen().catch(()=>{});
+  if(wsUp) wsSend({type:'presence-hide'});
+};
 // Median callback при возврате в приложение (Android)
 window.gonative_app_resumed = function(){
+  ensureWS();
+  if(wsUp) wsSend({type:'presence-show'});
+  if(activePid && wsUp) wsSend({type:'query-presence', target:activePid});
   if(lsGet('bc_bio_lock', false) && !_bioUnlocked) bioLock();
 };
 
@@ -9473,6 +9513,12 @@ setTimeout(function(){ bioInit(); }, 600);
       active:()=>activePid,
       diag:()=>({url:SIGNAL_URL,wsUp:!!wsUp,ready:ws?ws.readyState:-1,active:activePid,key:!!keyCache[activePid]}),
       wsTypes:()=>(window.__uiTypes||[]).slice(-40),
+      fmtLastSeen:(v)=>fmtLastSeen(v),
+      saveLastSeen:(pid,ts,serverNow)=>_saveLastSeen(pid,ts,serverNow),
+      applyPresence:(pid,on,lastSeen,serverNow)=>setOnline(pid,!!on,true,lastSeen,serverNow),
+      allowLastSeen:(pid)=>lsSet(`bc_ls_allowed_${pid}`,true),
+      clearLastSeen:(pid)=>{try{localStorage.removeItem(`bc_last_seen_${pid}`);}catch(e){}},
+      refreshStatus:()=>{ if(activePid) updateBar(); },
       screen:()=>currentScreen,
       ws:()=>!!wsUp,
       createChat:(pid,name)=>getOrCreateChat(pid,name,'👤'),
@@ -9510,13 +9556,18 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.2.2';
+      s.src='js/uitest.js?v=1.3.0';
       document.body.appendChild(s);
     }
   }catch(e){}
 })();
 
 })();
+
+
+
+
+
 
 
 
