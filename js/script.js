@@ -3286,7 +3286,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.0</span>
+          <span>v1.3.1</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -8505,6 +8505,13 @@ function buildVideoPlayer(file, isSent, m){
   outerWrap.appendChild(durBadge);
   outerWrap.appendChild(metaOverlay);
 
+  // Отправляемое видео: пока идёт загрузка — спиннер с прогрессом,
+  // как у файлов. Он абсолютный, размер видео не меняется.
+  if(isSent && m && m.uploading && !m.delivered){
+    playOverlay.style.display = 'none';
+    outerWrap.appendChild(buildMediaUploadSpinner(m.id));
+  }
+
   // Начальные размеры до загрузки
   outerWrap.style.width  = MIN_W + 'px';
   outerWrap.style.height = Math.round(MIN_W*9/16) + 'px';
@@ -9540,6 +9547,25 @@ setTimeout(function(){ bioInit(); }, 600);
         const f=new File([new Uint8Array(size||200000).fill(7)],'ui-test.bin',{type:'application/octet-stream'});
         return sendSingleMsg('',{blob:f,name:f.name,type:f.type,size:f.size});
       },
+      sendBlob:async(blob,name,type)=>sendSingleMsg('',{blob,name:name||'ui-blob.bin',type:type||blob.type,size:blob.size}),
+      makeVideo:async()=>{
+        const c=document.createElement('canvas');c.width=160;c.height=90;
+        const ctx=c.getContext('2d');
+        const stream=c.captureStream(15);
+        const rec=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8'});
+        const chunks=[];
+        rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
+        const stopped=new Promise(r=>{rec.onstop=r;});
+        rec.start();
+        for(let i=0;i<20;i++){
+          ctx.fillStyle=`hsl(${i*18},70%,50%)`;ctx.fillRect(0,0,160,90);
+          ctx.fillStyle='#fff';ctx.font='20px sans-serif';ctx.fillText(String(i),10,30);
+          await new Promise(r=>setTimeout(r,50));
+        }
+        rec.stop(); await stopped;
+        try{stream.getTracks().forEach(t=>t.stop());}catch(e){}
+        return new Blob(chunks,{type:'video/webm'});
+      },
       state:async(pid)=>{
         const p=pid||activePid;
         const a=await loadMsgs(p);
@@ -9556,13 +9582,16 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.0';
+      s.src='js/uitest.js?v=1.3.1';
       document.body.appendChild(s);
     }
   }catch(e){}
 })();
 
 })();
+
+
+
 
 
 
