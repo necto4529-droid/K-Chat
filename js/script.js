@@ -1,4 +1,4 @@
-    // ИСПРАВЛЕНИЕ: Инициализация OneSignal через OneSignalDeferred
+﻿    // ИСПРАВЛЕНИЕ: Инициализация OneSignal через OneSignalDeferred
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     OneSignalDeferred.push(async function(OneSignal) {
       // Инициализируем только если OneSignal загружен и еще не инициализирован
@@ -1010,16 +1010,26 @@ const _WS_BUFFER_TYPES = new Set(['send-msg','ack-msg','chat-read','ack-event','
 const _WS_BUFFER_MAX = 100;
 
 // ── ОПТИМИЗАЦИЯ 9: Индикатор «ожидает отправки» ─────────────────────────────
+const _TICK_SVG={
+  pending:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+  single:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M20 6 9 17l-5-5" /> </svg>',
+  double:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M18 6 7 17l-5-5" /> <path d="m22 10-7.5 7.5L13 16" /> </svg>'
+};
+const _TICK_TITLE={pending:'Ожидает отправки',single:'Отправлено',double:'Доставлено'};
+// Обновляем ВСЕ индикаторы в строке (у файлов/медиа их может быть несколько).
+function _applyTicks(row,kind){
+  if(!row)return;
+  row.querySelectorAll('.msg-ticks').forEach(tk=>{
+    tk.className='msg-ticks '+kind;
+    tk.innerHTML=_TICK_SVG[kind];
+    tk.title=_TICK_TITLE[kind];
+  });
+}
 function _markMsgPending(peerId, msgId) {
   if (!peerId || !msgId) return;
   const row = document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
   if (!row) return;
-  const tk = row.querySelector('.msg-ticks');
-  if (tk) {
-    tk.className = 'msg-ticks pending';
-    tk.innerHTML = '<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
-    tk.title = 'Ожидает отправки';
-  }
+  _applyTicks(row,'pending');
 }
 function _markMsgSent(peerId, msgId) {
   if (!peerId || !msgId) return;
@@ -1034,12 +1044,7 @@ function _markMsgSent(peerId, msgId) {
   }).catch(()=>{});
   const row = document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
   if (!row) return;
-  const tk = row.querySelector('.msg-ticks');
-  if (tk) {
-    tk.className = 'msg-ticks single';
-    tk.innerHTML = '<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M20 6 9 17l-5-5" /> </svg>';
-    tk.title = 'Отправлено';
-  }
+  _applyTicks(row,'single');
 }
 function _markMsgDelivered(peerId, msgId) {
   if (!peerId || !msgId) return;
@@ -1654,6 +1659,8 @@ async function _finalizeUploadedFile(fileId,pid){
     const idx=msgs.findIndex(x=>x.id===fileId);
     if(idx!==-1){msgs[idx].uploading=false;msgs[idx]._pending=false;await saveMsgs(pid,msgs);}
   });
+  // Сразу снимаем часики в DOM (не ждём 350мс анимации спиннера).
+  _markMsgSent(pid,fileId);
   updateUploadProgress(fileId,100);
   await finalizeUploadUI(fileId,pid);
   _sendActivityStop(pid);
@@ -2153,10 +2160,7 @@ async function markDelivered(msgId,peerId,isExplicitFileDelivered){
   // (то есть отправитель открыл чат и видит сообщение на экране)
   if(activePid === peerId && currentScreen === 'scr-chat'){
     const row = document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
-    if(row){
-      const tk = row.querySelector('.msg-ticks');
-      if(tk){ tk.innerHTML='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M18 6 7 17l-5-5" /> <path d="m22 10-7.5 7.5L13 16" /> </svg>'; tk.className='msg-ticks double'; }
-    }
+    if(row) _applyTicks(row,'double');
   }
   // Иначе — ✔✔ появится когда отправитель откроет чат (через syncDeliveredStatuses)
 }
@@ -2294,6 +2298,7 @@ function _sendPresenceSubscriptions(){
 }
 
 async function onWS(msg){
+  try{if(window.__uiTypes&&window.__uiTypes.length<300)window.__uiTypes.push(msg.type);}catch(e){}
   if(msg.type==='incoming-msg'&&msg.from===MY_ID)return;
   
   // ГАРАНТИРОВАННАЯ ДОСТАВКА: bc_last_event_id обновляется ТОЛЬКО ПОСЛЕ успешной обработки
@@ -3257,7 +3262,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.2.0</span>
+          <span>v1.2.2</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -4625,7 +4630,7 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
 
   if(!existingId){
     const m={id:msgId,text,type:'sent',time:new Date(ts).toISOString(),reactions:{},edited:false,
-      replyTo:replyTo||null,delivered:false,forwarded:false,_pending:true};
+      replyTo:replyTo||null,delivered:false,forwarded:false,_pending:!wsUp};
     if(fileInfo&&fileInfo.isMedia){
       m.media=fileInfo.media||{type:fileInfo.type,data:fileInfo.data};
       m.caption=text;
@@ -4636,8 +4641,10 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
       m.voiceDuration=fileInfo.durSec||0;
       m.voiceListened=false;
       m.uploading=true;
+      m._pending=false; // у кружка свой спиннер загрузки, часики не нужны
     }else if(fileInfo){
       m.uploading=true;
+      m._pending=false; // у файла свой спиннер загрузки
       m.file={name:fileInfo.name,type:fileInfo.type,size:fileInfo.size,blobId:msgId,
         width:probe&&probe.w||undefined,height:probe&&probe.h||undefined,
         poster:probe&&probe.poster||undefined,
@@ -4682,7 +4689,9 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
     _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,nextTry:0,attempts:0});
   }
 
-  _markMsgPending(targetPid,msgId);
+  // Часики — только для офлайн-очереди (как в 1.1.0). Онлайн-сообщение
+  // сразу показывает одну галочку, а подтверждение сервера идёт фоном.
+  if(!wsUp)_markMsgPending(targetPid,msgId);
   if(wsUp)_outboxDrainSoon();
   return msgId;
 }
@@ -7061,7 +7070,7 @@ async function sendVoiceMessage(dataURL,duration,waveform){
   await drainPending(activePid,key).catch(()=>{});
   // В очередь — до отправки. Уберётся только после msg-accepted от сервера.
   _outboxPush({msgId,peerId:activePid,type:'voice',voiceBlobId:msgId+'_voice',waveform,duration,replyTo:replyTo||null,ts,nextTry:0,attempts:0});
-  _markMsgPending(activePid,msgId);
+  if(!wsUp)_markMsgPending(activePid,msgId);
   if(wsUp)_outboxDrainSoon();
 }
 
@@ -9331,7 +9340,7 @@ async function sendSticker(emoji){
   renderChatList();
   if(!wsUp)toast('Стикер будет отправлен при подключении','warn');
   _outboxPush({msgId,peerId:activePid,type:'sticker',emoji,replyTo:replyTo||null,ts,nextTry:0,attempts:0});
-  _markMsgPending(activePid,msgId);
+  if(!wsUp)_markMsgPending(activePid,msgId);
   if(wsUp)_outboxDrainSoon();
 }
 // ── КОНЕЦ СТИКЕРОВ ──
@@ -9451,6 +9460,70 @@ window.gonative_app_resumed = function(){
 // Запускаем с небольшой задержкой (Median API должен загрузиться)
 setTimeout(function(){ bioInit(); }, 600);
 
+// ── Мини-API для UI-тестов (только file:// и localhost, только ?uitest=1) ──
+// Нужен, чтобы автотест мог нажимать реальные кнопки и читать реальное
+// состояние IndexedDB/DOM, а не проверять протокол «в вакууме».
+(function(){
+  try{
+    const on=/[?&]uitest=1/.test(location.search);
+    const local=location.protocol==='file:'||location.hostname==='localhost'||location.hostname==='127.0.0.1';
+    if(!on||!local)return;
+    window.__uiTypes=[];
+    window.__ui={
+      active:()=>activePid,
+      diag:()=>({url:SIGNAL_URL,wsUp:!!wsUp,ready:ws?ws.readyState:-1,active:activePid,key:!!keyCache[activePid]}),
+      wsTypes:()=>(window.__uiTypes||[]).slice(-40),
+      screen:()=>currentScreen,
+      ws:()=>!!wsUp,
+      createChat:(pid,name)=>getOrCreateChat(pid,name,'👤'),
+      open:(pid)=>openChatById(pid),
+      leave:()=>goScreen('scr-home'),
+      keyReady:(pid)=>!!keyCache[pid||activePid],
+      reset:async(pid)=>{try{_outboxSave([]);}catch(e){}await clearMsgs(pid);},
+      setTestKey:async(pid)=>{        const raw=crypto.getRandomValues(new Uint8Array(32));
+        const key=await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt','decrypt']);
+        keyCache[pid]=key;
+        try{await persistKey(pid,key);}catch(e){}
+        return true;
+      },
+      ensureKey:(pid)=>ensureKey(pid||activePid),
+      submitKey:()=>window.submitKeyModal(),
+      sendText:async(t)=>{const inp=$('messageInput');inp.value=t;await sendMsg();},
+      sendMedia:async(dataURL)=>sendSingleMsg('',{isMedia:true,type:'image/png',data:dataURL}),
+      sendFile:async(size)=>{
+        const f=new File([new Uint8Array(size||200000).fill(7)],'ui-test.bin',{type:'application/octet-stream'});
+        return sendSingleMsg('',{blob:f,name:f.name,type:f.type,size:f.size});
+      },
+      state:async(pid)=>{
+        const p=pid||activePid;
+        const a=await loadMsgs(p);
+        const m=a[a.length-1];
+        if(!m)return null;
+        const row=document.querySelector(`.msg-row[data-msgid="${m.id}"]`);
+        const tk=row?row.querySelector('.msg-ticks'):null;
+        return {id:m.id,text:m.text||'',media:!!m.media,file:!!m.file,voice:!!m.voice,
+          pending:!!m._pending,delivered:!!m.delivered,uploading:!!m.uploading,
+          tick:tk?tk.className:null,ticks:row?row.querySelectorAll('.msg-ticks').length:0,
+          outbox:_outboxLoad().length,
+          lastOutbox:(()=>{const q=_outboxLoad();const x=q[q.length-1];return x?{type:x.type,msgId:x.msgId,nextTry:x.nextTry,attempts:x.attempts}:null;})()};
+      }
+    };
+    if(on){
+      const s=document.createElement('script');
+      s.src='js/uitest.js?v=1.2.2';
+      document.body.appendChild(s);
+    }
+  }catch(e){}
 })();
+
+})();
+
+
+
+
+
+
+
+
 
 
