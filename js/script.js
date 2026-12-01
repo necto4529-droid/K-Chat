@@ -1,4 +1,4 @@
-﻿    // ИСПРАВЛЕНИЕ: Инициализация OneSignal через OneSignalDeferred
+    // ИСПРАВЛЕНИЕ: Инициализация OneSignal через OneSignalDeferred
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     OneSignalDeferred.push(async function(OneSignal) {
       // Инициализируем только если OneSignal загружен и еще не инициализирован
@@ -141,6 +141,33 @@ function downloadFile(dataUrl,fileName){const a=document.createElement('a');a.hr
 // первой загрузке страницы, поэтому ждём его появления.
 // ══════════════════════════════════════════════════════════════
 const IS_MEDIAN=/median|gonative/i.test(navigator.userAgent||'');
+
+// Android WebView/Median уже рисует контент под статус-баром. Если к этому
+// добавить env(safe-area-inset-top), шапка получает двойной отступ и сверху
+// появляется пустая полоса. Измеряем реальный padding шапки: нормальный
+// статус-бар Android — 24–44px, двойной отступ — 50+. Тогда обнуляем safe-area.
+(function fixAndroidSafeArea(){
+  try{
+    const ua=navigator.userAgent||'';
+    if(!/Android/i.test(ua)) return;
+    const root=document.documentElement;
+    // В Median WebView контент уже под статус-баром — safe-area не нужен.
+    if(IS_MEDIAN || /median|gonative/i.test(ua) || window.median) {
+      root.classList.add('median-android');
+    }
+    const apply=()=>{
+      if(root.classList.contains('median-android')) return;
+      const h=document.querySelector('.home-header')||document.querySelector('.chat-header');
+      if(!h) return;
+      const pt=parseFloat(getComputedStyle(h).paddingTop)||0;
+      const base=h.classList.contains('chat-header')?12:14;
+      if(pt-base > 48) root.classList.add('median-android');
+    };
+    apply();
+    setTimeout(apply, 300);
+    setTimeout(apply, 1200);
+  }catch(e){}
+})();
 
 // ── РЕЖИМ ПРОИЗВОДИТЕЛЬНОСТИ ────────────────────────────────────────────────
 // Android WebView (Median) и мобильные браузеры плохо переносят backdrop-filter,
@@ -3286,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.1</span>
+          <span>v1.3.2</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9582,13 +9609,32 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.1';
+      s.src='js/uitest.js?v=1.3.2';
       document.body.appendChild(s);
     }
   }catch(e){}
 })();
 
+// Диагностика безопасных отступов: открой ?safedebug=1 и пришли скриншот.
+(function(){
+  try{
+    if(!/[?&]safedebug=1/.test(location.search))return;
+    setTimeout(()=>{
+      const h=document.querySelector('.home-header');
+      const cs=h?getComputedStyle(h):null;
+      const el=document.createElement('div');
+      el.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99999;background:#000;color:#0f0;font:11px monospace;padding:6px;border:1px solid #0f0;max-width:92vw;white-space:pre-wrap';
+      el.textContent='paddingTop='+(cs?cs.paddingTop:'?')+
+        ' innerH='+innerHeight+
+        ' vvTop='+(window.visualViewport?Math.round(visualViewport.offsetTop):'?')+
+        ' cls='+(document.documentElement.className||'-');
+      document.body.appendChild(el);
+    },1500);
+  }catch(e){}
 })();
+
+})();
+
 
 
 

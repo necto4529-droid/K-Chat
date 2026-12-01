@@ -7,6 +7,9 @@
       --err:#ff4f6a;--warn:#ffa62b;
       --r:16px;--r-sm:10px;
       --safe-b:env(safe-area-inset-bottom,0px);--safe-t:env(safe-area-inset-top,0px);
+      /* В Android WebView/Median контент уже находится под статус-баром.
+         Дополнительный env(safe-area-inset-top) даёт двойной отступ —
+         шапка уезжает вниз на пустую полосу. Для Android-WebView обнуляем. */
       /* Alpha-версии акцентного цвета (зелёная тема по умолчанию).
          applyTheme() перезаписывает их под выбранный акцент. */
       --g-06:rgba(0,255,136,.06);
@@ -28,6 +31,7 @@
       --bubble-sent-bg:linear-gradient(135deg,rgba(0,255,136,.45),rgba(0,255,136,.28));
       --bubble-sent-border:rgba(0,255,136,0.50);
     }
+    html.median-android{--safe-t:0px!important}
     *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
     body{font-family:'Syne',sans-serif;background:var(--bg);color:var(--text);height:100dvh;overflow:hidden;touch-action:pan-y;overscroll-behavior-y:contain}
     *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
