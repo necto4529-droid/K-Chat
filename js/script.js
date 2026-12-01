@@ -1,4 +1,4 @@
-    // ИСПРАВЛЕНИЕ: Инициализация OneSignal через OneSignalDeferred
+﻿    // ИСПРАВЛЕНИЕ: Инициализация OneSignal через OneSignalDeferred
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     OneSignalDeferred.push(async function(OneSignal) {
       // Инициализируем только если OneSignal загружен и еще не инициализирован
@@ -3313,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.2</span>
+          <span>v1.3.3</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -5671,49 +5671,80 @@ function buildFileAvailableCard(m){
 
 // ── Вспомогательная функция для свайпа (Telegram-стиль) ──
 function initSwipeToReply(outer, row, msgId) {
-  let startX = 0, currentX = 0, isSwiping = false;
-  const threshold = 60; 
-  const maxSwipe = 80;  
+  let startX = 0, startY = 0, currentX = 0, currentY = 0;
+  let isSwiping = false;
+  let axis = null; // null = ещё не определено, 'h' = горизонтально, 'v' = вертикально
+  const threshold = 60;
+  const maxSwipe = 80;
 
   const indicator = document.createElement('div');
   indicator.className = 'reply-swipe-indicator';
   indicator.innerHTML = '<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M20 20v-7a4 4 0 0 0-4-4H4\" /> <path d=\"M9 14 4 9l5-5\" /> </svg>';
   row.appendChild(indicator);
 
-  outer.addEventListener('touchstart', e => {
-    if (selectionMode || e.touches.length > 1) return;
-    startX = e.touches[0].clientX;
-    currentX = startX;
+  const resetVisual = () => {
     isSwiping = false;
     row.classList.remove('swiping');
+    row.style.transform = '';
     indicator.classList.remove('visible', 'active');
+  };
+
+  outer.addEventListener('touchstart', e => {
+    if (selectionMode || e.touches.length > 1) return;
+    startX = currentX = e.touches[0].clientX;
+    startY = currentY = e.touches[0].clientY;
+    axis = null;
+    resetVisual();
   }, { passive: true });
 
   outer.addEventListener('touchmove', e => {
     if (selectionMode || e.touches.length > 1) return;
-    currentX = e.touches[0].clientX;
-    const diff = startX - currentX;
-    if (diff > 10) { 
+    const t = e.touches[0];
+    currentX = t.clientX;
+    currentY = t.clientY;
+    const dx = startX - currentX;      // влево — положительное
+    const dy = startY - currentY;      // вверх — положительное
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+
+    // Определяем ось один раз. Вертикальный скролл имеет приоритет:
+    // при малейшем вертикальном преобладании жест «ответить» отменяется.
+    if (axis === null) {
+      if (ax < 10 && ay < 10) return;
+      if (ay >= ax * 0.8 || ay > 22) { axis = 'v'; resetVisual(); return; }
+      if (ax > 18 && ax > ay * 1.5) { axis = 'h'; }
+      else return;
+    }
+    if (axis !== 'h') return;
+
+    // Даже если начали горизонтально, но ушли по диагонали/вертикали — отменяем.
+    if (ay > Math.max(26, ax * 0.9)) { axis = 'v'; resetVisual(); return; }
+
+    if (dx > 10) {
       isSwiping = true;
       row.classList.add('swiping');
-      const move = Math.min(diff, maxSwipe);
+      const move = Math.min(dx, maxSwipe);
       row.style.transform = 'translateX(-' + move + 'px)';
       indicator.classList.add('visible');
       indicator.classList.toggle('active', move >= threshold);
     }
   }, { passive: true });
 
-  outer.addEventListener('touchend', () => {
-    if (!isSwiping) return;
-    const diff = startX - currentX;
-    if (diff >= threshold) {
+  outer.addEventListener('touchend', (e) => {
+    if (axis !== 'h' || !isSwiping) { resetVisual(); return; }
+    const dx = startX - currentX;
+    const dy = Math.abs(startY - currentY);
+    // Ответ только при чисто горизонтальном свайпе: смещение по вертикали
+    // не должно превышать ~19° (и 20px).
+    if (dx >= threshold && dy <= Math.max(20, dx * 0.35)) {
       _vib('tick');
       startReply(msgId);
     }
-    row.classList.remove('swiping');
-    row.style.transform = '';
-    indicator.classList.remove('visible', 'active');
-    isSwiping = false;
+    resetVisual();
+  }, { passive: true });
+
+  outer.addEventListener('touchcancel', () => {
+    axis = null;
+    resetVisual();
   }, { passive: true });
 }
 
@@ -9553,6 +9584,8 @@ setTimeout(function(){ bioInit(); }, 600);
       allowLastSeen:(pid)=>lsSet(`bc_ls_allowed_${pid}`,true),
       clearLastSeen:(pid)=>{try{localStorage.removeItem(`bc_last_seen_${pid}`);}catch(e){}},
       refreshStatus:()=>{ if(activePid) updateBar(); },
+      replyActive:()=>!!replyTo,
+      cancelReply:()=>window.cancelReply(),
       screen:()=>currentScreen,
       ws:()=>!!wsUp,
       createChat:(pid,name)=>getOrCreateChat(pid,name,'👤'),
@@ -9609,7 +9642,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.2';
+      s.src='js/uitest.js?v=1.3.3';
       document.body.appendChild(s);
     }
   }catch(e){}
@@ -9634,6 +9667,8 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
+
+
 
 
 
