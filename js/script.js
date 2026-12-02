@@ -3313,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.7</span>
+          <span>v1.3.8</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9562,6 +9562,39 @@ window.gonative_app_resumed = function(){
   if(lsGet('bc_bio_lock', false) && !_bioUnlocked) bioLock();
 };
 
+// ── Клавиатура не должна уносить шапку чата ─────────────────────────────────
+// Даже при закреплённом документе Android WebView может панорамировать
+// visual viewport вверх. Компенсируем этот сдвиг трансформом шапки: она
+// остаётся на месте, пока открыта клавиатура, и возвращается обратно.
+(function fixChatHeaderOnKeyboard(){
+  try{
+    const vv=window.visualViewport;
+    if(!vv) return;
+    let raf=0;
+    const apply=()=>{
+      if(raf) return;
+      raf=requestAnimationFrame(()=>{
+        raf=0;
+        const h=document.querySelector('#scr-chat .chat-header');
+        if(!h) return;
+        const a=document.activeElement;
+        const typing=a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA');
+        const shift=typing ? Math.max(0, Math.round(vv.offsetTop||0), Math.round(window.scrollY||0)) : 0;
+        if(shift>0){
+          h.style.transform='translateY('+shift+'px)';
+          h.style.willChange='transform';
+        }else{
+          h.style.transform='';
+          h.style.willChange='';
+        }
+      });
+    };
+    vv.addEventListener('resize', apply);
+    vv.addEventListener('scroll', apply);
+    document.addEventListener('focusin', ()=>setTimeout(apply,60));
+    document.addEventListener('focusout', ()=>setTimeout(apply,60));
+  }catch(e){}
+})();
 // ── Статус-бар Median: один раз при старте ──────────────────────────────────
 // Не переключаем fullscreen/overlay на каждый фокус и клавиатуру — это
 // вызывало гонку с нативным поведением Median («то работает, то нет»).
@@ -9675,7 +9708,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.7';
+      s.src='js/uitest.js?v=1.3.8';
       document.body.appendChild(s);
     }
   }catch(e){}
@@ -9700,6 +9733,7 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
+
 
 
 
