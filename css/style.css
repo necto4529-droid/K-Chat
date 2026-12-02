@@ -36,11 +36,12 @@
        иначе шапка чата уезжает вверх. Скроллятся только сообщения. */
     html{height:100%;overflow:hidden;overscroll-behavior:none}
     /* ── КЛАВИАТУРА (см. keyboardLayout в script.js) ─────────────────────────
-       JS выставляет --app-top / --app-h / --app-bottom по реальной ВИДИМОЙ
+       <body> всегда на весь экран (fixed-панели, стикеры и модалки не зависят
+       от него); ужимаются только .screen. JS выставляет --app-top / --app-h / --app-bottom по реальной ВИДИМОЙ
        области (visualViewport / Median keyboard API). Без клавиатуры переменные
        не заданы и вёрстка равна старой (top:0; height:100%). */
     *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-    body{font-family:'Syne',sans-serif;background:var(--bg);color:var(--text);position:fixed;left:0;right:0;top:var(--app-top,0px);bottom:auto;width:100%;height:var(--app-h,100%);overflow:hidden;overflow:clip;touch-action:pan-y;overscroll-behavior-y:contain}
+    body{font-family:'Syne',sans-serif;background:var(--bg);color:var(--text);position:fixed;inset:0;width:100%;height:100%;overflow:hidden;overflow:clip;touch-action:pan-y;overscroll-behavior-y:contain}
     *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
     input,textarea{-webkit-user-select:text;user-select:text}
     .bg-orb{position:fixed;border-radius:50%;pointer-events:none;z-index:0;filter:blur(80px)}
@@ -48,7 +49,7 @@
     .bg-orb-2{width:400px;height:400px;bottom:-100px;right:-100px;background:radial-gradient(circle,rgba(0,217,255,0.06) 0%,transparent 70%);animation:orb 16s ease-in-out infinite alternate-reverse}
     @keyframes orb{from{transform:translate(0,0) scale(1)}to{transform:translate(40px,30px) scale(1.12)}}
     body::before{content:'';position:fixed;inset:0;z-index:0;background-image:linear-gradient(var(--g-06,rgba(0,255,136,0.025)) 1px,transparent 1px),linear-gradient(90deg,var(--g-06,rgba(0,255,136,0.025)) 1px,transparent 1px);background-size:36px 36px;pointer-events:none}
-    .screen{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;transition:transform .30s cubic-bezier(.22,.61,.36,1),opacity .24s ease;overflow:hidden;overflow:clip}
+    .screen{position:absolute;left:0;right:0;top:var(--app-top,0px);bottom:auto;height:var(--app-h,100%);z-index:10;display:flex;flex-direction:column;transition:transform .30s cubic-bezier(.22,.61,.36,1),opacity .24s ease;overflow:hidden;overflow:clip}
     /* Пока экран не участвует в переходе — не рисуем его вовсе.
        Это сильно снижает нагрузку на композитор в Android WebView. */
     .screen.is-offscreen{visibility:hidden;pointer-events:none}
