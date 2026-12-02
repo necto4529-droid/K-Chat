@@ -3313,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.9</span>
+          <span>v1.3.10</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9584,7 +9584,7 @@ window.gonative_app_resumed = function(){
     const NO_TEXT=/^(button|checkbox|radio|range|file|submit|reset|image|color)$/i;
     let base=window.innerHeight;     // высота окна без клавиатуры
     let baseW=window.innerWidth;
-    let med={visible:false,kh:0,vh:0};
+    let med={visible:false,kh:0,vh:0};  // состояние клавиатуры от Median
     let raf=0, lastKey='', lastSrc='none', atBottom=true, timers=[], settleUntil=0;
     const dbg=/[?&]kbdebug=1/.test(location.search);
     let dbgEl=null;
@@ -9609,12 +9609,14 @@ window.gonative_app_resumed = function(){
       // поворот экрана — сбрасываем базу
       if(Math.abs(iW-baseW)>40){ baseW=iW; base=iH; }
       const typing=isText(document.activeElement);
-      if(!typing && !med.visible) base=iH;        // клавиатуры нет — это эталон
+      if(!typing) base=iH;                          // клавиатуры нет — это эталон
       else if(iH>base) base=iH;
       const vh=vv?vv.height:iH;
       const vt=vv?Math.max(0,vv.offsetTop):0;
       let h=null, top=0, src='none';
-      if(vv && vh<base-THRESH){ h=vh; top=vt; src='visualViewport'; }
+      // Нет поля ввода в фокусе → клавиатуры нет. Никаких «залипших» размеров.
+      if(!typing){ /* ничего не ужимаем */ }
+      else if(vv && vh<base-THRESH){ h=vh; top=vt; src='visualViewport'; }
       else if(iH<base-THRESH){ h=iH; top=0; src='innerHeight'; }
       else{
         const k=medKeyboardCss();
@@ -9875,7 +9877,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.9';
+      s.src='js/uitest.js?v=1.3.10';
       document.body.appendChild(s);
     }
   }catch(e){}
