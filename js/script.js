@@ -3313,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.6</span>
+          <span>v1.3.7</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9675,7 +9675,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.6';
+      s.src='js/uitest.js?v=1.3.7';
       document.body.appendChild(s);
     }
   }catch(e){}
@@ -9700,6 +9700,8 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
+
+
 
 
 

@@ -32,8 +32,11 @@
       --bubble-sent-border:rgba(0,255,136,0.50);
     }
     html.median-android{--safe-t:0px!important}
+    /* Документ не должен прокручиваться при открытии клавиатуры:
+       иначе шапка чата уезжает вверх. Скроллятся только сообщения. */
+    html{height:100%;overflow:hidden;overscroll-behavior:none}
     *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-    body{font-family:'Syne',sans-serif;background:var(--bg);color:var(--text);height:100dvh;overflow:hidden;touch-action:pan-y;overscroll-behavior-y:contain}
+    body{font-family:'Syne',sans-serif;background:var(--bg);color:var(--text);position:fixed;inset:0;width:100%;height:100%;overflow:hidden;touch-action:pan-y;overscroll-behavior-y:contain}
     *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
     input,textarea{-webkit-user-select:text;user-select:text}
     .bg-orb{position:fixed;border-radius:50%;pointer-events:none;z-index:0;filter:blur(80px)}
