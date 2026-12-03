@@ -152,7 +152,10 @@ const IS_MEDIAN=/median|gonative/i.test(navigator.userAgent||'');
     if(!/Android/i.test(ua)) return;
     const root=document.documentElement;
     // В Median WebView контент уже под статус-баром — safe-area не нужен.
-    // (как в первой версии: safe-area не трогаем для Median)
+    // В Median WebView контент уже под статус-баром — safe-area не нужен.
+    if(IS_MEDIAN || /median|gonative/i.test(ua) || window.median) {
+      root.classList.add('median-android');
+    }
     const apply=()=>{
       if(root.classList.contains('median-android')) return;
       const h=document.querySelector('.home-header')||document.querySelector('.chat-header');
@@ -3311,7 +3314,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.13</span>
+          <span>v1.3.14</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9576,6 +9579,39 @@ document.addEventListener('focusin',e=>{
     if(sp&&sp.classList.contains('open')&&!sp.contains(t)&&typeof closeStickerPanel==='function') closeStickerPanel();
   }catch(_){}
 });
+
+// ── Статус-бар Median: один раз при старте ──────────────────────────────────
+// Не переключаем fullscreen/overlay на каждый фокус и клавиатуру — это
+// вызывало гонку с нативным поведением Median («то работает, то нет»).
+// Один раз настраиваем так, как было в ранних версиях: статус-бар видим,
+// контент начинается под ним.
+(function initMedianSystemBars(){
+  let applied=false;
+  const apply=()=>{
+    if(applied || !window.median) return;
+    try{
+      const m=window.median;
+      const canScreen=false; // режим окна не трогаем — это ломало поведение клавиатуры
+      const canStatus=!!(m.statusbar && typeof m.statusbar.set === 'function');
+      if(!canScreen && !canStatus) return; // мост ещё не готов — повторим позже
+      applied=true;
+      if(canScreen) m.android.screen.normal();
+      if(canStatus) m.statusbar.set({ overlay:false, style:'dark', color:'ff07070f' });
+    }catch(e){}
+  };
+  apply();
+  let tries=0;
+  const iv=setInterval(()=>{
+    if(window.median){ apply(); clearInterval(iv); }
+    else if(++tries>20) clearInterval(iv);
+  },250);
+  window.addEventListener('load', ()=>setTimeout(apply,600), {once:true});
+  const prevReady=window.median_library_ready;
+  window.median_library_ready=function(){
+    try{ if(typeof prevReady==='function') prevReady.apply(this,arguments); }catch(e){}
+    apply();
+  };
+})();
 
 // Запускаем с небольшой задержкой (Median API должен загрузиться)
 setTimeout(function(){ bioInit(); }, 600);
