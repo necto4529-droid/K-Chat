@@ -3313,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.10</span>
+          <span>v1.3.11</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -4556,6 +4556,7 @@ function _initAttachSheetHandlers(){
   };
   $('attachItemSticker').onclick=async()=>{
     await closeAttachSheet();
+    window._stickerUserOpen=true;   // стикеры открываются ТОЛЬКО отсюда
     openStickerPanel();
   };
 }
@@ -9183,6 +9184,9 @@ let stickerActivePack=1; // 0 = recent, 1 = smileys
 let stickerSearchQuery='';
 
 function openStickerPanel(){
+  // Только явное действие пользователя (меню «+» → Стикер); не клавиатура и не фокус
+  if(!window._stickerUserOpen)return;
+  window._stickerUserOpen=false;
   if(!activePid||isContactBlocked(activePid))return;
   // Блокируем открытие если сейчас идёт навигация к сообщению
   if(window._stickerNavLock)return;
@@ -9585,7 +9589,7 @@ window.gonative_app_resumed = function(){
     let base=window.innerHeight;     // высота окна без клавиатуры
     let baseW=window.innerWidth;
     let med={visible:false,kh:0,vh:0};  // состояние клавиатуры от Median
-    let raf=0, lastKey='', lastSrc='none', atBottom=true, timers=[], settleUntil=0;
+    let raf=0, lastKey='', lastSrc='none', atBottom=true, timers=[], settleUntil=0, wasOpen=false;
     const dbg=/[?&]kbdebug=1/.test(location.search);
     let dbgEl=null;
 
@@ -9653,6 +9657,15 @@ window.gonative_app_resumed = function(){
         root.style.removeProperty('--app-bottom');
         root.classList.remove('kb-open');
       }
+      // Клавиатура скрыта её собственной кнопкой: поле остаётся в фокусе — снимаем
+      // фокус, иначе состояние «печатаю» залипает и следующий тап не открывает клавиатуру.
+      if(c.h===null && wasOpen){
+        setTimeout(()=>{
+          const a=document.activeElement;
+          if(isText(a) && lastKey==='' && !a.closest('#stickerPanel') ) a.blur();
+        },250);
+      }
+      wasOpen=c.h!==null;
       // Чат был у низа — оставляем у низа после изменения высоты
       if(atBottom){
         requestAnimationFrame(()=>{ stickBottom(); setTimeout(stickBottom,120); setTimeout(stickBottom,320); });
@@ -9699,6 +9712,11 @@ window.gonative_app_resumed = function(){
     window.addEventListener('orientationchange',()=>{ base=window.innerHeight; baseW=window.innerWidth; burst(); });
     document.addEventListener('focusin',e=>{
       if(isText(e.target)){
+        // Открылась клавиатура — панель стикеров (если была) закрываем
+        try{
+          const sp=document.getElementById('stickerPanel');
+          if(sp && sp.classList.contains('open') && !sp.contains(e.target) && typeof closeStickerPanel==='function') closeStickerPanel();
+        }catch(_){}
         const a=document.getElementById('messagesArea');
         if(a && Date.now()>settleUntil) atBottom=nearBottom(a);
         burst();
@@ -9877,7 +9895,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.10';
+      s.src='js/uitest.js?v=1.3.11';
       document.body.appendChild(s);
     }
   }catch(e){}
