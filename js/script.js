@@ -9640,6 +9640,27 @@ window.gonative_app_resumed = function(){
 // Раскладкой при клавиатуре занимается сам WebView/браузер (как в первой версии):
 // никакого ручного изменения размеров и никаких вызовов Median для статус-бара.
 // Единственное, что делаем сами: при открытии клавиатуры закрываем панель стикеров.
+(function stabilizeMedianKeyboard(){
+  if(!IS_MEDIAN)return;
+  const root=document.documentElement;
+  root.classList.add('median-android');
+  const vv=window.visualViewport;
+  let raf=0;
+  const sync=()=>{
+    cancelAnimationFrame(raf);
+    raf=requestAnimationFrame(()=>{
+      const h=Math.round(vv&&vv.height?vv.height:window.innerHeight);
+      if(h>0)root.style.setProperty('--app-height',h+'px');
+      // Android иногда оставляет прокрученным layout viewport после pan.
+      // Возвращаем документ в начало, не трогая прокрутку сообщений.
+      if(window.scrollY!==0)window.scrollTo(0,0);
+    });
+  };
+  sync();
+  if(vv){vv.addEventListener('resize',sync,{passive:true});vv.addEventListener('scroll',sync,{passive:true});}
+  window.addEventListener('resize',sync,{passive:true});
+  window.addEventListener('orientationchange',()=>setTimeout(sync,120),{passive:true});
+})();
 document.addEventListener('focusin',e=>{
   try{
     const t=e.target;
@@ -9787,7 +9808,6 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
-
 
 
 

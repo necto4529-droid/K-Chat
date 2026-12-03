@@ -31,9 +31,18 @@
       --bubble-sent-bg:linear-gradient(135deg,rgba(0,255,136,.45),rgba(0,255,136,.28));
       --bubble-sent-border:rgba(0,255,136,0.50);
     }
-    html.median-android{--safe-t:0px!important}
-    /* Документ не должен прокручиваться при открытии клавиатуры:
-       иначе шапка чата уезжает вверх. Скроллятся только сообщения. */
+html.median-android{--safe-t:0px!important}
+/* Median/Android WebView может панорамировать весь документ к textarea при
+   открытии клавиатуры. Фиксируем корень приложения и меняем только его
+   фактическую высоту — шапка чата остаётся на верхней границе viewport. */
+html.median-android,
+html.median-android body{
+  width:100%;height:var(--app-height,100dvh);min-height:0;overflow:hidden;
+}
+html.median-android body{position:fixed;inset:0;}
+html.median-android .screen{position:fixed;height:var(--app-height,100dvh);min-height:0;}
+/* Документ не должен прокручиваться при открытии клавиатуры:
+   иначе шапка чата уезжает вверх. Скроллятся только сообщения. */
     *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
     body{font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background:var(--bg);color:var(--text);height:100dvh;overflow:hidden;touch-action:pan-y;overscroll-behavior-y:contain}
     *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
