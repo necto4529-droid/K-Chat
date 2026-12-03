@@ -1,5 +1,5 @@
 ﻿/* ================================================================
-   K-Chat Service Worker — v23
+   K-Chat Service Worker — v27
    Стратегия:
      • index.html и код (js/css) — Network-First с таймаутом 3с и
        фолбэком в кеш. Так обновления приложения подхватываются сразу,
@@ -7,14 +7,14 @@
      • картинки/шрифты — Cache-First.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v23';
+const CACHE_NAME = 'kchat-v27';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './css/style.css','./css/style.css?v=1.3.15',
-  './js/script.js','./js/script.js?v=1.3.15',
+  './css/style.css','./css/style.css?v=4.0.0',
+  './js/script.js','./js/script.js?v=4.0.0',
   './stickers.js',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
@@ -22,7 +22,7 @@ const STATIC_ASSETS = [
 
 const CDN_ASSETS = [
   'https://cdn.jsdelivr.net/npm/argon2-browser@1.18.0/dist/argon2-bundled.min.js',
-  'https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Syne:wght@400;600;700;800&display=swap'
+  'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap'
 ];
 
 self.addEventListener('install', event => {

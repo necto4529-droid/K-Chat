@@ -851,7 +851,9 @@ const _netQuality = {
   // Детальные параметры для каждого типа сети
   getParams() {
     switch(this.type) {
-      case 'wifi': return { chunk: 512*1024, batch: 5, delay: 0,   imgW: 1280, imgQ: 0.8, voiceBr: 256000, videoBr: 1200000, vnW: 720, vnH: 720, vnFps: 30, vnTs: 200, mult: 0.8 };
+      // WiFi: фото идут без перекодирования, голос — 48 kHz Opus с максимальным
+      // практически поддерживаемым MediaRecorder битрейтом.
+      case 'wifi': return { chunk: 512*1024, batch: 5, delay: 0,   imgW: 1280, imgQ: 0.8, voiceBr: 510000, videoBr: 4000000, vnW: 1080, vnH: 1080, vnFps: 30, vnTs: 200, mult: 0.8 };
       case '4g':   return { chunk: 256*1024, batch: 3, delay: 10,  imgW: 1024, imgQ: 0.7, voiceBr: 192000, videoBr: 800000,  vnW: 640, vnH: 640, vnFps: 30, vnTs: 300, mult: 1.0 };
       case 'hspa': return { chunk: 128*1024, batch: 2, delay: 30,  imgW: 800,  imgQ: 0.6, voiceBr: 64000,  videoBr: 500000,  vnW: 480, vnH: 480, vnFps: 24, vnTs: 500, mult: 1.3 };
       case '3g':   return { chunk: 64*1024,  batch: 2, delay: 60,  imgW: 720,  imgQ: 0.5, voiceBr: 32000,  videoBr: 350000,  vnW: 480, vnH: 480, vnFps: 20, vnTs: 600, mult: 1.6 };
@@ -1606,7 +1608,8 @@ async function uploadFileToServer(item){
   if(!metaName){
     metaName=await encryptFileMeta(key,{
       n:item.fileInfo.name,m:item.fileInfo.type,c:item.caption||'',t:item.thumb||'',
-      v:item.videoNote?1:0,d:item.duration||0,r:item.replyTo||null
+      v:(item.videoNote||item.fileInfo?.isVideoNote)?1:0,
+      d:item.duration||item.fileInfo?.durSec||0,r:item.replyTo||null
     });
     _outboxPatch(fileId,{metaName});
   }
@@ -1978,7 +1981,13 @@ async function handleFileAvailable(msg){
           const m=msgs[idx];
           m._metaPending=false;m.text=f.caption;m.voiceDuration=f.durSec||m.voiceDuration||0;
           m.replyTo=f.replyTo||m.replyTo||null;m.videoMime=f.mime;
-          if(m.fileAvailable){m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable.chunksReady=chunksReady||totalChunks;}
+          if(f.vnote){
+            m.videoNote=true;m.voiceListened=false;m._vnPending=true;m._vnFileId=fileId;
+            m._vnSenderId=senderId;m._vnSize=size;m._vnTotalChunks=totalChunks;
+            m.fileAvailable=null;
+          }else if(m.fileAvailable){
+            m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable.chunksReady=chunksReady||totalChunks;
+          }
           await saveMsgs(senderId,msgs);
         }
       });
@@ -2055,7 +2064,13 @@ async function _resolvePendingFileMeta(pid){
       const f=_fileMetaFields(meta,{name:'Файл',mime:'application/octet-stream'});
       m._metaPending=false;m.text=f.caption;m.voiceDuration=f.durSec||m.voiceDuration||0;
       m.replyTo=f.replyTo||m.replyTo||null;m.videoMime=f.mime;
-      if(m.fileAvailable){m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable._encName=enc;}
+      if(f.vnote){
+        m.videoNote=true;m.voiceListened=false;m._vnPending=true;m._vnFileId=m.id;
+        m._vnSenderId=pid;m._vnSize=m.fileAvailable?.size||0;
+        m._vnTotalChunks=m.fileAvailable?.totalChunks||0;m.fileAvailable=null;
+      }else if(m.fileAvailable){
+        m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable._encName=enc;
+      }
       changedIds.push(m.id);
     }
     if(changedIds.length)await saveMsgs(pid,msgs);
@@ -3109,18 +3124,18 @@ window.closeSettingsModal=()=>closeSettingsModal();
 // ── ТЕМЫ / АКЦЕНТНЫЕ ЦВЕТА ──
 // ══════════════════════════════════════════════════════
 const THEMES = [
-  {id:'green',   label:'Зелёный',  g:'#00ff88', b:'#00d9ff', grad:'linear-gradient(135deg,#00ff88,#00d9ff)'},
-  {id:'blue',    label:'Синий',    g:'#4d9fff', b:'#00cfff', grad:'linear-gradient(135deg,#4d9fff,#00cfff)'},
-  {id:'purple',  label:'Фиолет.',  g:'#b06aff', b:'#e040fb', grad:'linear-gradient(135deg,#b06aff,#e040fb)'},
-  {id:'red',     label:'Красный',  g:'#ff4f6a', b:'#ff2244', grad:'linear-gradient(135deg,#ff4f6a,#ff2244)'},
-  {id:'orange',  label:'Оранж.',   g:'#ffa62b', b:'#ff6f00', grad:'linear-gradient(135deg,#ffa62b,#ff6f00)'},
-  {id:'yellow',  label:'Жёлтый',   g:'#ffe033', b:'#ffb300', grad:'linear-gradient(135deg,#ffe033,#ffb300)'},
-  {id:'pink',    label:'Розовый',  g:'#ff6eb4', b:'#ff3d9a', grad:'linear-gradient(135deg,#ff6eb4,#ff3d9a)'},
-  {id:'cyan',    label:'Голубой',  g:'#06B6D4', b:'#0ea5e9', grad:'linear-gradient(135deg,#06B6D4,#0ea5e9)'},
-  {id:'teal',    label:'Бирюза',   g:'#14B8A6', b:'#06b6d4', grad:'linear-gradient(135deg,#14B8A6,#06b6d4)'},
-  {id:'indigo',  label:'Индиго',   g:'#6366F1', b:'#8B5CF6', grad:'linear-gradient(135deg,#6366F1,#8B5CF6)'},
-  {id:'rose',    label:'Роза',     g:'#F43F5E', b:'#fb7185', grad:'linear-gradient(135deg,#F43F5E,#fb7185)'},
-  {id:'emerald', label:'Изумруд',  g:'#059669', b:'#10b981', grad:'linear-gradient(135deg,#059669,#10b981)'},
+  {id:'green',   label:'Зелёный',  g:'#1fa971', b:'#3ddc97', grad:'linear-gradient(135deg,#1fa971,#3ddc97)'},
+  {id:'blue',    label:'Синий',    g:'#2f8cf0', b:'#5cb0ff', grad:'linear-gradient(135deg,#2f8cf0,#5cb0ff)'},
+  {id:'purple',  label:'Фиолет.',  g:'#8b5cf0', b:'#c27bff', grad:'linear-gradient(135deg,#8b5cf0,#c27bff)'},
+  {id:'red',     label:'Красный',  g:'#e5484d', b:'#ff7b80', grad:'linear-gradient(135deg,#e5484d,#ff7b80)'},
+  {id:'orange',  label:'Оранж.',   g:'#e5792b', b:'#ffa05c', grad:'linear-gradient(135deg,#e5792b,#ffa05c)'},
+  {id:'yellow',  label:'Жёлтый',   g:'#c98f12', b:'#f0b93a', grad:'linear-gradient(135deg,#c98f12,#f0b93a)'},
+  {id:'pink',    label:'Розовый',  g:'#e0498f', b:'#ff7fb5', grad:'linear-gradient(135deg,#e0498f,#ff7fb5)'},
+  {id:'cyan',    label:'Голубой',  g:'#0c9fbf', b:'#46c8e6', grad:'linear-gradient(135deg,#0c9fbf,#46c8e6)'},
+  {id:'teal',    label:'Бирюза',   g:'#14998c', b:'#3fc7b8', grad:'linear-gradient(135deg,#14998c,#3fc7b8)'},
+  {id:'indigo',  label:'Индиго',   g:'#5b5fe0', b:'#8b8fff', grad:'linear-gradient(135deg,#5b5fe0,#8b8fff)'},
+  {id:'rose',    label:'Роза',     g:'#d6406a', b:'#f77f9f', grad:'linear-gradient(135deg,#d6406a,#f77f9f)'},
+  {id:'emerald', label:'Изумруд',  g:'#168a5d', b:'#34c48c', grad:'linear-gradient(135deg,#168a5d,#34c48c)'},
 ];
 
 function applyTheme(themeId){
@@ -3128,7 +3143,7 @@ function applyTheme(themeId){
   const r = document.documentElement.style;
   r.setProperty('--g', t.g);
   r.setProperty('--b', t.b);
-  r.setProperty('--border',    hexToRgba(t.g, 0.12));
+  r.setProperty('--border',    'rgba(255,255,255,.075)');
   r.setProperty('--border-hi', hexToRgba(t.g, 0.35));
   // Все alpha-версии акцентного цвета
   const alphas = [
@@ -3168,7 +3183,10 @@ function hexToRgba(hex, alpha){
 }
 
 function loadSavedTheme(){
-  const saved = lsGet('bc_theme','green');
+  // Тема «Чернила» удалена; старый сохранённый выбор переводим на зелёную тему.
+  let saved = lsGet('bc_theme','green');
+  if(saved==='ink') saved='green';
+  if(!lsGet('bc_design_v4',false)) lsSet('bc_design_v4',true);
   applyTheme(saved);
 }
 
@@ -3314,7 +3332,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.15</span>
+          <span>v4.0.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -3994,7 +4012,8 @@ async function renderChatList(){
     const badge=c.unread>0
       ?'<span class="chat-badge">'+c.unread+'</span>'
       :(c.marked?'<span class="chat-badge dot"></span>':'');
-    item.innerHTML='<div class="chat-avatar">'+c.avatar+'<span class="presence-dot'+(on?' online':'')+'"></span></div>'
+    let _hh=0;const _hs=String(c.peerId||c.peerName||'');for(let i=0;i<_hs.length;i++)_hh=(_hh*31+_hs.charCodeAt(i))>>>0;
+    item.innerHTML='<div class="chat-avatar" style="--av:'+(_hh%360)+'">'+c.avatar+'<span class="presence-dot'+(on?' online':'')+'"></span></div>'
       +'<div class="chat-info"><div class="chat-name-row"><span class="chat-name">'+nameHtml+'</span>'+pinBadge+blockBadge+'</div>'
       +'<div class="chat-last-msg">'+lastHtml+'</div></div>'
       +'<div class="chat-meta"><span class="chat-time">'+fmtTime(c.lastMsgTime)+'</span>'+badge+'</div>';
@@ -4383,6 +4402,16 @@ function compressImage(file,maxWidth,maxHeight,quality){
   }
   return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=e=>{const img=new Image();img.onload=()=>{let w=img.width,h=img.height;if(w>maxWidth||h>maxHeight){const r=Math.min(maxWidth/w,maxHeight/h);w=Math.round(w*r);h=Math.round(h*r);}const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);resolve({dataURL:c.toDataURL('image/jpeg',quality),type:'image/jpeg',name:file.name});};img.onerror=reject;img.src=e.target.result;};reader.onerror=reject;reader.readAsDataURL(file);});}
 
+// В режиме WiFi сохраняем исходный файл: без canvas, resize и перекодирования.
+function readOriginalImage(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=e=>resolve({dataURL:e.target.result,type:file.type||'image/jpeg',name:file.name});
+    reader.onerror=reject;
+    reader.readAsDataURL(file);
+  });
+}
+
 let pendingFiles=[];
 function updateFilePreview(){const container=$('mediaPreview');if(!pendingFiles.length){$('mediaPreviewContainer').style.display='none';return;}$('mediaPreviewContainer').style.display='flex';const file=pendingFiles[0];if(file.isMedia&&file.type.startsWith('image/')&&file.data)container.innerHTML=`<img class="media-preview-img" src="${file.data}"><span class="media-preview-info"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <rect width="18" height="18" x="3" y="3" rx="2" ry="2" /> <circle cx="9" cy="9" r="2" /> <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /> </svg> ${pendingFiles.length>1?pendingFiles.length+' фото':esc(file.name)}</span>`;else if(file.isVideo||file.type.startsWith('video/'))container.innerHTML=`<span style="class="media-preview-file-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" /> <rect x="2" y="6" width="14" height="12" rx="2" /> </svg></span><span class="media-preview-info">${pendingFiles.length>1?pendingFiles.length+' видео':esc(file.name)} (${formatSize(file.size)})</span>`;else{const icon=getFileIcon(file.type);container.innerHTML=`<span style="font-size:36px">${icon}</span><span class="media-preview-info">${esc(file.name)} (${formatSize(file.size)})</span>`;}}
 window.clearMediaPreview=()=>{pendingFiles=[];$('mediaPreviewContainer').style.display='none';$('mediaPreview').innerHTML='';};
@@ -4577,7 +4606,7 @@ window.handleMediaSelect=async e=>{
         continue;
       }
       if(f.type.startsWith('image/')){
-        const c=await compressImage(f);
+        const c=_netQuality.type==='wifi'?await readOriginalImage(f):await compressImage(f);
         pendingFiles.push({name:c.name,type:c.type,data:c.dataURL,size:f.size,blob:f,isMedia:true});
       }
     }
@@ -4644,6 +4673,13 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
     const msgId=existingId||uid(),ts=Date.now();
     const m={id:msgId,text,type:'sent',time:new Date(ts).toISOString(),reactions:{},edited:false,replyTo:replyTo||null,delivered:true,forwarded:false};
     if(fileInfo&&fileInfo.isMedia){m.media={type:fileInfo.type,data:fileInfo.data};m.caption=text;}
+    else if(fileInfo&&fileInfo.isVideoNote&&fileInfo.blob){
+      // В «Избранном» видеокружок тоже должен оставаться видеокружком.
+      await _storeBlobSafe(msgId,fileInfo.blob);
+      m.videoNote=true;m.videoBlobId=msgId;
+      m.videoMime=fileInfo.type||'video/webm';m.voiceDuration=fileInfo.durSec||0;
+      m.voiceListened=true;
+    }
     else if(fileInfo&&fileInfo.blob){
       // Для «Избранного» храним Blob напрямую — без чтения всего файла в память.
       await _storeBlobSafe(msgId,fileInfo.blob);
@@ -4729,8 +4765,8 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
       await _storeBlobSafe(msgId,fileInfo.blob);
       let thumb='';
       try{thumb=await generateThumb(fileInfo);}catch(e){}
-      _outboxPush({type:'file',peerId:targetPid,msgId,fileBlobId:msgId,
-        fileInfo:{name:fileInfo.name,type:fileInfo.type,size:fileInfo.size},
+      _outboxPush({type:fileInfo.isVideoNote?'video_note':'file',peerId:targetPid,msgId,fileBlobId:msgId,
+        fileInfo:{name:fileInfo.name,type:fileInfo.type,size:fileInfo.size,isVideoNote:!!fileInfo.isVideoNote},
         text:text||'',caption:text||'',replyTo:replyTo||fileInfo.replyTo||null,ts,thumb,
         videoNote:!!fileInfo.isVideoNote,duration:fileInfo.durSec||0,
         nextTry:0,attempts:0});
@@ -5750,11 +5786,12 @@ function initSwipeToReply(outer, row, msgId) {
   }, { passive: true });
 }
 
-function buildRow(m){
+function buildRow(m,silent=false){
   // Системные сообщения (автоудаление и др.) — центрированные, не пузырь
   if(m.type==='system'){
     const el=buildSysMsg(m.text||'');
     el.dataset.msgid=m.id;
+    if(silent)el.classList.add('initial-render');
     return el;
   }
   const isSent=m.type==='sent';
@@ -5763,7 +5800,7 @@ function buildRow(m){
   const slot=document.createElement('div');slot.className='msg-check-slot';
   const check=document.createElement('div');check.className='msg-check';check.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M20 6 9 17l-5-5\" /> </svg>';
   slot.appendChild(check);outer.appendChild(slot);
-  const row=document.createElement('div');row.className=`msg-row ${m.type}`;row.dataset.msgid=m.id;
+  const row=document.createElement('div');row.className=`msg-row ${m.type}${silent?' initial-render':''}`;row.dataset.msgid=m.id;
   // Помечаем закреплённое сообщение
   if(activePid&&getPinnedMsgs(activePid).some(p=>p.id===m.id)){row.classList.add('pinned-msg');
     // Inject pin badge SVG
@@ -6289,7 +6326,7 @@ async function loadChatHistory(pid,reset=false){
     renderedCount=0;
     _historyOldestTime=null;_historyNoMore=true;
     if(!total){
-      const ec=document.createElement('div');ec.className='empty-chat';ec.innerHTML=`<div class="empty-chat-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /> </svg></div><div class="empty-chat-text">Нет сообщений<br><span style="font-size:11px;font-family:'JetBrains Mono',monospace;opacity:.6">Напишите первое сообщение</span></div>`;area.appendChild(ec);
+      const ec=document.createElement('div');ec.className='empty-chat';ec.innerHTML=`<div class="empty-chat-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /> </svg></div><div class="empty-chat-text">Нет сообщений<br><span style="font-size:11px;font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;opacity:.6">Напишите первое сообщение</span></div>`;area.appendChild(ec);
     }else{
       // Рендерим ТОЛЬКО последние N сообщений. Остальные подгружаются при скролле
       // вверх — иначе открытие чата с сотнями сообщений блокирует анимацию.
@@ -6302,7 +6339,7 @@ async function loadChatHistory(pid,reset=false){
         if(prevTs===null||!isSameDay(prevTs,ts)){
           frag.appendChild(buildDateSeparator(ts));
         }
-        frag.appendChild(buildRow(m));
+        frag.appendChild(buildRow(m,true));
         prevTs=ts;
       }
       area.appendChild(frag);
@@ -6362,7 +6399,7 @@ async function loadOlderMessages(){
     for(const m of batch){
       const ts=new Date(m.time).getTime();
       if(prevTs===null||!isSameDay(prevTs,ts))frag.appendChild(buildDateSeparator(ts));
-      frag.appendChild(buildRow(m));
+      frag.appendChild(buildRow(m,true));
       prevTs=ts;
     }
     const prevHeight=area.scrollHeight;
@@ -7305,45 +7342,77 @@ async function flipCamera(){
   _vnFlipping=true;
   const btn=$('vnFlipBtn');
   if(btn)btn.classList.add('flipping');
-  
+
+  const previousMode=_vnFacingMode;
+  const targetMode=(previousMode==='user'?'environment':'user');
+
   try{
-    // 1. Переключаем режим
-    _vnFacingMode=(_vnFacingMode==='user'?'environment':'user');
-    
-    // 2. Получаем новый видеопоток
     const p=_netQuality.getParams();
-    const newStream=await navigator.mediaDevices.getUserMedia({
-      video:{
-        facingMode:_vnFacingMode,
-        width:{exact:p.vnW},
-        height:{exact:p.vnH},
-        frameRate:{exact:p.vnFps}
-      }
-    });
-    
-    const newVideoTrack=newStream.getVideoTracks()[0];
-    const oldVideoTrack=_vnStream.getVideoTracks()[0];
-    
-    // 3. Подменяем трек в основном стриме (чтобы MediaRecorder продолжал писать)
-    // ВАЖНО: MediaRecorder на некоторых Android/iOS может не подхватить replaceTrack
-    // Но для большинства современных браузеров это работает.
-    if(oldVideoTrack){
+    const oldVideoTrack=_vnStream&&_vnStream.getVideoTracks()[0];
+    if(!oldVideoTrack)throw new Error('Video track is unavailable');
+
+    // В первую очередь выбираем конкретное устройство. Это надёжнее, чем
+    // один только facingMode, особенно внутри Android WebView/Median.
+    let devices=[];
+    try{
+      devices=(await navigator.mediaDevices.enumerateDevices())
+        .filter(d=>d.kind==='videoinput'&&d.deviceId);
+    }catch(e){devices=_vnCameraDevices||[];}
+    const currentId=(oldVideoTrack.getSettings&&oldVideoTrack.getSettings().deviceId)||'';
+    const wantedRear=/back|rear|environment|world|задн|основн/i;
+    const wantedFront=/front|facetime|user|передн|фронт/i;
+    const wanted=(targetMode==='environment'?wantedRear:wantedFront);
+    let target=devices.find(d=>d.deviceId!==currentId&&wanted.test(d.label||''));
+    // Если производитель скрыл названия камер, при двух камерах берём
+    // другую, отличную от текущей.
+    if(!target)target=devices.find(d=>d.deviceId!==currentId);
+
+    if(target){
+      const newStream=await navigator.mediaDevices.getUserMedia({
+        video:{
+          deviceId:{exact:target.deviceId},
+          width:{ideal:p.vnW,max:p.vnW},
+          height:{ideal:p.vnH,max:p.vnH},
+          frameRate:{ideal:p.vnFps,max:p.vnFps}
+        }
+      });
+      const newVideoTrack=newStream.getVideoTracks()[0];
+      if(!newVideoTrack)throw new Error('Target video track is unavailable');
+
+      // Меняем только видеотрек: обработанный аудиотрек и MediaRecorder
+      // остаются в том же MediaStream.
       _vnStream.removeTrack(oldVideoTrack);
       oldVideoTrack.stop();
+      _vnStream.addTrack(newVideoTrack);
+    }else{
+      // Запасной путь для браузеров, которые не раскрывают deviceId.
+      await oldVideoTrack.applyConstraints({
+        facingMode:{exact:targetMode},
+        width:{ideal:p.vnW,max:p.vnW},
+        height:{ideal:p.vnH,max:p.vnH},
+        frameRate:{ideal:p.vnFps,max:p.vnFps}
+      });
     }
-    _vnStream.addTrack(newVideoTrack);
-    
-    // 4. Обновляем превью
+
+    _vnFacingMode=targetMode;
+    _vnCameraIndex=Math.max(0,_vnCameraDevices.findIndex(d=>{
+      const id=oldVideoTrack.getSettings&&oldVideoTrack.getSettings().deviceId;
+      return d.deviceId===id;
+    }));
+
+    // Обновляем превью без пересоздания аудио и записи.
     const preview=$('vnPreview');
     if(preview){
+      preview.srcObject=null;
       preview.srcObject=_vnStream;
-      preview.style.transform=(_vnFacingMode==='user'?'scaleX(-1)':'scaleX(1)');
+      preview.style.transform=(targetMode==='user'?'scaleX(-1)':'scaleX(1)');
       try{await preview.play();}catch(e){}
     }
     
     if(typeof _vib==='function')_vib('tick');
   }catch(e){
     console.error('[VN] Flip failed:',e);
+    _vnFacingMode=previousMode;
     toast('Не удалось переключить камеру','err');
   }finally{
     setTimeout(()=>{
@@ -9596,7 +9665,7 @@ document.addEventListener('focusin',e=>{
       if(!canScreen && !canStatus) return; // мост ещё не готов — повторим позже
       applied=true;
       if(canScreen) m.android.screen.normal();
-      if(canStatus) m.statusbar.set({ overlay:false, style:'dark', color:'ff07070f' });
+      if(canStatus) m.statusbar.set({ overlay:false, style:'dark', color:'ff101319' });
     }catch(e){}
   };
   apply();
@@ -9718,20 +9787,6 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
