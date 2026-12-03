@@ -3313,7 +3313,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.11</span>
+          <span>v1.3.12</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9589,7 +9589,7 @@ window.gonative_app_resumed = function(){
     let base=window.innerHeight;     // высота окна без клавиатуры
     let baseW=window.innerWidth;
     let med={visible:false,kh:0,vh:0};  // состояние клавиатуры от Median
-    let raf=0, lastKey='', lastSrc='none', atBottom=true, timers=[], settleUntil=0, wasOpen=false;
+    let medTs=0, medPollOk=false, raf=0, lastKey='', lastSrc='none', atBottom=true, timers=[], settleUntil=0, wasOpen=false;
     const dbg=/[?&]kbdebug=1/.test(location.search);
     let dbgEl=null;
 
@@ -9624,7 +9624,9 @@ window.gonative_app_resumed = function(){
       else if(iH<base-THRESH){ h=iH; top=0; src='innerHeight'; }
       else{
         const k=medKeyboardCss();
-        if(k){ h=base-k; top=0; src='median'; }
+        // vv есть и показывает полную высоту, а Median-данные старше 1.2 с — считаем устаревшими
+        const stale=vv && medPollOk && (Date.now()-medTs>1200);
+        if(k && !stale){ h=base-k; top=0; src='median'; }
       }
       return {h,top,src,iH,vh,vt,typing};
     }
@@ -9731,7 +9733,7 @@ window.gonative_app_resumed = function(){
     function onMed(s){
       try{
         if(!s) return;
-        med.visible=!!s.visible;
+        med.visible=!!s.visible; medTs=Date.now();
         med.kh=(s.keyboardWindowSize&&+s.keyboardWindowSize.height)||0;
         med.vh=(s.visibleWindowSize&&+s.visibleWindowSize.height)||0;
         if(!med.visible) med.kh=0;
@@ -9752,6 +9754,30 @@ window.gonative_app_resumed = function(){
         return true;
       }catch(e){ return false; }
     }
+    // Median не всегда шлёт событие, когда клавиатуру скрывают её собственной кнопкой
+    // (поле остаётся в фокусе). Пока клавиатура считается открытой — опрашиваем
+    // актуальное состояние, чтобы размеры не «залипали».
+    function pollMedian(){
+      try{
+        if(!medHooked) return;
+        if(!(wasOpen || med.visible)) return;
+        const m=window.median;
+        const r=m.keyboard.info(onMedPoll);
+        if(r&&typeof r.then==='function') r.then(onMedPoll).catch(()=>{});
+      }catch(e){}
+    }
+    function onMedPoll(s){
+      try{
+        if(!s) return;
+        medPollOk=true;
+        med.visible=!!s.visible; medTs=Date.now();
+        med.kh=(s.keyboardWindowSize&&+s.keyboardWindowSize.height)||0;
+        med.vh=(s.visibleWindowSize&&+s.visibleWindowSize.height)||0;
+        if(!med.visible) med.kh=0;
+        schedule();
+      }catch(e){}
+    }
+    setInterval(pollMedian,300);
     hookMedian();
     let tries=0;
     const iv=setInterval(()=>{ if(hookMedian()||++tries>40) clearInterval(iv); },250);
@@ -9895,7 +9921,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.11';
+      s.src='js/uitest.js?v=1.3.12';
       document.body.appendChild(s);
     }
   }catch(e){}
