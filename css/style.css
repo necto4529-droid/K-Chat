@@ -41,6 +41,16 @@ html.median-android body{
 }
 html.median-android body{position:fixed;inset:0;}
 html.median-android .screen{position:fixed;height:var(--app-height,100dvh);min-height:0;}
+/* Шапка Median не участвует в flex-перерасчёте при появлении клавиатуры:
+   она физически закреплена к верхней границе экрана. Высота, которую она
+   занимала бы в потоке, возвращается через padding-top у экрана. */
+html.median-android #scr-chat{
+  padding-top:var(--chat-header-height,64px);
+}
+html.median-android #scr-chat>.chat-header{
+  position:absolute!important;top:0;left:0;right:0;
+  width:100%;flex:none!important;transform:translateZ(0);
+}
 /* Документ не должен прокручиваться при открытии клавиатуры:
    иначе шапка чата уезжает вверх. Скроллятся только сообщения. */
     *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}

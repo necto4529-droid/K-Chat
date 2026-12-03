@@ -9651,6 +9651,11 @@ window.gonative_app_resumed = function(){
     raf=requestAnimationFrame(()=>{
       const h=Math.round(vv&&vv.height?vv.height:window.innerHeight);
       if(h>0)root.style.setProperty('--app-height',h+'px');
+      const header=document.querySelector('#scr-chat>.chat-header');
+      if(header){
+        const headerHeight=Math.ceil(header.getBoundingClientRect().height);
+        if(headerHeight>0)root.style.setProperty('--chat-header-height',headerHeight+'px');
+      }
       // Android иногда оставляет прокрученным layout viewport после pan.
       // Возвращаем документ в начало, не трогая прокрутку сообщений.
       if(window.scrollY!==0)window.scrollTo(0,0);
@@ -9808,7 +9813,6 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
-
 
 
 
