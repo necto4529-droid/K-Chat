@@ -152,9 +152,7 @@ const IS_MEDIAN=/median|gonative/i.test(navigator.userAgent||'');
     if(!/Android/i.test(ua)) return;
     const root=document.documentElement;
     // В Median WebView контент уже под статус-баром — safe-area не нужен.
-    if(IS_MEDIAN || /median|gonative/i.test(ua) || window.median) {
-      root.classList.add('median-android');
-    }
+    // (как в первой версии: safe-area не трогаем для Median)
     const apply=()=>{
       if(root.classList.contains('median-android')) return;
       const h=document.querySelector('.home-header')||document.querySelector('.chat-header');
@@ -3313,7 +3311,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.12</span>
+          <span>v1.3.13</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9566,280 +9564,18 @@ window.gonative_app_resumed = function(){
   if(lsGet('bc_bio_lock', false) && !_bioUnlocked) bioLock();
 };
 
-// ── КЛАВИАТУРА: шапка чата больше не «улетает» ──────────────────────────────
-// Причина бага: в Median/Android WebView (особенно Android 14/15 с edge-to-edge
-// и WebView M139+) клавиатура НЕ уменьшает layout-viewport, а лишь сдвигает
-// видимую область вверх (visual viewport / панорамирование окна). Элементы
-// шапки остаются в layout-координатах 0..N и оказываются над видимой областью.
-// В обычном браузере viewport честно ужимается, поэтому там всё нормально.
-//
-// Решение: сами эмулируем «adjustResize». Определяем реальную видимую область
-// и ужимаем <body> ровно до неё (--app-top / --app-h в CSS):
-//   1) visualViewport уменьшился → берём его offsetTop/height (самый точный путь);
-//   2) уменьшился window.innerHeight → окно уже ресайзится нативно;
-//   3) Median JS Bridge: median.keyboard.listen() → высота клавиатуры.
-// Без клавиатуры переменные снимаются, вёрстка возвращается к обычной.
-// Диагностика: откройте приложение с ?kbdebug=1 — внизу появится панель с цифрами.
-(function keyboardLayout(){
+// ── Клавиатура ──────────────────────────────────────────────────────────────
+// Раскладкой при клавиатуре занимается сам WebView/браузер (как в первой версии):
+// никакого ручного изменения размеров и никаких вызовов Median для статус-бара.
+// Единственное, что делаем сами: при открытии клавиатуры закрываем панель стикеров.
+document.addEventListener('focusin',e=>{
   try{
-    const root=document.documentElement;
-    const vv=window.visualViewport||null;
-    const THRESH=60;                 // минимальная «высота клавиатуры», css-px
-    const NO_TEXT=/^(button|checkbox|radio|range|file|submit|reset|image|color)$/i;
-    let base=window.innerHeight;     // высота окна без клавиатуры
-    let baseW=window.innerWidth;
-    let med={visible:false,kh:0,vh:0};  // состояние клавиатуры от Median
-    let medTs=0, medPollOk=false, raf=0, lastKey='', lastSrc='none', atBottom=true, timers=[], settleUntil=0, wasOpen=false;
-    const dbg=/[?&]kbdebug=1/.test(location.search);
-    let dbgEl=null;
-
-    const isText=el=>!!el && (
-      el.tagName==='TEXTAREA' ||
-      (el.tagName==='INPUT' && !NO_TEXT.test(el.type||'text')) ||
-      el.isContentEditable===true);
-
-    // Median может отдать размеры в css-px или в физических px — приводим к css-px.
-    function medKeyboardCss(){
-      if(!med.visible) return 0;
-      let k=+med.kh||0;
-      const dpr=window.devicePixelRatio||1;
-      if(dpr>1.2 && k>base*0.5) k=k/dpr;
-      if(k<THRESH || k>base*0.7) return 0;
-      return k;
-    }
-
-    function compute(){
-      const iH=window.innerHeight, iW=window.innerWidth;
-      // поворот экрана — сбрасываем базу
-      if(Math.abs(iW-baseW)>40){ baseW=iW; base=iH; }
-      const typing=isText(document.activeElement);
-      if(!typing) base=iH;                          // клавиатуры нет — это эталон
-      else if(iH>base) base=iH;
-      const vh=vv?vv.height:iH;
-      const vt=vv?Math.max(0,vv.offsetTop):0;
-      let h=null, top=0, src='none';
-      // Нет поля ввода в фокусе → клавиатуры нет. Никаких «залипших» размеров.
-      if(!typing){ /* ничего не ужимаем */ }
-      else if(vv && vh<base-THRESH){ h=vh; top=vt; src='visualViewport'; }
-      else if(iH<base-THRESH){ h=iH; top=0; src='innerHeight'; }
-      else{
-        const k=medKeyboardCss();
-        // vv есть и показывает полную высоту, а Median-данные старше 1.2 с — считаем устаревшими
-        const stale=vv && medPollOk && (Date.now()-medTs>1200);
-        if(k && !stale){ h=base-k; top=0; src='median'; }
-      }
-      return {h,top,src,iH,vh,vt,typing};
-    }
-
-    function nearBottom(a){ return a.scrollHeight-a.scrollTop-a.clientHeight<90; }
-
-    function stickBottom(){
-      const a=document.getElementById('messagesArea');
-      if(!a) return;
-      a.scrollTop=a.scrollHeight;
-    }
-
-    function apply(){
-      raf=0;
-      const c=compute();
-      lastSrc=c.src;
-      const key=c.h===null?'':(Math.round(c.h*2)/2)+'|'+(Math.round(c.top*2)/2);
-      if(dbg) renderDbg(c);
-      if(key===lastKey) return;
-      lastKey=key;
-      if(c.h!==null){
-        const bottom=Math.max(0,c.iH-(c.top+c.h));
-        root.style.setProperty('--app-h',c.h+'px');
-        root.style.setProperty('--app-top',c.top+'px');
-        root.style.setProperty('--app-bottom',bottom+'px');
-        root.classList.add('kb-open');
-      }else{
-        root.style.removeProperty('--app-h');
-        root.style.removeProperty('--app-top');
-        root.style.removeProperty('--app-bottom');
-        root.classList.remove('kb-open');
-      }
-      // Клавиатура скрыта её собственной кнопкой: поле остаётся в фокусе — снимаем
-      // фокус, иначе состояние «печатаю» залипает и следующий тап не открывает клавиатуру.
-      if(c.h===null && wasOpen){
-        setTimeout(()=>{
-          const a=document.activeElement;
-          if(isText(a) && lastKey==='' && !a.closest('#stickerPanel') ) a.blur();
-        },250);
-      }
-      wasOpen=c.h!==null;
-      // Чат был у низа — оставляем у низа после изменения высоты
-      if(atBottom){
-        requestAnimationFrame(()=>{ stickBottom(); setTimeout(stickBottom,120); setTimeout(stickBottom,320); });
-      }
-    }
-
-    function schedule(){ if(!raf) raf=requestAnimationFrame(apply); }
-    // Клавиатура анимируется ~250–400 мс, события приходят не всегда вовремя
-    function burst(){
-      timers.forEach(clearTimeout); timers=[];
-      settleUntil=Date.now()+900;
-      [0,60,150,300,500,800,1200].forEach(ms=>timers.push(setTimeout(schedule,ms)));
-    }
-
-    // ── Запрет «уезжания» документа от scrollIntoView / фокуса ──
-    function resetScroll(){
-      try{
-        const se=document.scrollingElement||document.documentElement;
-        if(se && (se.scrollTop||se.scrollLeft)){ se.scrollTop=0; se.scrollLeft=0; }
-        if(document.body.scrollTop||document.body.scrollLeft){ document.body.scrollTop=0; document.body.scrollLeft=0; }
-        if(window.scrollY||window.scrollX) window.scrollTo(0,0);
-      }catch(e){}
-    }
-    document.addEventListener('scroll',e=>{
-      const t=e.target;
-      if(t===document || t===document.documentElement || t===document.body){ resetScroll(); return; }
-      if(t && t.classList && t.classList.contains('screen')){ t.scrollTop=0; t.scrollLeft=0; }
-    },true);
-
-    // ── Следим, был ли чат прокручен вниз ──
-    const bindArea=()=>{
-      const a=document.getElementById('messagesArea');
-      if(!a) return;
-      a.addEventListener('scroll',()=>{
-        // во время смены раскладки клавиатуры не затираем флаг
-        if(Date.now()>settleUntil) atBottom=nearBottom(a);
-      },{passive:true});
-    };
-    bindArea();
-
-    // ── Источники событий ──
-    if(vv){ vv.addEventListener('resize',schedule); vv.addEventListener('scroll',schedule); }
-    window.addEventListener('resize',schedule);
-    window.addEventListener('orientationchange',()=>{ base=window.innerHeight; baseW=window.innerWidth; burst(); });
-    document.addEventListener('focusin',e=>{
-      if(isText(e.target)){
-        // Открылась клавиатура — панель стикеров (если была) закрываем
-        try{
-          const sp=document.getElementById('stickerPanel');
-          if(sp && sp.classList.contains('open') && !sp.contains(e.target) && typeof closeStickerPanel==='function') closeStickerPanel();
-        }catch(_){}
-        const a=document.getElementById('messagesArea');
-        if(a && Date.now()>settleUntil) atBottom=nearBottom(a);
-        burst();
-      }
-    });
-    document.addEventListener('focusout',()=>{ burst(); });
-    document.addEventListener('visibilitychange',()=>{ if(!document.hidden) burst(); });
-    window.addEventListener('pageshow',burst);
-
-    // ── Median JS Bridge: состояние клавиатуры ──
-    let medHooked=false;
-    function onMed(s){
-      try{
-        if(!s) return;
-        med.visible=!!s.visible; medTs=Date.now();
-        med.kh=(s.keyboardWindowSize&&+s.keyboardWindowSize.height)||0;
-        med.vh=(s.visibleWindowSize&&+s.visibleWindowSize.height)||0;
-        if(!med.visible) med.kh=0;
-        burst();
-      }catch(e){}
-    }
-    function hookMedian(){
-      if(medHooked) return true;
-      try{
-        const m=window.median;
-        if(!m||!m.keyboard||typeof m.keyboard.listen!=='function') return false;
-        m.keyboard.listen(onMed);
-        medHooked=true;
-        try{
-          const r=m.keyboard.info&&m.keyboard.info(onMed);
-          if(r&&typeof r.then==='function') r.then(onMed).catch(()=>{});
-        }catch(e){}
-        return true;
-      }catch(e){ return false; }
-    }
-    // Median не всегда шлёт событие, когда клавиатуру скрывают её собственной кнопкой
-    // (поле остаётся в фокусе). Пока клавиатура считается открытой — опрашиваем
-    // актуальное состояние, чтобы размеры не «залипали».
-    function pollMedian(){
-      try{
-        if(!medHooked) return;
-        if(!(wasOpen || med.visible)) return;
-        const m=window.median;
-        const r=m.keyboard.info(onMedPoll);
-        if(r&&typeof r.then==='function') r.then(onMedPoll).catch(()=>{});
-      }catch(e){}
-    }
-    function onMedPoll(s){
-      try{
-        if(!s) return;
-        medPollOk=true;
-        med.visible=!!s.visible; medTs=Date.now();
-        med.kh=(s.keyboardWindowSize&&+s.keyboardWindowSize.height)||0;
-        med.vh=(s.visibleWindowSize&&+s.visibleWindowSize.height)||0;
-        if(!med.visible) med.kh=0;
-        schedule();
-      }catch(e){}
-    }
-    setInterval(pollMedian,300);
-    hookMedian();
-    let tries=0;
-    const iv=setInterval(()=>{ if(hookMedian()||++tries>40) clearInterval(iv); },250);
-    const prevReady=window.median_library_ready;
-    window.median_library_ready=function(){
-      try{ if(typeof prevReady==='function') prevReady.apply(this,arguments); }catch(e){}
-      hookMedian();
-    };
-
-    // ── Диагностика ──
-    function renderDbg(c){
-      if(!dbgEl){
-        dbgEl=document.createElement('div');
-        dbgEl.style.cssText='position:fixed;left:6px;top:6px;z-index:2147483647;background:rgba(0,0,0,.85);color:#0f0;font:10px/1.35 monospace;padding:5px 7px;border:1px solid #0f0;border-radius:6px;max-width:70vw;white-space:pre;pointer-events:none';
-        document.body.appendChild(dbgEl);
-      }
-      dbgEl.textContent=
-        'src='+c.src+' typing='+c.typing+'\n'+
-        'base='+Math.round(base)+' inner='+Math.round(c.iH)+'\n'+
-        'vv.h='+Math.round(c.vh)+' vv.top='+Math.round(c.vt)+'\n'+
-        'median vis='+med.visible+' kh='+Math.round(med.kh)+' vh='+Math.round(med.vh)+'\n'+
-        'hooked='+medHooked+' dpr='+(window.devicePixelRatio||1)+'\n'+
-        'app-h='+(root.style.getPropertyValue('--app-h')||'-')+' top='+(root.style.getPropertyValue('--app-top')||'-');
-    }
-    if(dbg) setInterval(schedule,500);
-
-    window.__kbLayout={recompute:schedule,state:()=>({base,med,src:lastSrc,key:lastKey})};
-    schedule();
-  }catch(e){ try{console.warn('keyboardLayout init failed',e);}catch(_){} }
-})();
-// ── Статус-бар Median: один раз при старте ──────────────────────────────────
-// Не переключаем fullscreen/overlay на каждый фокус и клавиатуру — это
-// вызывало гонку с нативным поведением Median («то работает, то нет»).
-// Один раз настраиваем так, как было в ранних версиях: статус-бар видим,
-// контент начинается под ним.
-(function initMedianSystemBars(){
-  let applied=false;
-  const apply=()=>{
-    if(applied || !window.median) return;
-    try{
-      const m=window.median;
-      const canScreen=!!(m.android && m.android.screen && typeof m.android.screen.normal === 'function');
-      const canStatus=!!(m.statusbar && typeof m.statusbar.set === 'function');
-      if(!canScreen && !canStatus) return; // мост ещё не готов — повторим позже
-      applied=true;
-      if(canScreen) m.android.screen.normal();
-      if(canStatus) m.statusbar.set({ overlay:false, style:'dark', color:'ff07070f' });
-    }catch(e){}
-  };
-  apply();
-  let tries=0;
-  const iv=setInterval(()=>{
-    if(window.median){ apply(); clearInterval(iv); }
-    else if(++tries>20) clearInterval(iv);
-  },250);
-  window.addEventListener('load', ()=>setTimeout(apply,600), {once:true});
-  const prevReady=window.median_library_ready;
-  window.median_library_ready=function(){
-    try{ if(typeof prevReady==='function') prevReady.apply(this,arguments); }catch(e){}
-    apply();
-  };
-})();
+    const t=e.target;
+    if(!t||!(t.tagName==='TEXTAREA'||t.tagName==='INPUT')) return;
+    const sp=document.getElementById('stickerPanel');
+    if(sp&&sp.classList.contains('open')&&!sp.contains(t)&&typeof closeStickerPanel==='function') closeStickerPanel();
+  }catch(_){}
+});
 
 // Запускаем с небольшой задержкой (Median API должен загрузиться)
 setTimeout(function(){ bioInit(); }, 600);
@@ -9921,7 +9657,7 @@ setTimeout(function(){ bioInit(); }, 600);
     };
     if(on){
       const s=document.createElement('script');
-      s.src='js/uitest.js?v=1.3.12';
+      s.src='js/uitest.js?v=1.3.13';
       document.body.appendChild(s);
     }
   }catch(e){}
