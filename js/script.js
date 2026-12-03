@@ -3314,7 +3314,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v1.3.14</span>
+          <span>v1.3.15</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -9591,7 +9591,7 @@ document.addEventListener('focusin',e=>{
     if(applied || !window.median) return;
     try{
       const m=window.median;
-      const canScreen=false; // режим окна не трогаем — это ломало поведение клавиатуры
+      const canScreen=!!(m.android && m.android.screen && typeof m.android.screen.normal === 'function');
       const canStatus=!!(m.statusbar && typeof m.statusbar.set === 'function');
       if(!canScreen && !canStatus) return; // мост ещё не готов — повторим позже
       applied=true;
