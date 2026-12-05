@@ -53,9 +53,10 @@ function getAdaptiveChunkSize(){
 }
 function getAdaptiveStoreBatch(){
   const t=_netQuality&&_netQuality.type||'4g';
-  if(t==='edge'||t==='2g')return 1;        // EDGE/2G: 1 чанк
-  if(t==='3g')return 2;                    // 3G: 2 чанка
-  return 3;                                // H/4G/WiFi: 3 чанка
+  // Один чанк на одно WS-сообщение. После шифрования и Base64
+  // несколько чанков превращаются в слишком большой WebSocket payload
+  // и backend/proxy может закрыть соединение с Max payload size exceeded.
+  return 1;
 }
 // Для обратной совместимости — статические значения (используются как дефолт)
 const CHUNK_SIZE=256*1024;
@@ -567,11 +568,17 @@ async function loadMsgs(peerId){
 }
 
 async function saveMsgs(peerId,messages){
+  let lastError=null;
   for(let i=0;i<3;i++){
-    try{ await _idbPut(peerId,messages); return; }catch(e){ db=null;_dbOpenPromise=null; }
+    try{ await _idbPut(peerId,messages); return true; }catch(e){ lastError=e;db=null;_dbOpenPromise=null; }
     if(i<2) await new Promise(r=>setTimeout(r,i===0?80:200));
   }
   console.warn('[storage] saveMsgs failed for',peerId);
+  // Нельзя продолжать обработку входящего события после неудачной записи:
+  // вызывающий код тогда отправит ack, сервер удалит событие, а сообщение
+  // действительно потеряется. Ошибка должна остановить обработчик, чтобы
+  // событие осталось на сервере и было повторено при reconnect.
+  throw lastError||new Error('message storage failed');
 }
 
 async function clearMsgs(peerId){
@@ -807,6 +814,12 @@ function stopPeerActivity(){
 
 // ── WEBSOCKET ──
 let ws=null,wsUp=false,wsRetry=0,pingInterval=null;
+// WebSocket вызывает onmessage для следующих кадров, даже если предыдущий
+// async-обработчик ещё не завершился. Для offline-доставки это опасно: более
+// новое событие могло успеть записать bc_last_event_id раньше старого, после
+// чего старое событие исключалось из delta-sync. Обрабатываем кадры строго по
+// порядку поступления.
+let _wsMessageChain=Promise.resolve();
 let lastHiddenTime=0,ignoreNextVisibilityReturn=false;
 const WS_DELAYS=[2000,3000,5000,8000,15000,30000];
 
@@ -881,7 +894,10 @@ function wsReconnectDelay(attempt) {
 // Метаданные — в localStorage, сами бинарные данные — в IndexedDB ('blobs').
 const OUTBOX_KEY = 'bc_outbox_v2';
 const OUTBOX_TTL = 30 * 24 * 60 * 60 * 1000; // 30 дней
-const OUTBOX_MAX = 200;
+// В outbox лежат только метаданные и ссылки на blob, поэтому 200 записей
+// было слишком мало для длительного offline-режима. Увеличиваем запас, чтобы
+// пачка сообщений не вытесняла старые до восстановления связи.
+const OUTBOX_MAX = 2000;
 function _outboxLoad() {
   const now = Date.now();
   return lsGet(OUTBOX_KEY, []).filter(x => x && x.ts && (now - x.ts) < OUTBOX_TTL);
@@ -941,7 +957,7 @@ async function _sendOutboxItem(item) {
 
   let env = null;
   if (item.type === 'voice') {
-    const buf = item.voiceBlobId ? await loadBlob(item.voiceBlobId) : null;
+    const buf = item.voiceBlobId ? await _blobFromId(item.voiceBlobId) : null;
     if (!buf) return false;
     const dataURL = await _blobToDataURL(buf, 'audio/webm');
     if (!dataURL) return false;
@@ -952,7 +968,7 @@ async function _sendOutboxItem(item) {
   } else if (item.type === 'media') {
     let media = item.media;
     if (!media && item.mediaBlobId) {
-      const buf = await loadBlob(item.mediaBlobId);
+      const buf = await _blobFromId(item.mediaBlobId);
       if (!buf) return false;
       const dataURL = await _blobToDataURL(buf, item.mediaType || 'image/jpeg');
       if (!dataURL) return false;
@@ -1220,7 +1236,8 @@ function ensureWS(){
     }, 70000);
   };
 
-  ws.onmessage=async e=>{
+  const socket=ws;
+  ws.onmessage=e=>{
     let d;
     if (e.data instanceof ArrayBuffer) {
       d = decodeMessage(e.data);
@@ -1233,7 +1250,11 @@ function ensureWS(){
         _lastPong = Date.now();
         return;
     }
-    await onWS(d);
+    _wsMessageChain=_wsMessageChain
+      // При быстром reconnect в очереди ещё могут находиться кадры старого
+      // сокета. Они не должны смешиваться с событиями новой сессии.
+      .then(()=>{if(ws!==socket)return;return onWS(d);})
+      .catch(err=>console.warn('[WS] message handling failed',err));
   };
 
   ws.onclose=(e)=>{
@@ -4703,7 +4724,12 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
     await upsertMsg(MY_ID,m);
     const lp=fileInfo&&!fileInfo.isMedia?`${fileInfo.name}`:fileInfo&&fileInfo.isMedia?'Фото':text.slice(0,28);
     await updateChat(MY_ID,{lastMsg:lp,lastMsgTime:ts});
-    appendOrReloadMsg(MY_ID,m);
+    // Для видеокружочка сразу передаём ObjectURL в рендер. В IndexedDB
+    // остаётся только blobId, поэтому временный URL не записывается в историю.
+    const localRenderMsg=(fileInfo&&fileInfo.isVideoNote&&fileInfo.blob)
+      ? {...m,videoData:URL.createObjectURL(fileInfo.blob),_previewURL:true}
+      : m;
+    appendOrReloadMsg(MY_ID,localRenderMsg);
     return;
   }
 
@@ -4743,7 +4769,13 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
     }
     await upsertMsg(targetPid,m);
     await updateChat(targetPid,{lastMsg:fileInfo&&!fileInfo.isMedia?fileInfo.name:fileInfo&&fileInfo.isMedia?'Фото':text.slice(0,28),lastMsgTime:ts});
-    appendOrReloadMsg(targetPid,m);
+    // Не ждём завершения upload: отправитель должен видеть свой кружочек
+    // сразу. URL живёт только в объекте рендера, а сам файл уже сохранён
+    // отдельно в IndexedDB через msgId.
+    const localRenderMsg=(fileInfo&&fileInfo.isVideoNote&&fileInfo.blob)
+      ? {...m,videoData:URL.createObjectURL(fileInfo.blob),_previewURL:true}
+      : m;
+    appendOrReloadMsg(targetPid,localRenderMsg);
   }
 
   // Долговечная очередь: запись попадает в localStorage ДО отправки.
@@ -7753,17 +7785,21 @@ async function sendVideoNoteMessageBuffer(fileBuffer, durSec, mimeType, blob) {
   // Кружок отправляется тем же надёжным файловым путём: очередь → чанки →
   // подтверждение сервера. Никаких отдельных «ручных» загрузок.
   const fileBlob = blob || new Blob([fileBuffer], {type: mimeType||'video/webm'});
-  const msgId = uid();
   const fileInfo = {
     blob: fileBlob,
-    name: msgId + '.webm',
+    // Имя будет сформировано внутри sendSingleMsg после создания единого ID
+    // сообщения. Нельзя передавать заранее созданный ID как existingId:
+    // тогда sendSingleMsg считает сообщение уже существующим и пропускает
+    // локальный upsert + appendOrReloadMsg, хотя файл всё равно попадает в
+    // очередь и доходит до получателя.
+    name: 'video-note.webm',
     type: mimeType || 'video/webm',
     size: fileBlob.size,
     isVideoNote: true,
     durSec: durSec || 0,
     replyTo: replyTo || null
   };
-  await sendSingleMsg('', fileInfo, msgId);
+  await sendSingleMsg('', fileInfo);
   cancelReply();
 }
 
@@ -7826,8 +7862,13 @@ function buildVideoNoteBubble(m,isSent){
   // На случай если события не сработали (некоторые WebView) — фоллбек по таймауту
   vid.addEventListener('canplay',_extractPosterFrame);
 
-  function _setVideoSrc(src){
-    _revokeObjectURL();
+  function _setVideoSrc(src, keepObjectURL=false){
+    // Не отзывать URL, который прямо сейчас назначается видео: прежняя
+    // реализация сначала записывала его в _activeObjectURL, а затем тут же
+    // отзывала внутри этой функции, из-за чего локальный кружок оставался
+    // пустым после перерисовки сообщения из IndexedDB.
+    if(_activeObjectURL && _activeObjectURL!==src) _revokeObjectURL();
+    _activeObjectURL=keepObjectURL?src:null;
     _posterExtracted=false;
     vid.src=src;
     vid.load();
@@ -7894,8 +7935,8 @@ function buildVideoNoteBubble(m,isSent){
         if(!buf){console.warn('vn blob not found:',m.videoBlobId);return;}
         const mime=m.videoMime||'video/webm';
         const blob=new Blob([buf],{type:mime});
-        _activeObjectURL=URL.createObjectURL(blob);
-        _setVideoSrc(_activeObjectURL);
+        const objectURL=URL.createObjectURL(blob);
+        _setVideoSrc(objectURL,true);
       }catch(e){console.error('vn blob load error',e);}
     })();
   }
@@ -9813,16 +9854,6 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
-
-
-
-
-
-
-
-
-
-
 
 
 
