@@ -395,6 +395,44 @@ async function copyToClipboard(text){try{if(navigator.clipboard?.writeText){awai
 const lsGet=(k,fb)=>{try{return JSON.parse(localStorage.getItem(k)||'null')??fb;}catch{return fb;}};
 const lsSet=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
 
+// ── WS AUDIT LOG ──
+// Журнал не содержит текстов сообщений, файлов, device-secret или ключей E2EE.
+// Он хранится в localStorage между перезапусками и экспортируется обычным JSON-файлом.
+const WS_AUDIT_KEY='bc_ws_audit_v1';
+const WS_AUDIT_MAX=1200;
+const WS_AUDIT_SESSION=(globalThis.crypto&&typeof globalThis.crypto.randomUUID==='function'?globalThis.crypto.randomUUID():Math.random().toString(36).slice(2));
+function wsAudit(event,details={}){
+  try{
+    const rows=lsGet(WS_AUDIT_KEY,[]);
+    rows.push({
+      ts:new Date().toISOString(),event,session:WS_AUDIT_SESSION,
+      readyState:(typeof ws!=='undefined'&&ws)?ws.readyState:null,
+      wsUp:typeof wsUp!=='undefined'?!!wsUp:null,
+      retry:typeof wsRetry!=='undefined'?wsRetry:null,
+      visibility:document.visibilityState,
+      online:navigator.onLine,
+      median:IS_MEDIAN,
+      ua:navigator.userAgent,
+      id:typeof MY_ID!=='undefined'?MY_ID:null,
+      ...details
+    });
+    while(rows.length>WS_AUDIT_MAX)rows.shift();
+    lsSet(WS_AUDIT_KEY,rows);
+  }catch(_e){}
+}
+window.exportWsAudit=()=>{
+  const rows=lsGet(WS_AUDIT_KEY,[]);
+  const report={format:'kchat-ws-audit-v1',createdAt:new Date().toISOString(),count:rows.length,events:rows};
+  const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='kchat-ws-audit-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  toast('Журнал сохранён в файл');
+};
+window.clearWsAudit=()=>{
+  if(!confirm('Удалить весь журнал сетевых событий?'))return;
+  localStorage.removeItem(WS_AUDIT_KEY);wsAudit('audit_cleared');toast('Журнал очищен');
+};
+wsAudit('app_start',{href:location.href.split('?')[0]});
+
 // ══════════════════════════════════════════════════════════════
 // ХАПТИКА / ВИБРАЦИЯ ──────────────────────────────────────────────
 // Внутри Median.co-приложения используем нативный Haptics Plugin:
@@ -1161,10 +1199,49 @@ let _wsLock = false;
 let _lastPong = Date.now();
 let _authFailed = false;
 let _wsOpenedAt = 0, _wsStableTimer = null, _wsFastCloses = 0;
+let _wsReplaced = false, _wsTakeAt = 0;
+let _medianWakeProbe = null;
+
+// Android WebView иногда сохраняет WebSocket в состоянии OPEN после паузы,
+// хотя TCP-соединение уже не пропускает данные. В таком состоянии обычный
+// ensureWS() ничего не делает, потому что видит OPEN-сокет. При возврате в
+// Median проверяем его реальным ping/pong и закрываем только зависший сокет.
+function _probeMedianWebSocket(){
+  if(!IS_MEDIAN||_authFailed)return;
+  if(!ws||ws.readyState!==WebSocket.OPEN||!wsUp){wsAudit('median_wake_no_open_socket');ensureWS();return;}
+  const probe={before:_lastPong};
+  _medianWakeProbe=probe;
+  wsAudit('median_wake_probe_start',{lastPong:new Date(probe.before).toISOString()});
+  try{ws.send(encodeMessage({type:'ping'}));}
+  catch(e){wsAudit('median_wake_probe_send_error',{error:String(e)});try{ws.close();}catch(_){ }return;}
+  setTimeout(()=>{
+    if(_medianWakeProbe!==probe)return;
+    _medianWakeProbe=null;
+    if(wsUp&&ws&&ws.readyState===WebSocket.OPEN&&_lastPong<=probe.before){
+      console.warn('[WS] Median wake probe timed out; replacing stale socket');
+      wsAudit('median_wake_probe_timeout');
+      try{ws.close();}catch(e){}
+    }
+  },6000);
+}
+// Сервер закрыл это соединение, потому что тот же аккаунт подключился из другого
+// окна/вкладки/приложения (код 1000 «New session started»). Раньше оба окна сразу
+// переподключались и выбивали друг друга по кругу. Теперь окно, которое выбили,
+// молчит, пока пользователь снова не вернётся в него.
+function _wsTakeOver(){
+  if(!_wsReplaced) return;
+  wsAudit('session_takeover_resume');
+  _wsReplaced = false; _wsTakeAt = Date.now();
+  ensureWS();
+}
+document.addEventListener('visibilitychange',()=>{ wsAudit('visibility_change',{state:document.visibilityState}); if(document.visibilityState==='visible') _wsTakeOver(); });
+window.addEventListener('focus',()=>{wsAudit('window_focus');_wsTakeOver();});
+document.addEventListener('pointerdown',()=>{ if(_wsReplaced && Date.now()-_wsTakeAt>3000) _wsTakeOver(); },true);
 function ensureWS(){
-  if(_authFailed) return;
-  if(_wsLock) return;
-  if(ws&&(ws.readyState===WebSocket.OPEN||ws.readyState===WebSocket.CONNECTING))return;
+  if(_authFailed){wsAudit('connect_skipped_auth_failed');return;}
+  if(_wsReplaced){wsAudit('connect_skipped_replaced');return;}
+  if(_wsLock){wsAudit('connect_skipped_locked');return;}
+  if(ws&&(ws.readyState===WebSocket.OPEN||ws.readyState===WebSocket.CONNECTING)){wsAudit('connect_skipped_existing',{existingState:ws.readyState});return;}
   
   _wsLock = true;
   if(ws){
@@ -1173,11 +1250,11 @@ function ensureWS(){
   }
 
   console.log('[WS] Connecting to', SIGNAL_URL);
+  wsAudit('connect_attempt',{url:SIGNAL_URL});
   // ОБНОВЛЕНИЕ ЗАГОЛОВКА (как в Telegram):
   // Начинаем подключаться — показываем 'Соединение...'
   if(!wsUp){
-    _stopConnDots();
-    _startConnDots('Соединение');
+    _startConnDotsLater('Соединение');
   }
   ws=new WebSocket(SIGNAL_URL);
     ws.binaryType='arraybuffer';
@@ -1186,6 +1263,7 @@ function ensureWS(){
   const connTimeout = setTimeout(() => {
     if(ws && ws.readyState !== WebSocket.OPEN){
         console.warn('[WS] Connection timeout');
+        wsAudit('connect_timeout',{state:ws.readyState,timeoutMs:10000});
         _wsLock = false;
         ensureWS();
     }
@@ -1201,12 +1279,14 @@ function ensureWS(){
     clearTimeout(_wsStableTimer);
     _wsStableTimer = setTimeout(()=>{ if(wsUp){ wsRetry=0; _wsFastCloses=0; } }, 20000);
     _lastPong = Date.now(); // не считаем старый pong актуальным после reconnect
+    wsAudit('open');
     // ОБНОВЛЕНИЕ ЗАГОЛОВКА (как в Telegram):
     // Подключились — возвращаем 'K-Chat' и зелёный индикатор
     _stopConnDots();
     updateBar();
     // Аутентификация по секрету устройства (сервер хранит только SHA-256)
     ws.send(encodeMessage({type:'auth',id:MY_ID,secret:getDeviceSecret()}));
+    wsAudit('auth_sent');
     updateSendBtn();
     if(activePid)wsSend({type:'query-presence',target:activePid});
     // ГАРАНТИРОВАННАЯ ДОСТАВКА: processOutbox() удалён здесь
@@ -1217,6 +1297,7 @@ function ensureWS(){
     pingInterval=setInterval(()=>{
         if(ws&&ws.readyState===WebSocket.OPEN) {
             ws.send(encodeMessage({type:'ping'}));
+            wsAudit('ping_sent',{source:'interval'});
             // ИСПРАВЛЕНИЕ: Обновляем таймаут до 120с (синхронизировано с сервером)
             // На мобильных сетях задержки могут быть большие
             if(Date.now() - _lastPong > 120000) {
@@ -1238,6 +1319,7 @@ function ensureWS(){
     if(d.type === 'pong') {
         // Понг пришел — значит связь жива
         _lastPong = Date.now();
+        wsAudit('pong_received');
         return;
     }
     await onWS(d);
@@ -1249,7 +1331,16 @@ function ensureWS(){
     wsUp=false;
     updateSendBtn();
     console.log('[WS] Closed:', e.code, e.reason);
+    wsAudit('close',{code:e&&e.code||0,reason:String(e&&e.reason||'').slice(0,160),wasClean:!!(e&&e.wasClean),lived:_wsOpenedAt?Date.now()-_wsOpenedAt:0});
     clearTimeout(_wsStableTimer);
+    if(e && e.code===1000 && /New session/i.test(e.reason||'')){
+      _wsReplaced = true;
+      wsAudit('session_replaced',{code:e.code,reason:String(e.reason||'').slice(0,160)});
+      _stopConnDots(); updateBar();
+      toast('K-Chat открыт в другом окне. Коснитесь экрана, чтобы вернуться сюда.','err');
+      if(pingInterval){clearInterval(pingInterval);pingInterval=null;}
+      return;
+    }
     const _lived = _wsOpenedAt ? Date.now() - _wsOpenedAt : 0;
     _wsOpenedAt = 0;
     try{
@@ -1258,9 +1349,10 @@ function ensureWS(){
       while(dg.length>15) dg.shift();
       lsSet('bc_ws_diag', dg);
     }catch(_){}
+    if(_lived>0) toast('Обрыв связи: код '+(e&&e.code)+', через '+Math.round(_lived/1000)+' с','err');
     if(_lived>0 && _lived<15000){
       _wsFastCloses++;
-      if(_wsFastCloses===3) toast('Сервер часто разрывает соединение (код '+(e&&e.code)+'). Переподключаюсь реже.','err');
+      if(_wsFastCloses===3) toast('Сервер часто разрывает соединение (код '+(e&&e.code)+(e&&e.reason?', '+e.reason:'')+'). Переподключаюсь реже.','err');
     }
     // ИСПРАВЛЕНИЕ: сбрасываем локальный typing-таймер при разрыве соединения.
     // Сервер сам разошлёт presence=offline всем при разрыве, но таймер требует сброса.
@@ -1268,13 +1360,13 @@ function ensureWS(){
     // ОБНОВЛЕНИЕ ЗАГОЛОВКА (как в Telegram):
     // На главном экране — всегда обновляем заголовок
     // В чате — обновляем статус собеседника
-    _stopConnDots();
-    _startConnDots('Переподключение');
+    _startConnDotsLater('Переподключение');
     if(pingInterval){clearInterval(pingInterval);pingInterval=null;}
     
     // Экспоненциальная задержка с джиттером (чтобы не все сразу ломились на сервер)
-    const delay = Math.min(30000, (Math.pow(2, Math.min(wsRetry,5)) * 1000) + (Math.random() * 1000));
+    const delay = wsRetry===0 ? 300 + Math.random()*500 : Math.min(30000, (Math.pow(2, Math.min(wsRetry,5)) * 1000) + (Math.random() * 1000));
     wsRetry++;
+    wsAudit('reconnect_scheduled',{delay:Math.round(delay),nextRetry:wsRetry});
     setTimeout(ensureWS, delay);
   };
 
@@ -1282,17 +1374,20 @@ function ensureWS(){
     _wsLock = false;
     wsUp=false;
     console.error('[WS] Error:', err);
+    wsAudit('error',{error:String(err&&err.message||err||'WebSocket error')});
   };
 }
 
 // ОПТИМИЗАЦИЯ 8: window.online/offline события
 // При восстановлении интернета — сразу сбрасываем счётчик retry и reconnect
 window.addEventListener('online', () => {
+  wsAudit('network_online');
   _netQuality.renderBadge();
   wsRetry = 0;
   setTimeout(ensureWS, 300);
 });
 window.addEventListener('offline', () => {
+  wsAudit('network_offline');
   _netQuality.renderBadge();
 });
 // УЛЬТИМАТИВНАЯ ОПТИМИЗАЦИЯ: Request-Response Deduplication & Binary Payload
@@ -2943,6 +3038,13 @@ function _hideConnBar(delay){
   }
 }
 
+let _connDotsTimer=null;
+// Показываем «Соединение/Переподключение» только если связи нет дольше 3 секунд —
+// короткие незаметные обрывы не должны мигать в шапке.
+function _startConnDotsLater(base){
+  if(_connStatusInterval||_connDotsTimer)return;
+  _connDotsTimer=setTimeout(()=>{_connDotsTimer=null;if(!wsUp)_startConnDots(base);},3000);
+}
 function _startConnDots(base){
   _stopConnDots();
   _connStatusBase=base;
@@ -2966,6 +3068,8 @@ function _startConnDots(base){
 }
 
 function _stopConnDots(){
+  const _wasShown=!!_connStatusInterval;
+  if(_connDotsTimer){clearTimeout(_connDotsTimer);_connDotsTimer=null;}
   if(_connStatusInterval){clearInterval(_connStatusInterval);_connStatusInterval=null;}
   _connStatusBase='';
   _connStatusDots=1;
@@ -2975,9 +3079,8 @@ function _stopConnDots(){
   if(connDot&&wsUp){
     connDot.classList.add('connected');
     connDot.classList.remove('connecting');
-    // Кратко показываем «Подключено» и скрываем полоску
-    _showConnBar('Подключено',true);
-    _hideConnBar(2000);
+    // Кратко показываем «Подключено» и скрываем полоску (только если было видно «Соединение»)
+    if(_wasShown){_showConnBar('Подключено',true);_hideConnBar(2000);}
   }else if(connDot){
     connDot.classList.remove('connected','connecting');
     _hideConnBar(0);
@@ -3356,6 +3459,24 @@ function openSettingsModal(){
           </div>
         </div>
 
+        <!-- Диагностика соединения -->
+        <div class="settings-sec">
+          <div class="settings-sec-label">Диагностика соединения</div>
+          <div class="settings-card">
+            <div class="settings-tog-row" style="cursor:default">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 16 4-5 3 3 6-8"/></svg></span>
+              <div class="settings-tog-info">
+                <div class="settings-tog-title">Журнал WebSocket</div>
+                <div class="settings-tog-desc">Разрывы, коды закрытия, переподключения и события Median сохраняются локально. Записей: <b id="wsAuditCount">0</b></div>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;padding:10px 12px 12px">
+              <button class="btn" id="exportWsAuditBtn" style="margin:0;flex:1;padding:10px 8px;font-size:13px">Скачать журнал</button>
+              <button class="btn btn-ghost" id="clearWsAuditBtn" style="margin:0;padding:10px 8px;font-size:13px">Очистить</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Опасная зона -->
         <div class="settings-sec">
           <div class="settings-sec-label">Опасная зона</div>
@@ -3398,6 +3519,13 @@ function openSettingsModal(){
   // Обновляем ID
   const idEl = document.getElementById('settingsMyId');
   if(idEl) idEl.textContent = MY_ID;
+
+  const auditCount=document.getElementById('wsAuditCount');
+  if(auditCount)auditCount.textContent=String(lsGet(WS_AUDIT_KEY,[]).length);
+  const exportAuditBtn=document.getElementById('exportWsAuditBtn');
+  if(exportAuditBtn)exportAuditBtn.onclick=window.exportWsAudit;
+  const clearAuditBtn=document.getElementById('clearWsAuditBtn');
+  if(clearAuditBtn)clearAuditBtn.onclick=()=>{window.clearWsAudit();if(auditCount)auditCount.textContent=String(lsGet(WS_AUDIT_KEY,[]).length);};
 
   // Копирование ID
   const copyPill = document.getElementById('settingsCopyPill');
@@ -6959,6 +7087,7 @@ window.toggleBlockContact=function(){
 
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='hidden'){
+    wsAudit('app_hidden');
     lastHiddenTime=Date.now();_lastSeenBroadcastTs=0;
     // ИСПРАВЛЕНИЕ: при сворачивании/закрытии приложения — отправляем stop typing/activity.
     // Собеседник немедленно уберёт "печатает..." даже если мы вышли из приложения.
@@ -6971,7 +7100,9 @@ document.addEventListener('visibilitychange',()=>{
     // Точное серверное время выхода — сразу, не ждём закрытия сокета.
     if(wsUp) wsSend({type:'presence-hide'});
   } else {
+    wsAudit('app_visible');
     ensureWS();
+    if(IS_MEDIAN)setTimeout(_probeMedianWebSocket,350);
     if(wsUp) wsSend({type:'presence-show'});
     const hd=Date.now()-lastHiddenTime;
     if(ignoreNextVisibilityReturn){ignoreNextVisibilityReturn=false;}
@@ -6981,6 +7112,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 // Надёжная отправка last-seen и stop-typing при закрытии/сворачивании
 window.addEventListener('pagehide', () => {
+  wsAudit('pagehide');
   _lastSeenBroadcastTs=0;
   // ИСПРАВЛЕНИЕ: отправляем stop-typing/activity при закрытии страницы
   if (activePid && wsUp) {
@@ -6992,6 +7124,7 @@ window.addEventListener('pagehide', () => {
   if(wsUp) wsSend({type:'presence-hide'});
 });
 window.addEventListener('beforeunload', () => {
+  wsAudit('beforeunload');
   _lastSeenBroadcastTs=0;
   // ИСПРАВЛЕНИЕ: отправляем stop-typing/activity перед выгрузкой страницы
   if (activePid && wsUp) {
@@ -9692,13 +9825,16 @@ document.addEventListener('visibilitychange', function(){
 
 // Median callback при сворачивании/закрытии приложения (Android)
 window.gonative_app_paused = function(){
+  wsAudit('median_paused');
   _lastSeenBroadcastTs = 0;
   broadcastLastSeen().catch(()=>{});
   if(wsUp) wsSend({type:'presence-hide'});
 };
 // Median callback при возврате в приложение (Android)
 window.gonative_app_resumed = function(){
+  wsAudit('median_resumed');
   ensureWS();
+  if(IS_MEDIAN)setTimeout(_probeMedianWebSocket,350);
   if(wsUp) wsSend({type:'presence-show'});
   if(activePid && wsUp) wsSend({type:'query-presence', target:activePid});
   if(lsGet('bc_bio_lock', false) && !_bioUnlocked) bioLock();
@@ -9881,12 +10017,4 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
-
-
-
-
-
-
-
-
 
