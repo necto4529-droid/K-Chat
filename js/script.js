@@ -1160,6 +1160,7 @@ function _flushAllPendingAcks(){
 let _wsLock = false;
 let _lastPong = Date.now();
 let _authFailed = false;
+let _wsOpenedAt = 0, _wsStableTimer = null, _wsFastCloses = 0;
 function ensureWS(){
   if(_authFailed) return;
   if(_wsLock) return;
@@ -1193,7 +1194,12 @@ function ensureWS(){
   ws.onopen=()=>{
     clearTimeout(connTimeout);
     _wsLock = false;
-    wsUp=true;wsRetry=0;
+    wsUp=true;
+    _wsOpenedAt = Date.now();
+    // wsRetry сбрасываем только когда соединение прожило стабильно 20с — иначе при
+    // «открылось → сервер сразу закрыл» получался цикл переподключений раз в секунду.
+    clearTimeout(_wsStableTimer);
+    _wsStableTimer = setTimeout(()=>{ if(wsUp){ wsRetry=0; _wsFastCloses=0; } }, 20000);
     _lastPong = Date.now(); // не считаем старый pong актуальным после reconnect
     // ОБНОВЛЕНИЕ ЗАГОЛОВКА (как в Telegram):
     // Подключились — возвращаем 'K-Chat' и зелёный индикатор
@@ -1218,7 +1224,7 @@ function ensureWS(){
                 ws.close();
             }
         }
-    }, 70000);
+    }, 25000);
   };
 
   ws.onmessage=async e=>{
@@ -1243,6 +1249,19 @@ function ensureWS(){
     wsUp=false;
     updateSendBtn();
     console.log('[WS] Closed:', e.code, e.reason);
+    clearTimeout(_wsStableTimer);
+    const _lived = _wsOpenedAt ? Date.now() - _wsOpenedAt : 0;
+    _wsOpenedAt = 0;
+    try{
+      const dg = lsGet('bc_ws_diag', []);
+      dg.push({t:new Date().toISOString(), code:e&&e.code, reason:String(e&&e.reason||'').slice(0,80), lived:_lived});
+      while(dg.length>15) dg.shift();
+      lsSet('bc_ws_diag', dg);
+    }catch(_){}
+    if(_lived>0 && _lived<15000){
+      _wsFastCloses++;
+      if(_wsFastCloses===3) toast('Сервер часто разрывает соединение (код '+(e&&e.code)+'). Переподключаюсь реже.','err');
+    }
     // ИСПРАВЛЕНИЕ: сбрасываем локальный typing-таймер при разрыве соединения.
     // Сервер сам разошлёт presence=offline всем при разрыве, но таймер требует сброса.
     clearTimeout(window._tyd); window._tyd = null;
@@ -1254,7 +1273,7 @@ function ensureWS(){
     if(pingInterval){clearInterval(pingInterval);pingInterval=null;}
     
     // Экспоненциальная задержка с джиттером (чтобы не все сразу ломились на сервер)
-    const delay = Math.min(30000, (Math.pow(2, wsRetry) * 1000) + (Math.random() * 1000));
+    const delay = Math.min(30000, (Math.pow(2, Math.min(wsRetry,5)) * 1000) + (Math.random() * 1000));
     wsRetry++;
     setTimeout(ensureWS, delay);
   };
@@ -1287,6 +1306,34 @@ function _addToSentLog(obj) {
   lsSet(_SENT_LOG_KEY, _sentLog);
 }
 
+// Ограничитель скорости: сервер рвёт соединение при >RATE сообщений/сек (код 4001).
+// Все пакеты идут через очередь не быстрее ~18 в секунду.
+const _WS_MAX_PER_SEC = 18;
+const _wsQueue = [];
+const _wsSentTimes = [];
+let _wsQTimer = null;
+function _wsRaw(data){
+  if(!(ws && ws.readyState === WebSocket.OPEN)) throw new Error('ws closed');
+  const now = Date.now();
+  while(_wsSentTimes.length && now - _wsSentTimes[0] > 1000) _wsSentTimes.shift();
+  if(_wsQueue.length || _wsSentTimes.length >= _WS_MAX_PER_SEC){
+    _wsQueue.push(data);
+    if(!_wsQTimer) _wsQTimer = setInterval(_wsPump, 40);
+    return;
+  }
+  _wsSentTimes.push(now);
+  ws.send(data);
+}
+function _wsPump(){
+  if(!(ws && ws.readyState === WebSocket.OPEN)){ _wsQueue.length = 0; clearInterval(_wsQTimer); _wsQTimer = null; return; }
+  const now = Date.now();
+  while(_wsSentTimes.length && now - _wsSentTimes[0] > 1000) _wsSentTimes.shift();
+  while(_wsQueue.length && _wsSentTimes.length < _WS_MAX_PER_SEC){
+    _wsSentTimes.push(now);
+    try{ ws.send(_wsQueue.shift()); }catch(e){ break; }
+  }
+  if(!_wsQueue.length){ clearInterval(_wsQTimer); _wsQTimer = null; }
+}
 function wsSend(obj){
   // Присваиваем уникальный ID каждому запросу для дедупликации на сервере
   if (!obj.requestId && obj.type !== 'ping') obj.requestId = uid();
@@ -1301,13 +1348,13 @@ function wsSend(obj){
     const now = Date.now();
     for (const item of buf) {
       if (now - item.ts < OUTBOX_TTL) {
-        try { ws.send(encodeMessage(item.obj)); } catch(e) {}
+        try { _wsRaw(encodeMessage(item.obj)); } catch(e) {}
       }
     }
   }
   if (ws && ws.readyState === WebSocket.OPEN) {
     try {
-        ws.send(encodeMessage(obj));
+        _wsRaw(encodeMessage(obj));
         if (!isEphemeral) _addToSentLog(obj);
     } catch(e) {
         // При ошибке отправки — буферизуем только не-ephemeral пакеты
