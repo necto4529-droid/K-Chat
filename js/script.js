@@ -568,17 +568,11 @@ async function loadMsgs(peerId){
 }
 
 async function saveMsgs(peerId,messages){
-  let lastError=null;
   for(let i=0;i<3;i++){
-    try{ await _idbPut(peerId,messages); return true; }catch(e){ lastError=e;db=null;_dbOpenPromise=null; }
+    try{ await _idbPut(peerId,messages); return; }catch(e){ db=null;_dbOpenPromise=null; }
     if(i<2) await new Promise(r=>setTimeout(r,i===0?80:200));
   }
   console.warn('[storage] saveMsgs failed for',peerId);
-  // Нельзя продолжать обработку входящего события после неудачной записи:
-  // вызывающий код тогда отправит ack, сервер удалит событие, а сообщение
-  // действительно потеряется. Ошибка должна остановить обработчик, чтобы
-  // событие осталось на сервере и было повторено при reconnect.
-  throw lastError||new Error('message storage failed');
 }
 
 async function clearMsgs(peerId){
@@ -814,12 +808,6 @@ function stopPeerActivity(){
 
 // ── WEBSOCKET ──
 let ws=null,wsUp=false,wsRetry=0,pingInterval=null;
-// WebSocket вызывает onmessage для следующих кадров, даже если предыдущий
-// async-обработчик ещё не завершился. Для offline-доставки это опасно: более
-// новое событие могло успеть записать bc_last_event_id раньше старого, после
-// чего старое событие исключалось из delta-sync. Обрабатываем кадры строго по
-// порядку поступления.
-let _wsMessageChain=Promise.resolve();
 let lastHiddenTime=0,ignoreNextVisibilityReturn=false;
 const WS_DELAYS=[2000,3000,5000,8000,15000,30000];
 
@@ -894,10 +882,7 @@ function wsReconnectDelay(attempt) {
 // Метаданные — в localStorage, сами бинарные данные — в IndexedDB ('blobs').
 const OUTBOX_KEY = 'bc_outbox_v2';
 const OUTBOX_TTL = 30 * 24 * 60 * 60 * 1000; // 30 дней
-// В outbox лежат только метаданные и ссылки на blob, поэтому 200 записей
-// было слишком мало для длительного offline-режима. Увеличиваем запас, чтобы
-// пачка сообщений не вытесняла старые до восстановления связи.
-const OUTBOX_MAX = 2000;
+const OUTBOX_MAX = 200;
 function _outboxLoad() {
   const now = Date.now();
   return lsGet(OUTBOX_KEY, []).filter(x => x && x.ts && (now - x.ts) < OUTBOX_TTL);
@@ -957,7 +942,7 @@ async function _sendOutboxItem(item) {
 
   let env = null;
   if (item.type === 'voice') {
-    const buf = item.voiceBlobId ? await _blobFromId(item.voiceBlobId) : null;
+    const buf = item.voiceBlobId ? await loadBlob(item.voiceBlobId) : null;
     if (!buf) return false;
     const dataURL = await _blobToDataURL(buf, 'audio/webm');
     if (!dataURL) return false;
@@ -968,7 +953,7 @@ async function _sendOutboxItem(item) {
   } else if (item.type === 'media') {
     let media = item.media;
     if (!media && item.mediaBlobId) {
-      const buf = await _blobFromId(item.mediaBlobId);
+      const buf = await loadBlob(item.mediaBlobId);
       if (!buf) return false;
       const dataURL = await _blobToDataURL(buf, item.mediaType || 'image/jpeg');
       if (!dataURL) return false;
@@ -1236,8 +1221,7 @@ function ensureWS(){
     }, 70000);
   };
 
-  const socket=ws;
-  ws.onmessage=e=>{
+  ws.onmessage=async e=>{
     let d;
     if (e.data instanceof ArrayBuffer) {
       d = decodeMessage(e.data);
@@ -1250,11 +1234,7 @@ function ensureWS(){
         _lastPong = Date.now();
         return;
     }
-    _wsMessageChain=_wsMessageChain
-      // При быстром reconnect в очереди ещё могут находиться кадры старого
-      // сокета. Они не должны смешиваться с событиями новой сессии.
-      .then(()=>{if(ws!==socket)return;return onWS(d);})
-      .catch(err=>console.warn('[WS] message handling failed',err));
+    await onWS(d);
   };
 
   ws.onclose=(e)=>{
@@ -9854,6 +9834,12 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
+
+
+
+
+
+
 
 
 
