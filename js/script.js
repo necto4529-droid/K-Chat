@@ -672,6 +672,57 @@ async function deleteBlob(blobId){
   }catch(e){console.warn('[blobs] deleteBlob failed',blobId,e);}
 }
 
+function _outboxItemLabel(item){
+  if(item.type==='media')return'Фото';
+  if(item.type==='video_note')return'Видеокружок';
+  if(item.type==='voice')return'Голосовое';
+  if(item.type==='file')return'Файл';
+  if(item.type==='sticker')return'Стикер';
+  return'Сообщение';
+}
+function _outboxItemSize(item){
+  const n=Number(item.fileInfo?.size||item.size||0);
+  return n?formatSize(n):(item.type==='media'?'размер уточняется':'—');
+}
+async function discardOutboxItem(msgId){
+  const item=_outboxLoad().find(x=>x.msgId===msgId);
+  if(!item)return false;
+  if(!confirm(`Удалить только это неотправленное: ${_outboxItemLabel(item)} (${_outboxItemSize(item)})?\nИстория остальных чатов не изменится.`))return false;
+  _outboxRemove(msgId);
+  const blobIds=[item.fileBlobId,item.mediaBlobId,item.voiceBlobId].filter(Boolean);
+  for(const id of blobIds)await deleteBlob(id);
+  if(item.peerId){
+    await withChatLock(item.peerId,async()=>{
+      const msgs=await loadMsgs(item.peerId);
+      const next=msgs.filter(m=>m.id!==msgId);
+      if(next.length!==msgs.length)await saveMsgs(item.peerId,next);
+    });
+  }
+  wsAudit('outbox_item_discarded',{msgId,type:item.type,size:Number(item.fileInfo?.size||item.size||0)});
+  if(activePid===item.peerId){
+    const row=Array.from(document.querySelectorAll('.msg-row[data-msgid]')).find(el=>el.dataset.msgid===String(msgId));
+    if(row)(row.closest('.msg-row-outer')||row).remove();
+  }
+  renderChatList().catch(()=>{});
+  toast('Застрявшая отправка удалена');
+  return true;
+}
+window.discardOutboxItem=discardOutboxItem;
+window.refreshOutboxInspector=()=>{
+  const box=document.getElementById('outboxInspector');
+  const count=document.getElementById('outboxCount');
+  if(!box)return;
+  const items=_outboxLoad();
+  if(count)count.textContent=String(items.length);
+  box.innerHTML=items.length?items.map(item=>{
+    const age=Math.max(0,Math.round((Date.now()-(item.ts||Date.now()))/60000));
+    const peer=esc(String(item.peerId||'—'));
+    const size=esc(_outboxItemSize(item));
+    return `<div style="padding:10px 12px;border-top:1px solid rgba(255,255,255,.06);display:flex;gap:8px;align-items:center"><div style="min-width:0;flex:1"><div style="font-size:13px;font-weight:600">${esc(_outboxItemLabel(item))} · ${size}</div><div style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${peer} · попыток: ${Number(item.attempts||0)} · ${age} мин назад</div></div><button class="btn btn-ghost" data-outbox-delete="${esc(item.msgId)}" style="margin:0;padding:7px 8px;font-size:11px;color:var(--err)">Удалить</button></div>`;
+  }).join(''):'<div style="padding:12px;color:var(--muted);font-size:12px">Очередь отправки пуста</div>';
+  box.querySelectorAll('[data-outbox-delete]').forEach(btn=>btn.onclick=async()=>{await discardOutboxItem(btn.dataset.outboxDelete);window.refreshOutboxInspector();});
+};
+
 async function _blobToObjectURL(blobId,mimeType){
   const buf=await loadBlob(blobId);
   if(!buf)return null;
@@ -1005,7 +1056,18 @@ async function _sendOutboxItem(item) {
   }
 
   const enc = await encData(ENC.encode(JSON.stringify(env)), key);
-  wsSend({ type: 'send-msg', target: pid, msgId: item.msgId, payload: payloadToB64(enc) });
+  const payload=payloadToB64(enc);
+  const outgoing={type:'send-msg',target:pid,msgId:item.msgId,payload};
+  // Оставляем запас относительно серверного MAX_PAYLOAD: oversized inline-
+  // фото/голосовые блокируются локально и больше не выбивают весь WebSocket.
+  const wireEstimate=JSON.stringify(outgoing).length;
+  if(wireEstimate>6*1024*1024){
+    _outboxPatch(item.msgId,{blocked:'payload-too-large',blockedSize:wireEstimate,nextTry:Date.now()+OUTBOX_TTL});
+    wsAudit('outbox_blocked_oversize',{msgId:item.msgId,type:item.type,size:wireEstimate});
+    toast('Большая отправка остановлена — удалите её в настройках','warn');
+    return false;
+  }
+  wsSend(outgoing);
   return true;
 }
 
@@ -1019,7 +1081,7 @@ async function _drainOutbox() {
     const now = Date.now();
     for (const item of _outboxLoad()) {
       if (!wsUp) break;
-      if (item.type === 'file' || item.type === 'video_note') continue;
+      if (item.type === 'file' || item.type === 'video_note' || item.blocked) continue;
       if (item.nextTry && item.nextTry > now) continue;
       let ok = false;
       try { ok = await _sendOutboxItem(item); }
@@ -3477,6 +3539,14 @@ function openSettingsModal(){
           </div>
         </div>
 
+        <!-- Очередь неотправленных сообщений -->
+        <div class="settings-sec">
+          <div class="settings-sec-label">Застрявшие отправки · <b id="outboxCount">0</b></div>
+          <div class="settings-card">
+            <div id="outboxInspector"></div>
+          </div>
+        </div>
+
         <!-- Опасная зона -->
         <div class="settings-sec">
           <div class="settings-sec-label">Опасная зона</div>
@@ -3526,6 +3596,7 @@ function openSettingsModal(){
   if(exportAuditBtn)exportAuditBtn.onclick=window.exportWsAudit;
   const clearAuditBtn=document.getElementById('clearWsAuditBtn');
   if(clearAuditBtn)clearAuditBtn.onclick=()=>{window.clearWsAudit();if(auditCount)auditCount.textContent=String(lsGet(WS_AUDIT_KEY,[]).length);};
+  window.refreshOutboxInspector();
 
   // Копирование ID
   const copyPill = document.getElementById('settingsCopyPill');
@@ -10017,4 +10088,3 @@ setTimeout(function(){ bioInit(); }, 600);
 })();
 
 })();
-
