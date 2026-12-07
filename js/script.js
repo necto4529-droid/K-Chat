@@ -4599,7 +4599,17 @@ async function renderChatList(){
   list.appendChild(frag);
 }
 
-function renderContacts(){const q=($('contactsSearch')?.value||'').toLowerCase();let contacts=loadContacts();if(q)contacts=contacts.filter(c=>c.name.toLowerCase().includes(q)||c.id.toLowerCase().includes(q));const list=$('contactsList');if(!contacts.length){list.innerHTML=`<div class="empty-state"><div class="empty-state-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <circle cx="12" cy="8" r="5" /> <path d="M20 21a8 8 0 0 0-16 0" /> </svg></div><div class="empty-state-text">Нет контактов.<br>Нажмите «+ Добавить»</div></div>`;return;}list.innerHTML=contacts.map((c,i)=>{const on=!!online[c.id];return`<div class="contact-item"><div class="contact-avatar">${c.avatar||'👤'}<span class="presence-dot${on?' online':''}"></span></div><div class="contact-info" onclick="startChatWithContact('${esc(c.id)}')"><div class="contact-name">${esc(c.name)}</div><div class="contact-id">${esc(c.id)}</div></div><div class="contact-actions"><div class="icon-btn-sm" onclick="startChatWithContact('${esc(c.id)}')"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /> </svg></div><div class="contact-del-btn" onclick="delContact(${i},event)"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg></div></div></div>`;}).join('');}
+function renderContacts(){
+  const q=($('contactsSearch')?.value||'').toLowerCase();
+  let contacts=loadContacts();
+  if(q)contacts=contacts.filter(c=>String(c.name||'').toLowerCase().includes(q)||c.id.toLowerCase().includes(q));
+  const list=$('contactsList');
+  if(!contacts.length){list.innerHTML='<div class="empty-state"><div class="empty-state-icon">👤</div><div class="empty-state-text">Нет контактов.<br>Нажмите «+ Добавить»</div></div>';return;}
+  list.innerHTML=contacts.map((c,i)=>{
+    const on=!!online[c.id],label=c.name||c.id;
+    return `<div class="contact-item"><div class="contact-avatar">${avatarMarkup(c.avatar||'👤')}<span class="presence-dot${on?' online':''}"></span></div><div class="contact-info" onclick="startChatWithContact('${esc(c.id)}')"><div class="contact-name">${esc(label)}</div><div class="contact-id">${esc(c.id)}</div></div><div class="contact-actions"><div class="icon-btn-sm" onclick="startChatWithContact('${esc(c.id)}')">💬</div><div class="contact-del-btn" onclick="delContact(${i},event)">⌫</div></div></div>`;
+  }).join('');
+}
 window.delContact=(i,e)=>{
   e?.stopPropagation();
   const contacts=loadContacts();
@@ -4608,7 +4618,7 @@ window.delContact=(i,e)=>{
   showConfirm({
     icon:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg>',
     title:'Удалить контакт?',
-    text:`Контакт «${c.name}» будет удалён из списка. История переписки и ключи шифрования сохранятся.`,
+    text:`Контакт «${c.name||c.id}» будет удалён из списка. История переписки и ключи шифрования сохранятся.`,
     yesLabel:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg> Удалить',
     noLabel:'Отмена',
     onYes:()=>{
@@ -4625,10 +4635,10 @@ window.startChatWithContact=async id=>{const ct=loadContacts().find(c=>c.id===id
 
 function initAvt(){}
 let _openChatAfterSave=false;
-window.openAddContact=()=>{$('newContactId').value='';$('newContactName').value='';$('addContactModal').classList.add('open');setTimeout(()=>$('newContactName').focus(),300);};
+window.openAddContact=()=>{$('newContactId').value='';$('addContactModal').classList.add('open');setTimeout(()=>$('newContactId').focus(),300);};
 window.closeAddContact=()=>{$('addContactModal').classList.remove('open');_openChatAfterSave=false;};
 window.closeAddContactOverlay=e=>{if(e.target===$('addContactModal'))closeAddContact();};
-window.saveContact=async()=>{const name=$('newContactName').value.trim(),id=$('newContactId').value.trim().toLowerCase();if(!name){toast('Введите имя','err');return;}if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}contacts.push({name,id,added:Date.now(),avatar:null});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast(`«${name}» добавлен`);closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,name,null);await renderChatList();openChatById(id);}};
+window.saveContact=async()=>{const id=$('newContactId').value.trim().toLowerCase();if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}contacts.push({id,name:'',added:Date.now(),avatar:null});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast('Контакт добавлен');closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,null,null);await renderChatList();openChatById(id);}};
 
 // ── SCREENS ──
 let currentScreen='scr-home';
