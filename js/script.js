@@ -1098,7 +1098,7 @@ async function _drainOutbox() {
           const ok = await uploadFileToServer(fileItem);
           if (ok) {
             _outboxRemove(fileItem.msgId);
-            await _finalizeUploadedFile(fileItem.msgId, fileItem.peerId);
+            await _finalizeUploadedFile(fileItem.msgId, fileItem.peerId, !!fileItem.photo);
           } else {
             _outboxPatch(fileItem.msgId, { nextTry: Date.now() + 20000, attempts: (fileItem.attempts || 0) + 1 });
           }
@@ -1897,11 +1897,18 @@ async function uploadFileToServer(item){
   return false;
 }
 
-async function _finalizeUploadedFile(fileId,pid){
+async function _finalizeUploadedFile(fileId,pid,isPhoto=false){
   await withChatLock(pid,async()=>{
     const msgs=await loadMsgs(pid);
     const idx=msgs.findIndex(x=>x.id===fileId);
-    if(idx!==-1){msgs[idx].uploading=false;msgs[idx]._pending=false;await saveMsgs(pid,msgs);}
+    if(idx!==-1){
+      msgs[idx].uploading=false;msgs[idx]._pending=false;
+      if(isPhoto&&msgs[idx].file){
+        msgs[idx].media={type:msgs[idx].file.type||'image/jpeg',blobId:fileId};
+        msgs[idx].caption=msgs[idx].text||'';msgs[idx].file=null;
+      }
+      await saveMsgs(pid,msgs);
+    }
   });
   // Сразу снимаем часики в DOM (не ждём 350мс анимации спиннера).
   _markMsgSent(pid,fileId);
@@ -5017,12 +5024,14 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
     }
     await upsertMsg(targetPid,m);
     await updateChat(targetPid,{lastMsg:fileInfo&&!fileInfo.isMedia?fileInfo.name:fileInfo&&fileInfo.isMedia?'Фото':text.slice(0,28),lastMsgTime:ts});
-    // Не ждём завершения upload: отправитель должен видеть свой кружочек
+    // Не ждём завершения upload: отправитель должен видеть своё превью
     // сразу. URL живёт только в объекте рендера, а сам файл уже сохранён
     // отдельно в IndexedDB через msgId.
     const localRenderMsg=(fileInfo&&fileInfo.isVideoNote&&fileInfo.blob)
       ? {...m,videoData:URL.createObjectURL(fileInfo.blob),_previewURL:true}
-      : m;
+      : (fileInfo&&fileInfo.isPhoto&&fileInfo.blob)
+        ? {...m,file:{...m.file,data:URL.createObjectURL(fileInfo.blob)},_previewURL:true}
+        : m;
     appendOrReloadMsg(targetPid,localRenderMsg);
   }
 
