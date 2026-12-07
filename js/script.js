@@ -469,8 +469,8 @@ function _vib(style='impactLight'){
   }
 }
 const DB_NAME='KChatMessages',STORE_NAME='messages';
-// IDB version 4: добавлен store 'keys' (CryptoKey вместо raw-ключа в localStorage)
-const DB_VERSION=4;
+// IDB version 5: добавлено identity-хранилище для автоматического ECDH
+const DB_VERSION=5;
 let db=null;
 let _dbOpenPromise=null;
 
@@ -514,6 +514,9 @@ function openMessagesDB(){
       // NEW в v4: CryptoKey на каждый чат (неэкспортируемый, без пароля в LS)
       if(!d.objectStoreNames.contains('keys'))
         d.createObjectStore('keys');
+      // NEW в v5: приватный identity CryptoKey и публичный ключ устройства.
+      if(!d.objectStoreNames.contains('identity'))
+        d.createObjectStore('identity');
     };
   });
   return _dbOpenPromise;
@@ -852,7 +855,67 @@ async function loadPersistedKey(pid){
   }
   return null;
 }
-async function getKey(pid){if(keyCache[pid])return keyCache[pid];const k=await loadPersistedKey(pid);if(k)keyCache[pid]=k;return k||null;}
+const _publicKeyWaiters=new Map();
+async function _identityLoad(){
+  const d=await openMessagesDB();
+  return new Promise((res,rej)=>{const tx=d.transaction('identity','readonly');const req=tx.objectStore('identity').get('self');req.onsuccess=()=>res(req.result||null);req.onerror=()=>rej(req.error);});
+}
+async function _identitySave(value){
+  const d=await openMessagesDB();
+  return new Promise((res,rej)=>{const tx=d.transaction('identity','readwrite');tx.objectStore('identity').put(value,'self');tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);});
+}
+async function _ensureIdentity(){
+  let identity=null;
+  try{identity=await _identityLoad();}catch(e){wsAudit('identity_load_failed',{error:String(e)});}
+  if(identity?.privateKey&&identity.publicKey)return identity;
+  // Публичный ключ экспортируется для сервера, а приватная часть сразу импортируется обратно как non-extractable.
+  const pair=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveKey']);
+  const raw=await crypto.subtle.exportKey('raw',pair.publicKey);
+  const privatePkcs8=await crypto.subtle.exportKey('pkcs8',pair.privateKey);
+  const privateKey=await crypto.subtle.importKey('pkcs8',privatePkcs8,{name:'ECDH',namedCurve:'P-256'},false,['deriveKey']);
+  new Uint8Array(privatePkcs8).fill(0);
+  identity={privateKey,publicKey:payloadToB64(raw),createdAt:Date.now(),keyVersion:1};
+  await _identitySave(identity);
+  wsAudit('identity_created',{keyVersion:1});
+  return identity;
+}
+async function _publishIdentity(){
+  if(!wsUp)return false;
+  try{const identity=await _ensureIdentity();wsSend({type:'publish-public-key',publicKey:identity.publicKey,keyVersion:identity.keyVersion||1});wsAudit('identity_public_key_published',{keyVersion:identity.keyVersion||1});return true;}catch(e){wsAudit('identity_publish_failed',{error:String(e)});return false;}
+}
+function _requestPublicKey(pid){
+  pid=(pid||'').toLowerCase();
+  if(!pid||!wsUp)return Promise.resolve(null);
+  const existing=_publicKeyWaiters.get(pid);
+  if(existing)return existing.promise;
+  let resolve;
+  const promise=new Promise(r=>{resolve=r;});
+  const timer=setTimeout(()=>{if(_publicKeyWaiters.get(pid)?.resolve===resolve){_publicKeyWaiters.delete(pid);resolve(null);}},6000);
+  _publicKeyWaiters.set(pid,{resolve,timer,promise});
+  wsSend({type:'get-public-key',peerId:pid});
+  wsAudit('public_key_requested',{peerId:pid});
+  return promise;
+}
+async function _getAutoChatKey(pid){
+  pid=(pid||'').toLowerCase();
+  if(!pid||pid===MY_ID||!wsUp)return null;
+  const identity=await _ensureIdentity();
+  const peer=await _requestPublicKey(pid);
+  if(!peer?.publicKey)return null;
+  const raw=base64ToArrayBuffer(peer.publicKey);
+  const publicKey=await crypto.subtle.importKey('raw',raw,{name:'ECDH',namedCurve:'P-256'},false,[]);
+  const key=await crypto.subtle.deriveKey({name:'ECDH',public:publicKey},identity.privateKey,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  await persistKey(pid,key);
+  wsAudit('auto_chat_key_ready',{peerId:pid,keyVersion:peer.keyVersion||1});
+  return key;
+}
+async function getKey(pid){
+  if(keyCache[pid])return keyCache[pid];
+  const k=await loadPersistedKey(pid);
+  if(k){keyCache[pid]=k;return k;}
+  try{const auto=await _getAutoChatKey(pid);if(auto){keyCache[pid]=auto;return auto;}}catch(e){wsAudit('auto_chat_key_failed',{peerId:pid,error:String(e)});}
+  return null;
+}
 function warmKey(pid){getKey(pid).then(()=>updateSendBtn()).catch(()=>{});}
 async function forgetKey(pid){
   delete keyCache[pid];
@@ -2638,6 +2701,7 @@ async function onWS(msg){
       });
       break;
     case 'registered':
+      _publishIdentity().catch(()=>{});
       updateSendBtn();
       // ИСПРАВЛЕНИЕ: немедленно сбрасываем "Переподключение..."/"Соединение..." после успешной регистрации.
       // Не ждём presence-reply — сразу показываем текущий статус (как в Telegram).
@@ -2688,6 +2752,13 @@ async function onWS(msg){
         }
       }
       break;
+    case 'public-key':{
+      const peerId=(msg.peerId||'').toLowerCase();
+      const waiter=_publicKeyWaiters.get(peerId);
+      if(waiter){clearTimeout(waiter.timer);_publicKeyWaiters.delete(peerId);waiter.resolve(msg.publicKey?{publicKey:msg.publicKey,keyVersion:msg.keyVersion||1}:null);}
+      wsAudit('public_key_received',{peerId,keyVersion:msg.keyVersion||null,available:!!msg.publicKey});
+      break;
+    }
     case 'presence':setOnline(msg.peerId.toLowerCase(),!!msg.online,true,msg.lastSeen,msg.now);break;
     case 'presence-reply':setOnline((msg.target||'').toLowerCase(),!!msg.online,false,msg.lastSeen,msg.now);break;
     case 'file-available':{
