@@ -1656,6 +1656,16 @@ html.median-android #scr-chat>.chat-header{
 
 /* Contact actions */
 .contact-del-btn svg.lucide-icon { width: 14px; height: 14px; }
+
+/* Мой профиль */
+.settings-profile-open{display:flex;align-items:center;gap:12px;padding:12px 14px;cursor:pointer;transition:background .2s}
+.settings-profile-open:hover{background:var(--g-08)}
+.settings-profile-avatar{width:48px;height:48px;border-radius:50%;background:var(--g-20);border:1px solid var(--border-hi);display:flex;align-items:center;justify-content:center;font-size:24px;overflow:hidden;flex-shrink:0}
+.settings-profile-avatar img,.profile-avatar-edit img{width:100%;height:100%;object-fit:cover;border-radius:50%}
+.settings-profile-info{min-width:0;flex:1}.settings-profile-name{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.settings-profile-sub{font-size:11px;color:var(--muted);margin-top:3px}.settings-profile-chevron{font-size:28px;color:var(--muted);line-height:1}
+.profile-sheet{width:min(520px,100%);max-height:92dvh;overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:22px 22px 0 0;box-shadow:0 -12px 40px rgba(0,0,0,.45)}
+.profile-topbar{display:flex;align-items:center;gap:12px;padding:8px 16px 14px;border-bottom:1px solid var(--border)}.profile-topbar .back-btn{font-size:28px;color:var(--g)}
+.profile-editor{padding:22px 18px 28px}.profile-avatar-edit{display:block;width:112px;height:112px;margin:2px auto 10px;border-radius:50%;background:var(--g-20);border:2px solid var(--g-35);overflow:hidden;position:relative;cursor:pointer}.profile-avatar-edit>div{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:52px}.profile-avatar-edit span{position:absolute;bottom:0;left:0;right:0;padding:5px;text-align:center;font-size:11px;font-weight:700;color:#06100b;background:var(--g-85)}.profile-hint{text-align:center;color:var(--muted);font-size:11px;margin:0 auto 24px}.profile-id-card{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:18px 0;padding:12px 14px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r-sm)}.profile-id-card code{font-size:12px;color:var(--text);word-break:break-all}.profile-id-card .section-label{margin-bottom:4px}
 .icon-btn-sm svg.lucide-icon { width: 16px; height: 16px; }
 
 /* Media preview */
