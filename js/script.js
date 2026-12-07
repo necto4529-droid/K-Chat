@@ -836,6 +836,23 @@ async function sendProfileUpdate(pid){
   wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc)});
   wsAudit('profile_update_sent',{to:pid,version:getMyProfile().version});return true;
 }
+// Профиль должен синхронизироваться не только в первом сообщении.
+// Локальный флаг первого сообщения мог остаться от старой версии клиента,
+// поэтому после каждого нового WS-сеанса отправляем небольшой зашифрованный
+// profile-update всем контактам. Это идемпотентно: версия профиля защищает
+// от устаревших данных, а сервер не видит содержимое профиля.
+async function _syncProfilesAfterConnect(){
+  if(!wsUp)return;
+  const ids=[...new Set(loadContacts().map(c=>c?.id).filter(id=>id&&id!==MY_ID).concat(activePid&&activePid!==MY_ID?[activePid]:[]))];
+  for(const pid of ids){
+    if(!wsUp)break;
+    let sent=false;
+    for(let attempt=0;attempt<3&&!sent;attempt++){
+      sent=await sendProfileUpdate(pid).catch(()=>false);
+      if(!sent&&attempt<2)await new Promise(r=>setTimeout(r,700));
+    }
+  }
+}
 // ── CHATS: IDB 'meta' — основное хранилище; localStorage — backup ──
 // ВАЖНО: раньше чаты хранились ТОЛЬКО в localStorage → терялись при очистке браузера.
 // Теперь IDB — главное, ls — быстрый кэш для первого рендера.
@@ -2828,6 +2845,10 @@ async function onWS(msg){
       _resumeAllFileTransfers();
       // ГАРАНТИРОВАННАЯ ДОСТАВКА: _drainOutbox при reconnect
       _drainOutbox().catch(()=>{});
+      // Повторно обмениваемся актуальными профилями после восстановления WS.
+      // Это исправляет онлайн-сценарий, когда обе стороны уже писали друг другу,
+      // но одноразовый флаг profile-sent был выставлен в старой версии клиента.
+      setTimeout(()=>_syncProfilesAfterConnect().catch(()=>{}),350);
       // Дренируем wsSend-буфер (буфер имеет отдельный TTL 5 минут — не зависит от OUTBOX_TTL)
       if (window._wsSendBuffer.length > 0) {
         const buf = window._wsSendBuffer.splice(0);
