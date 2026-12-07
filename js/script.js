@@ -943,12 +943,12 @@ const _netQuality = {
     switch(this.type) {
       // WiFi: фото идут без перекодирования, голос — 48 kHz Opus с максимальным
       // практически поддерживаемым MediaRecorder битрейтом.
-      case 'wifi': return { chunk: 512*1024, batch: 5, delay: 0,   imgW: 1280, imgQ: 0.8, voiceBr: 510000, videoBr: 4000000, vnW: 1080, vnH: 1080, vnFps: 30, vnTs: 200, mult: 0.8 };
-      case '4g':   return { chunk: 256*1024, batch: 3, delay: 10,  imgW: 1024, imgQ: 0.7, voiceBr: 192000, videoBr: 800000,  vnW: 640, vnH: 640, vnFps: 30, vnTs: 300, mult: 1.0 };
-      case 'hspa': return { chunk: 128*1024, batch: 2, delay: 30,  imgW: 800,  imgQ: 0.6, voiceBr: 64000,  videoBr: 500000,  vnW: 480, vnH: 480, vnFps: 24, vnTs: 500, mult: 1.3 };
-      case '3g':   return { chunk: 64*1024,  batch: 2, delay: 60,  imgW: 720,  imgQ: 0.5, voiceBr: 32000,  videoBr: 350000,  vnW: 480, vnH: 480, vnFps: 20, vnTs: 600, mult: 1.6 };
-      case '2g':   return { chunk: 16*1024,  batch: 1, delay: 120, imgW: 640,  imgQ: 0.4, voiceBr: 16000,  videoBr: 150000,  vnW: 320, vnH: 320, vnFps: 15, vnTs: 1000, mult: 2.2 };
-      case 'edge': return { chunk: 8*1024,   batch: 1, delay: 200, imgW: 480,  imgQ: 0.3, voiceBr: 12000,  videoBr: 100000,  vnW: 240, vnH: 240, vnFps: 10, vnTs: 1500, mult: 3.0 };
+      case 'wifi': return { chunk: 512*1024, batch: 5, delay: 0,   imgW: 1920, imgH: 1080, imgQ: 0.82, voiceBr: 64000, videoBr: 4000000, vnW: 1080, vnH: 1080, vnFps: 30, vnTs: 200, mult: 0.8 };
+      case '4g':   return { chunk: 256*1024, batch: 3, delay: 10,  imgW: 1280, imgH: 720,  imgQ: 0.72, voiceBr: 32000, videoBr: 800000,  vnW: 640, vnH: 640, vnFps: 30, vnTs: 300, mult: 1.0 };
+      case 'hspa': return { chunk: 128*1024, batch: 2, delay: 30,  imgW: 1024, imgH: 720, imgQ: 0.65, voiceBr: 24000, videoBr: 500000,  vnW: 480, vnH: 480, vnFps: 24, vnTs: 500, mult: 1.3 };
+      case '3g':   return { chunk: 64*1024,  batch: 2, delay: 60,  imgW: 800, imgH: 600, imgQ: 0.55, voiceBr: 24000,  videoBr: 350000,  vnW: 480, vnH: 480, vnFps: 20, vnTs: 600, mult: 1.6 };
+      case '2g':   return { chunk: 16*1024,  batch: 1, delay: 120, imgW: 640, imgH: 480, imgQ: 0.45, voiceBr: 16000,  videoBr: 150000,  vnW: 320, vnH: 320, vnFps: 15, vnTs: 1000, mult: 2.2 };
+      case 'edge': return { chunk: 8*1024,   batch: 1, delay: 200, imgW: 480, imgH: 360, imgQ: 0.35, voiceBr: 12000,  videoBr: 100000,  vnW: 240, vnH: 240, vnFps: 10, vnTs: 1500, mult: 3.0 };
       default:     return this.getParams.call({type:'4g'});
     }
   },
@@ -1024,7 +1024,7 @@ function _blobToDataURL(buf, mime){
 async function _sendOutboxItem(item) {
   const pid = item.peerId;
   if (!pid) return true;
-  if (item.type === 'file' || item.type === 'video_note') return false; // ими занимается uploadFileToServer
+  if (item.type === 'file' || item.type === 'video_note' || item.type === 'voice') return false; // ими занимается uploadFileToServer
 
   const key = await getKey(pid);
   if (!key) return false;
@@ -1081,7 +1081,7 @@ async function _drainOutbox() {
     const now = Date.now();
     for (const item of _outboxLoad()) {
       if (!wsUp) break;
-      if (item.type === 'file' || item.type === 'video_note' || item.blocked) continue;
+      if (item.type === 'file' || item.type === 'video_note' || item.type === 'voice' || item.blocked) continue;
       if (item.nextTry && item.nextTry > now) continue;
       let ok = false;
       try { ok = await _sendOutboxItem(item); }
@@ -1091,7 +1091,7 @@ async function _drainOutbox() {
     // 2) Файлы — по одному, с проверкой завершения.
     if (!_uploadingFileId) {
       const fileItem = _outboxLoad().find(it =>
-        (it.type === 'file' || it.type === 'video_note') && (!it.nextTry || it.nextTry <= now));
+        (it.type === 'file' || it.type === 'video_note' || it.type === 'voice') && (!it.nextTry || it.nextTry <= now));
       if (fileItem) {
         _uploadingFileId = fileItem.msgId;
         try {
@@ -1647,6 +1647,8 @@ function _fileMetaFields(meta,fallback){
     caption:(meta&&typeof meta.c==='string')?meta.c:(f.caption||''),
     thumb:(meta&&typeof meta.t==='string')?meta.t:(f.thumb||''),
     vnote:!!(meta&&meta.v),
+    voice:!!(meta&&meta.a==='voice'),
+    waveform:Array.isArray(meta&&meta.w)?meta.w:[],
     durSec:Number(meta&&meta.d)||0,
     replyTo:(meta&&meta.r)||f.replyTo||null
   };
@@ -1797,12 +1799,12 @@ async function probeVideoBlob(blob){
 // Загружает файл до подтверждённого сервером состояния. true = все чанки на месте.
 async function uploadFileToServer(item){
   const fileId=item.msgId,targetPid=item.peerId;
-  const blob=await _blobFromId(item.fileBlobId);
+  const blob=await _blobFromId(item.fileBlobId||item.voiceBlobId);
   if(!blob){console.warn('[upload] blob missing',fileId);return false;}
   const key=await getKey(targetPid);
   if(!key)return false;
 
-  const size=blob.size||item.fileInfo.size||0;
+  const size=blob.size||item.fileInfo?.size||0;
   if(!item.chunkSize)item.chunkSize=getAdaptiveChunkSize();
   const chunkSize=item.chunkSize;
   const totalChunks=Math.max(1,Math.ceil(size/chunkSize));
@@ -1811,9 +1813,12 @@ async function uploadFileToServer(item){
   // Метаданные шифруем один раз и переиспользуем при повторных попытках.
   let metaName=item.metaName;
   if(!metaName){
+    const isVoice=item.type==='voice';
     metaName=await encryptFileMeta(key,{
-      n:item.fileInfo.name,m:item.fileInfo.type,c:item.caption||'',t:item.thumb||'',
+      n:item.fileInfo?.name||(isVoice?'voice.webm':'Файл'),
+      m:item.fileInfo?.type||(isVoice?'audio/webm':'application/octet-stream'),c:item.caption||'',t:item.thumb||'',
       v:(item.videoNote||item.fileInfo?.isVideoNote)?1:0,
+      a:isVoice?'voice':'',w:isVoice?(item.waveform||[]):[],
       d:item.duration||item.fileInfo?.durSec||0,r:item.replyTo||null
     });
     _outboxPatch(fileId,{metaName});
@@ -1824,7 +1829,8 @@ async function uploadFileToServer(item){
   const hdrWait=_waitStoreAck(hdrKey,5000);
   wsSend({
     type:'store-file-header',fileId,recipientId:targetPid,
-    name:metaName||item.fileInfo.name,size,mimeType:'application/octet-stream',
+    name:metaName||item.fileInfo?.name||(item.type==='voice'?'voice.webm':'Файл'),size,
+    mimeType:item.fileInfo?.type||(item.type==='voice'?'audio/webm':'application/octet-stream'),
     totalChunks,caption:'',thumb:'',ts:item.ts||Date.now()
   });
   const hdrAck=await hdrWait;
@@ -2033,7 +2039,10 @@ async function _finalizeDownload(ft){
   if(idx===-1){ft.state='done';fileTransfers.delete(ft.fileId);return;}
   const old=msgs[idx];
   let upd;
-  if(ft.vnote||old.videoNote){
+  if(ft.voice||old._voicePending){
+    upd={voice:{blobId:ft.fileId,waveform:ft.waveform||old._voiceWaveform||[]},voiceDuration:ft.duration||old.voiceDuration||0,
+      voiceListened:false,_voicePending:false,fileAvailable:null,file:null,text:old.text||''};
+  }else if(ft.vnote||old.videoNote){
     upd={videoNote:true,videoBlobId:ft.fileId,videoMime:ft.mime||'video/webm',
       voiceDuration:ft.duration||old.voiceDuration||0,voiceListened:false,
       _vnPending:false,fileAvailable:null,file:null,text:''};
@@ -2051,7 +2060,7 @@ async function _finalizeDownload(ft){
     const j=list.findIndex(m=>m.id===ft.fileId);
     if(j!==-1){list[j]={...list[j],...upd};await saveMsgs(ft.senderId,list);}
   });
-  await updateChat(ft.senderId,{lastMsg:ft.vnote?'Видео-кружок':(ft.name||'Файл'),lastMsgTime:Date.now()});
+  await updateChat(ft.senderId,{lastMsg:ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл')),lastMsgTime:Date.now()});
 
   if(activePid===ft.senderId){
     const updated=(await loadMsgs(ft.senderId)).find(m=>m.id===ft.fileId);
@@ -2075,7 +2084,7 @@ async function _finalizeDownload(ft){
   }catch(e){}
   ft.state='done';
   fileTransfers.delete(ft.fileId);
-  toast(`${ft.vnote?'Видео-кружок':(ft.name||'Файл')} загружен`);
+  toast(`${ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл'))} загружен`);
 }
 
 async function startDownload(fileId,senderId,opts){
@@ -2088,7 +2097,8 @@ async function startDownload(fileId,senderId,opts){
 
   const msgs=await loadMsgs(senderId);
   const m=msgs.find(x=>x.id===fileId)||{};
-  const vnote=!!(opts&&opts.vnote)||!!m.videoNote||!!m._vnPending;
+  const voice=!!(opts&&opts.voice)||!!m._voicePending;
+  const vnote=!voice&&(!!(opts&&opts.vnote)||!!m.videoNote||!!m._vnPending);
   const total=(m.fileAvailable&&m.fileAvailable.totalChunks)||m._vnTotalChunks||0;
   const state=lsGet(_dlStateKey(fileId),null);
   let next=0;
@@ -2103,7 +2113,7 @@ async function startDownload(fileId,senderId,opts){
     fileId,senderId,key,next,total,state:'downloading',
     mime:(opts&&opts.mime)||m.videoMime||(m.fileAvailable&&m.fileAvailable.mimeType)||'application/octet-stream',
     name:(m.fileAvailable&&m.fileAvailable.name)||'Файл',
-    duration:m.voiceDuration||0,vnote,waitTries:0
+    duration:m.voiceDuration||0,vnote,voice,waveform:m._voiceWaveform||[],waitTries:0
   };
   fileTransfers.set(fileId,ft);
   updateSpinnerProgress(fileId,Math.round((next/(total||1))*100));
@@ -2124,7 +2134,7 @@ async function _autoResumeDownloads(pid){
       const st=lsGet(_dlStateKey(m.id),null);
       if(!st||!(st.next>0))continue;
       if(fileTransfers.has(m.id))continue;
-      startDownload(m.id,pid,{vnote:!!m.videoNote});
+      startDownload(m.id,pid,{vnote:!!m.videoNote,voice:!!m._voicePending});
       if(++started>=2)break;
     }
   }catch(e){}
@@ -2192,6 +2202,7 @@ async function handleFileAvailable(msg){
             m.fileAvailable=null;
           }else if(m.fileAvailable){
             m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable.chunksReady=chunksReady||totalChunks;
+            if(f.voice){m._voicePending=true;m._voiceWaveform=f.waveform||[];m.voiceDuration=f.durSec||m.voiceDuration||0;}
           }
           await saveMsgs(senderId,msgs);
         }
@@ -2237,7 +2248,8 @@ async function handleFileAvailable(msg){
   const placeholderMsg={
     id:fileId,text:f.caption,type:'recv',time:new Date(ts||Date.now()).toISOString(),
     reactions:{},edited:false,replyTo:null,delivered:true,forwarded:false,
-    fileAvailable:{name:f.name,size,mimeType:f.mime,totalChunks,senderId,thumb:f.thumb,chunksReady:chunksReady||0,_encName:rawName}
+    fileAvailable:{name:f.name,size,mimeType:f.mime,totalChunks,senderId,thumb:f.thumb,chunksReady:chunksReady||0,_encName:rawName},
+    _voicePending:!!f.voice,_voiceWaveform:f.waveform||[],voiceDuration:f.durSec||0
   };
   await upsertMsg(senderId,placeholderMsg);
   await updateChat(senderId,{lastMsg:`${f.name}`,lastMsgTime:new Date(placeholderMsg.time).getTime()});
@@ -2269,6 +2281,7 @@ async function _resolvePendingFileMeta(pid){
       const f=_fileMetaFields(meta,{name:'Файл',mime:'application/octet-stream'});
       m._metaPending=false;m.text=f.caption;m.voiceDuration=f.durSec||m.voiceDuration||0;
       m.replyTo=f.replyTo||m.replyTo||null;m.videoMime=f.mime;
+      if(f.voice){m._voicePending=true;m._voiceWaveform=f.waveform||[];}
       if(f.vnote){
         m.videoNote=true;m.voiceListened=false;m._vnPending=true;m._vnFileId=m.id;
         m._vnSenderId=pid;m._vnSize=m.fileAvailable?.size||0;
@@ -4645,7 +4658,7 @@ function compressImage(file,maxWidth,maxHeight,quality){
   // Адаптивные параметры сжатия по типу сети
   if(maxWidth===undefined||maxHeight===undefined||quality===undefined){
     const p = _netQuality.getParams();
-    maxWidth = p.imgW; maxHeight = p.imgW; quality = p.imgQ;
+    maxWidth = p.imgW; maxHeight = p.imgH||p.imgW; quality = p.imgQ;
   }
   return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=e=>{const img=new Image();img.onload=()=>{let w=img.width,h=img.height;if(w>maxWidth||h>maxHeight){const r=Math.min(maxWidth/w,maxHeight/h);w=Math.round(w*r);h=Math.round(h*r);}const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);resolve({dataURL:c.toDataURL('image/jpeg',quality),type:'image/jpeg',name:file.name});};img.onerror=reject;img.src=e.target.result;};reader.onerror=reject;reader.readAsDataURL(file);});}
 
@@ -4853,7 +4866,7 @@ window.handleMediaSelect=async e=>{
         continue;
       }
       if(f.type.startsWith('image/')){
-        const c=_netQuality.type==='wifi'?await readOriginalImage(f):await compressImage(f);
+        const c=await compressImage(f);
         pendingFiles.push({name:c.name,type:c.type,data:c.dataURL,size:f.size,blob:f,isMedia:true});
       }
     }
