@@ -3535,7 +3535,13 @@ function updateSendBtn(){
 // ── CHATS ──
 async function getOrCreateChat(pid,peerName,avatar){let chats=await loadChats();let c=chats.find(c=>c.peerId===pid);if(!c){c={peerId:pid,peerName:peerName||(pid===MY_ID?'⭐ Избранное':pid),avatar:avatar||(pid===MY_ID?'⭐':'👤'),nameSource:peerName?'contact':'id',avatarSource:avatar?'contact':'default',lastMsg:null,lastMsgTime:null,unread:0};chats.push(c);}else{if(peerName&&c.nameSource!=='manual'){c.peerName=peerName;c.nameSource='contact';}if(avatar&&c.avatarSource!=='manual'){c.avatar=avatar;c.avatarSource='contact';}}await saveChats(chats);return c;}
 async function updateChat(pid,upd){let c=await loadChats();const i=c.findIndex(x=>x.peerId===pid);if(i!==-1){c[i]={...c[i],...upd};await saveChats(c);}renderChatList();}
-async function deleteChatData(pid){await saveChats((await loadChats()).filter(c=>c.peerId!==pid));renderChatList();}
+function _resetProfileSyncState(pid){
+  if(!pid)return;
+  try{localStorage.removeItem(`bc_profile_sent_${pid}`);}catch(e){}
+  // Не оставляем служебную синхронизацию от уже удалённого диалога.
+  try{_outboxSave(_outboxLoad().filter(x=>!(x.peerId===pid&&x.type==='profile-update')));}catch(e){}
+}
+async function deleteChatData(pid){_resetProfileSyncState(pid);await saveChats((await loadChats()).filter(c=>c.peerId!==pid));renderChatList();}
 window.clearAllData=()=>{ showConfirm({icon:'<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21\" /> <path d=\"m5.082 11.09 8.828 8.828\" /> </svg>',title:'Стереть все данные?',text:'Все чаты, история, контакты и ключи шифрования будут удалены навсегда.',yesLabel:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21" /> <path d="m5.082 11.09 8.828 8.828" /> </svg> Да, стереть всё',onYes:()=>{_chatsCache=null;localStorage.clear();indexedDB.deleteDatabase(DB_NAME);setTimeout(()=>location.reload(),200);}});};
 
 // ── TABS / FAB ──
@@ -4674,6 +4680,7 @@ window.delContact=(i,e)=>{
       const list=loadContacts();
       list.splice(i,1);
       saveContacts(list);
+      _resetProfileSyncState(c.id);
       renderContacts();
       _sendPresenceSubscriptions();
       toast('Контакт удалён');
@@ -4687,7 +4694,7 @@ let _openChatAfterSave=false;
 window.openAddContact=()=>{$('newContactId').value='';$('addContactModal').classList.add('open');setTimeout(()=>$('newContactId').focus(),300);};
 window.closeAddContact=()=>{$('addContactModal').classList.remove('open');_openChatAfterSave=false;};
 window.closeAddContactOverlay=e=>{if(e.target===$('addContactModal'))closeAddContact();};
-window.saveContact=async()=>{const id=$('newContactId').value.trim().toLowerCase();if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}contacts.push({id,name:'',nameSource:'profile',added:Date.now(),avatar:null,avatarSource:'profile'});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast('Контакт добавлен');closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,null,null);await renderChatList();openChatById(id);}};
+window.saveContact=async()=>{const id=$('newContactId').value.trim().toLowerCase();if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}_resetProfileSyncState(id);contacts.push({id,name:'',nameSource:'profile',added:Date.now(),avatar:null,avatarSource:'profile'});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast('Контакт добавлен');closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,null,null);await renderChatList();openChatById(id);}};
 
 // ── SCREENS ──
 let currentScreen='scr-home';
