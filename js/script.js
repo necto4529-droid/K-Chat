@@ -790,16 +790,34 @@ async function applyRemoteProfile(pid,p){
   const version=Number(p.version||1);
   if(Number(c.remoteProfileVersion||0)>version)return;
   c.remoteProfileVersion=version;
-  if(p.name)c.remoteName=String(p.name).trim();
-  if(p.avatar)c.remoteAvatar=String(p.avatar);
+  const remoteName=String(p.name||'').trim();
+  const remoteAvatar=(p.avatar&&p.avatar!=='👤')?String(p.avatar):'';
+  if(remoteName)c.remoteName=remoteName;
+  if(remoteAvatar)c.remoteAvatar=remoteAvatar;
+  // Контакт, добавленный только по ID, получает данные из профиля.
+  // Старые вручную заданные имя/аватар не перезаписываем.
+  let contactsChanged=false;
+  if(contact){
+    if(remoteName&&(!contact.name||contact.nameSource==='profile')){
+      contact.name=remoteName;
+      contact.nameSource='profile';
+      contactsChanged=true;
+    }
+    if(remoteAvatar&&(!contact.avatar||contact.avatar==='👤'||contact.avatarSource==='profile')){
+      contact.avatar=remoteAvatar;
+      contact.avatarSource='profile';
+      contactsChanged=true;
+    }
+  }
   // Ручное имя чата и имя контакта всегда имеют приоритет над профилем.
-  if(!c.nameSource||c.nameSource==='profile'){
-    if(!contact?.name && p.name){c.peerName=String(p.name).trim();c.nameSource='profile';}
+  if(c.nameSource!=='manual'&&(c.nameSource==='id'||c.nameSource==='profile'||!c.nameSource)){
+    if((!contact?.name||contact?.nameSource==='profile')&&remoteName){c.peerName=remoteName;c.nameSource='profile';}
   }
   const placeholderAvatar=!c.avatar||c.avatar==='👤';
   if(placeholderAvatar||!c.avatarSource||c.avatarSource==='profile'){
-    if(!contact?.avatar && p.avatar){c.avatar=p.avatar;c.avatarSource='profile';}
+    if((!contact?.avatar||contact?.avatarSource==='profile')&&remoteAvatar){c.avatar=remoteAvatar;c.avatarSource='profile';}
   }
+  if(contactsChanged)saveContacts(contacts);
   await saveChats(chats);renderChatList().catch(()=>{});
   if(activePid===pid&&currentScreen==='scr-chat'){
     const n=$('peerName');if(n)n.textContent=c.peerName||pid;
@@ -4638,7 +4656,7 @@ let _openChatAfterSave=false;
 window.openAddContact=()=>{$('newContactId').value='';$('addContactModal').classList.add('open');setTimeout(()=>$('newContactId').focus(),300);};
 window.closeAddContact=()=>{$('addContactModal').classList.remove('open');_openChatAfterSave=false;};
 window.closeAddContactOverlay=e=>{if(e.target===$('addContactModal'))closeAddContact();};
-window.saveContact=async()=>{const id=$('newContactId').value.trim().toLowerCase();if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}contacts.push({id,name:'',added:Date.now(),avatar:null});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast('Контакт добавлен');closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,null,null);await renderChatList();openChatById(id);}};
+window.saveContact=async()=>{const id=$('newContactId').value.trim().toLowerCase();if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}contacts.push({id,name:'',nameSource:'profile',added:Date.now(),avatar:null,avatarSource:'profile'});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast('Контакт добавлен');closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,null,null);await renderChatList();openChatById(id);}};
 
 // ── SCREENS ──
 let currentScreen='scr-home';
