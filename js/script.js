@@ -1648,6 +1648,7 @@ function _fileMetaFields(meta,fallback){
     thumb:(meta&&typeof meta.t==='string')?meta.t:(f.thumb||''),
     vnote:!!(meta&&meta.v),
     voice:!!(meta&&meta.a==='voice'),
+    photo:!!(meta&&meta.a==='photo'),
     waveform:Array.isArray(meta&&meta.w)?meta.w:[],
     durSec:Number(meta&&meta.d)||0,
     replyTo:(meta&&meta.r)||f.replyTo||null
@@ -1814,11 +1815,12 @@ async function uploadFileToServer(item){
   let metaName=item.metaName;
   if(!metaName){
     const isVoice=item.type==='voice';
+    const isPhoto=!!item.photo||!!item.fileInfo?.isPhoto;
     metaName=await encryptFileMeta(key,{
       n:item.fileInfo?.name||(isVoice?'voice.webm':'Файл'),
       m:item.fileInfo?.type||(isVoice?'audio/webm':'application/octet-stream'),c:item.caption||'',t:item.thumb||'',
       v:(item.videoNote||item.fileInfo?.isVideoNote)?1:0,
-      a:isVoice?'voice':'',w:isVoice?(item.waveform||[]):[],
+      a:isVoice?'voice':(isPhoto?'photo':''),w:isVoice?(item.waveform||[]):[],
       d:item.duration||item.fileInfo?.durSec||0,r:item.replyTo||null
     });
     _outboxPatch(fileId,{metaName});
@@ -2039,7 +2041,10 @@ async function _finalizeDownload(ft){
   if(idx===-1){ft.state='done';fileTransfers.delete(ft.fileId);return;}
   const old=msgs[idx];
   let upd;
-  if(ft.voice||old._voicePending){
+  if(ft.photo||old._photoPending){
+    upd={media:{type:ft.mime||old.fileAvailable?.mimeType||'image/jpeg',blobId:ft.fileId},caption:old.text||old.fileAvailable?.caption||'',
+      fileAvailable:null,_photoPending:false,file:null,text:''};
+  }else if(ft.voice||old._voicePending){
     upd={voice:{blobId:ft.fileId,waveform:ft.waveform||old._voiceWaveform||[]},voiceDuration:ft.duration||old.voiceDuration||0,
       voiceListened:false,_voicePending:false,fileAvailable:null,file:null,text:old.text||''};
   }else if(ft.vnote||old.videoNote){
@@ -2060,7 +2065,7 @@ async function _finalizeDownload(ft){
     const j=list.findIndex(m=>m.id===ft.fileId);
     if(j!==-1){list[j]={...list[j],...upd};await saveMsgs(ft.senderId,list);}
   });
-  await updateChat(ft.senderId,{lastMsg:ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл')),lastMsgTime:Date.now()});
+  await updateChat(ft.senderId,{lastMsg:ft.photo?'Фото':(ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл'))),lastMsgTime:Date.now()});
 
   if(activePid===ft.senderId){
     const updated=(await loadMsgs(ft.senderId)).find(m=>m.id===ft.fileId);
@@ -2084,7 +2089,7 @@ async function _finalizeDownload(ft){
   }catch(e){}
   ft.state='done';
   fileTransfers.delete(ft.fileId);
-  toast(`${ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл'))} загружен`);
+  toast(`${ft.photo?'Фото':(ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл')))} загружен`);
 }
 
 async function startDownload(fileId,senderId,opts){
@@ -2097,8 +2102,9 @@ async function startDownload(fileId,senderId,opts){
 
   const msgs=await loadMsgs(senderId);
   const m=msgs.find(x=>x.id===fileId)||{};
-  const voice=!!(opts&&opts.voice)||!!m._voicePending;
-  const vnote=!voice&&(!!(opts&&opts.vnote)||!!m.videoNote||!!m._vnPending);
+  const photo=!!(opts&&opts.photo)||!!m._photoPending;
+  const voice=!photo&&(!!(opts&&opts.voice)||!!m._voicePending);
+  const vnote=!photo&&!voice&&(!!(opts&&opts.vnote)||!!m.videoNote||!!m._vnPending);
   const total=(m.fileAvailable&&m.fileAvailable.totalChunks)||m._vnTotalChunks||0;
   const state=lsGet(_dlStateKey(fileId),null);
   let next=0;
@@ -2113,7 +2119,7 @@ async function startDownload(fileId,senderId,opts){
     fileId,senderId,key,next,total,state:'downloading',
     mime:(opts&&opts.mime)||m.videoMime||(m.fileAvailable&&m.fileAvailable.mimeType)||'application/octet-stream',
     name:(m.fileAvailable&&m.fileAvailable.name)||'Файл',
-    duration:m.voiceDuration||0,vnote,voice,waveform:m._voiceWaveform||[],waitTries:0
+    duration:m.voiceDuration||0,vnote,voice,photo,waveform:m._voiceWaveform||[],waitTries:0
   };
   fileTransfers.set(fileId,ft);
   updateSpinnerProgress(fileId,Math.round((next/(total||1))*100));
@@ -2134,7 +2140,7 @@ async function _autoResumeDownloads(pid){
       const st=lsGet(_dlStateKey(m.id),null);
       if(!st||!(st.next>0))continue;
       if(fileTransfers.has(m.id))continue;
-      startDownload(m.id,pid,{vnote:!!m.videoNote,voice:!!m._voicePending});
+      startDownload(m.id,pid,{vnote:!!m.videoNote,voice:!!m._voicePending,photo:!!m._photoPending});
       if(++started>=2)break;
     }
   }catch(e){}
@@ -2203,6 +2209,7 @@ async function handleFileAvailable(msg){
           }else if(m.fileAvailable){
             m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable.chunksReady=chunksReady||totalChunks;
             if(f.voice){m._voicePending=true;m._voiceWaveform=f.waveform||[];m.voiceDuration=f.durSec||m.voiceDuration||0;}
+            if(f.photo){m._photoPending=true;}
           }
           await saveMsgs(senderId,msgs);
         }
@@ -2249,7 +2256,7 @@ async function handleFileAvailable(msg){
     id:fileId,text:f.caption,type:'recv',time:new Date(ts||Date.now()).toISOString(),
     reactions:{},edited:false,replyTo:null,delivered:true,forwarded:false,
     fileAvailable:{name:f.name,size,mimeType:f.mime,totalChunks,senderId,thumb:f.thumb,chunksReady:chunksReady||0,_encName:rawName},
-    _voicePending:!!f.voice,_voiceWaveform:f.waveform||[],voiceDuration:f.durSec||0
+    _voicePending:!!f.voice,_voiceWaveform:f.waveform||[],_photoPending:!!f.photo,voiceDuration:f.durSec||0
   };
   await upsertMsg(senderId,placeholderMsg);
   await updateChat(senderId,{lastMsg:`${f.name}`,lastMsgTime:new Date(placeholderMsg.time).getTime()});
@@ -2282,6 +2289,7 @@ async function _resolvePendingFileMeta(pid){
       m._metaPending=false;m.text=f.caption;m.voiceDuration=f.durSec||m.voiceDuration||0;
       m.replyTo=f.replyTo||m.replyTo||null;m.videoMime=f.mime;
       if(f.voice){m._voicePending=true;m._voiceWaveform=f.waveform||[];}
+      if(f.photo)m._photoPending=true;
       if(f.vnote){
         m.videoNote=true;m.voiceListened=false;m._vnPending=true;m._vnFileId=m.id;
         m._vnSenderId=pid;m._vnSize=m.fileAvailable?.size||0;
@@ -4866,8 +4874,9 @@ window.handleMediaSelect=async e=>{
         continue;
       }
       if(f.type.startsWith('image/')){
-        const c=await compressImage(f);
-        pendingFiles.push({name:c.name,type:c.type,data:c.dataURL,size:f.size,blob:f,isMedia:true});
+        const isWifi=_netQuality.type==='wifi';
+        const c=isWifi?await readOriginalImage(f):await compressImage(f);
+        pendingFiles.push({name:c.name,type:c.type,data:c.dataURL,size:f.size,blob:f,isMedia:!isWifi,isPhoto:isWifi});
       }
     }
   }finally{
@@ -5037,7 +5046,8 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
       let thumb='';
       try{thumb=await generateThumb(fileInfo);}catch(e){}
       _outboxPush({type:fileInfo.isVideoNote?'video_note':'file',peerId:targetPid,msgId,fileBlobId:msgId,
-        fileInfo:{name:fileInfo.name,type:fileInfo.type,size:fileInfo.size,isVideoNote:!!fileInfo.isVideoNote},
+        photo:!!fileInfo.isPhoto,
+        fileInfo:{name:fileInfo.name,type:fileInfo.type,size:fileInfo.size,isVideoNote:!!fileInfo.isVideoNote,isPhoto:!!fileInfo.isPhoto},
         text:text||'',caption:text||'',replyTo:replyTo||fileInfo.replyTo||null,ts,thumb,
         videoNote:!!fileInfo.isVideoNote,duration:fileInfo.durSec||0,
         nextTry:0,attempts:0});
