@@ -1285,7 +1285,11 @@ async function _sendOutboxItem(item) {
   // Профиль добавляется только в первое исходящее envelope для этого чата,
   // чтобы аватар не увеличивал каждое последующее сообщение.
   const profileMark=`bc_profile_sent_${pid}`;
-  if(item.profileIncluded||!lsGet(profileMark,false)) env.profile=_profileForEnvelope();
+  // Текстовое сообщение само по себе может быть первым событием, которое
+  // увидит офлайн-получатель. Поэтому для msg/sticker профиль вкладывается
+  // всегда; это устраняет зависимость от порядка добавления контактов и от
+  // того, успел ли раньше дойти служебный profile-update.
+  if(item.type==='msg'||item.type==='sticker'||item.profileIncluded||!lsGet(profileMark,false)) env.profile=_profileForEnvelope();
 
   const enc = await encData(ENC.encode(JSON.stringify(env)), key);
   const payload=payloadToB64(enc);
