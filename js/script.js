@@ -641,7 +641,9 @@ async function saveBlob(blobId,buffer){
       return;
     }catch(e){db=null;_dbOpenPromise=null;if(i===0)await new Promise(r=>setTimeout(r,80));}
   }
-  console.warn('[blobs] saveBlob failed for',blobId);
+  const err=new Error('blob-storage-failed:'+blobId);
+  wsAudit('blob_storage_failed',{blobId:String(blobId),error:String(err)});
+  throw err;
 }
 
 async function loadBlob(blobId){
@@ -988,6 +990,7 @@ function _outboxPush(item) {
     items[i] = { ...items[i], ...item };
   }
   _outboxSave(items);
+  wsAudit('outbox_queued',{msgId:item.msgId,type:item.type,peerId:item.peerId||null});
 }
 function _outboxPatch(msgId, patch) {
   const items = _outboxLoad();
@@ -1058,6 +1061,7 @@ async function _sendOutboxItem(item) {
   const enc = await encData(ENC.encode(JSON.stringify(env)), key);
   const payload=payloadToB64(enc);
   const outgoing={type:'send-msg',target:pid,msgId:item.msgId,payload};
+  wsAudit('msg_send_attempt',{msgId:item.msgId,type:item.type,target:pid,bytes:payload.length});
   // Оставляем запас относительно серверного MAX_PAYLOAD: oversized inline-
   // фото/голосовые блокируются локально и больше не выбивают весь WebSocket.
   const wireEstimate=JSON.stringify(outgoing).length;
@@ -1118,6 +1122,7 @@ async function _drainOutbox() {
 // Сервер подтвердил приём сообщения — только теперь убираем из очереди.
 function _onMsgAccepted(msgId) {
   const item = _outboxLoad().find(x => x.msgId === msgId);
+  wsAudit('msg_accepted',{msgId});
   if (!item) return;
   _outboxRemove(msgId);
   _markMsgSent(item.peerId, msgId);
@@ -1125,8 +1130,10 @@ function _onMsgAccepted(msgId) {
 }
 function _onMsgRejected(msgId, reason) {
   const item = _outboxLoad().find(x => x.msgId === msgId);
+  wsAudit('msg_rejected',{msgId,reason:String(reason||'')});
   if (item) {
     _outboxRemove(msgId);
+    if(item.peerId){withChatLock(item.peerId,async()=>{const msgs=await loadMsgs(item.peerId);const m=msgs.find(x=>x.id===msgId);if(m){m._pending=false;m.sendState='failed';m.sendError=reason||'rejected';await saveMsgs(item.peerId,msgs);}}).catch(()=>{});}
     toast('Сообщение не отправлено: ' + (reason === 'bad-target' ? 'неверный ID' : reason), 'err');
   }
 }
@@ -1137,7 +1144,7 @@ setInterval(() => { if (wsUp) _drainOutbox().catch(() => {}); }, 5000);
 // ── ОПТИМИЗАЦИЯ 5: wsSend с буферизацией ────────────────────────────────────
 // Критические пакеты не дропаются при недоступном WS, а буферизуются.
 window._wsSendBuffer = window._wsSendBuffer || [];
-const _WS_BUFFER_TYPES = new Set(['send-msg','ack-msg','chat-read','ack-event','voice-listened','vn-watched']);
+const _WS_BUFFER_TYPES = new Set(['chat-read','voice-listened','vn-watched']);
 const _WS_BUFFER_MAX = 100;
 
 // ── ОПТИМИЗАЦИЯ 9: Индикатор «ожидает отправки» ─────────────────────────────
@@ -1170,7 +1177,9 @@ function _markMsgSent(peerId, msgId) {
     const m = msgs.find(x=>x.id===msgId);
     if(m && m._pending){
       m._pending = false;
+      m.sendState = 'accepted';
       await saveMsgs(peerId, msgs);
+      wsAudit('msg_accepted_local',{msgId,peerId});
     }
   }).catch(()=>{});
   const row = document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
@@ -1216,6 +1225,7 @@ function _ackEventNow(eventId){
   if(!eventId||!wsUp)return;
   try{
     wsSend({type:'ack-event',eventId});
+    wsAudit('ack_event_sent',{eventId});
     if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);
   }catch(e){}
 }
@@ -1239,19 +1249,20 @@ function _flushPendingAcks(pid){
   if(!wsUp||!ws||ws.readyState!==WebSocket.OPEN)return false;
   const sentMsgIds=new Set();
   const sentEventIds=new Set();
+  let allSent=true;
   for(const {msgId,eventId} of acks){
     if(msgId&&!sentMsgIds.has(msgId)){
-      wsSend({type:'ack-msg',msgId});
+      if(wsSend({type:'ack-msg',msgId})!==true) allSent=false;
       sentMsgIds.add(msgId);
     }
     if(eventId&&!sentEventIds.has(eventId)){
-      wsSend({type:'ack-event',eventId});
+      if(wsSend({type:'ack-event',eventId})!==true) allSent=false;
       sentEventIds.add(eventId);
     }
   }
-  _pendingAcks.delete(pid);
-  _savePendingAcks();
-  return true;
+  if(allSent){ _pendingAcks.delete(pid); _savePendingAcks(); }
+  wsAudit('pending_acks_flush',{peerId:pid,count:acks.length,allSent});
+  return allSent;
 }
 function _flushAllPendingAcks(){
   for(const pid of [..._pendingAcks.keys()]) _flushPendingAcks(pid);
@@ -1476,10 +1487,11 @@ function _wsRaw(data){
   if(_wsQueue.length || _wsSentTimes.length >= _WS_MAX_PER_SEC){
     _wsQueue.push(data);
     if(!_wsQTimer) _wsQTimer = setInterval(_wsPump, 40);
-    return;
+    return false;
   }
   _wsSentTimes.push(now);
   ws.send(data);
+  return true;
 }
 function _wsPump(){
   if(!(ws && ws.readyState === WebSocket.OPEN)){ _wsQueue.length = 0; clearInterval(_wsQTimer); _wsQTimer = null; return; }
@@ -1509,9 +1521,10 @@ function wsSend(obj){
       }
     }
   }
+  let sentNow = false;
   if (ws && ws.readyState === WebSocket.OPEN) {
     try {
-        _wsRaw(encodeMessage(obj));
+        sentNow = _wsRaw(encodeMessage(obj)) === true;
         if (!isEphemeral) _addToSentLog(obj);
     } catch(e) {
         // При ошибке отправки — буферизуем только не-ephemeral пакеты
@@ -1523,7 +1536,8 @@ function wsSend(obj){
     // Буферизуем только не-ephemeral пакеты
     window._wsSendBuffer.push({ obj, ts: Date.now() });
   }
-  // ephemeral при недоступном WS — молча дропаем (стale typing/activity не нужен)
+  // ephemeral при недоступном WS — молча дропаем (stale typing/activity не нужен).
+  return sentNow;
 }
 
 // ── ОПТИМИЗАЦИЯ 1: Генерация миниатюры (thumb) 20x20 для мгновенного превью ──
@@ -2575,6 +2589,7 @@ function _sendPresenceSubscriptions(){
 
 async function onWS(msg){
   try{if(window.__uiTypes&&window.__uiTypes.length<300)window.__uiTypes.push(msg.type);}catch(e){}
+  if(msg.eventId)wsAudit('event_received',{eventId:msg.eventId,type:msg.type,msgId:msg.msgId||null,fileId:msg.fileId||null});
   if(msg.type==='incoming-msg'&&msg.from===MY_ID)return;
   
   // ГАРАНТИРОВАННАЯ ДОСТАВКА: bc_last_event_id обновляется ТОЛЬКО ПОСЛЕ успешной обработки
@@ -2658,7 +2673,7 @@ async function onWS(msg){
         // false, и событие останется в очереди сервера до ввода пароля.
         _ackOk=await handleFileAvailable(msg);
       }
-      if(eventId&&_ackOk){wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}
+      if(eventId&&_ackOk){wsSend({type:'ack-event',eventId});wsAudit('file_available_ack_sent',{eventId,fileId:msg.fileId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}
       break;
     }
     // ОПТИМИЗАЦИЯ 3+4: сервер сообщает сколько чанков уже есть — обновляем UI
@@ -2769,7 +2784,7 @@ async function onWS(msg){
     }
     case 'msg-accepted':_onMsgAccepted(msg.msgId);break;
     case 'msg-rejected':_onMsgRejected(msg.msgId,msg.reason);break;
-    case 'msg-delivered':await markDelivered(msg.msgId,msg.by);if(eventId){wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}break;
+    case 'msg-delivered':await markDelivered(msg.msgId,msg.by);wsAudit('msg_delivered_received',{msgId:msg.msgId,by:msg.by,eventId:eventId||null});if(eventId){wsSend({type:'ack-event',eventId});wsAudit('ack_event_sent',{eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}break;
     case 'voice-listened':await markVoiceListened(msg.voiceMsgId,(msg.from||'').toLowerCase());if(eventId){wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}break;
     case 'vn-watched':await markVnWatched(msg.vnMsgId,(msg.from||'').toLowerCase());if(eventId){wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}break;
   }
@@ -5001,7 +5016,7 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
 
   if(!existingId){
     const m={id:msgId,text,type:'sent',time:new Date(ts).toISOString(),reactions:{},edited:false,
-      replyTo:replyTo||null,delivered:false,forwarded:false,_pending:!wsUp};
+      replyTo:replyTo||null,delivered:false,forwarded:false,_pending:true,sendState:'queued'};
     if(fileInfo&&fileInfo.isMedia){
       m.media=fileInfo.media||{type:fileInfo.type,data:fileInfo.data};
       m.caption=text;
