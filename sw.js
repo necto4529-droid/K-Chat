@@ -7,14 +7,14 @@
      • картинки/шрифты — Cache-First.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v46';
+const CACHE_NAME = 'kchat-v47';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './css/style.css','./css/style.css?v=4.0.4',
-  './js/script.js','./js/script.js?v=4.4.1',
+  './js/script.js','./js/script.js?v=4.4.2',
   './stickers.js',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
@@ -111,4 +111,3 @@ self.addEventListener('fetch', event => {
     return cacheFirst(cache, req);
   })());
 });
-
