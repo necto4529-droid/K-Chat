@@ -3766,10 +3766,18 @@ function openProfileModal(){
       const next={name,avatar:img,version:(p.version||0)+1};lsSet(PROFILE_KEY,next);
       const chats=await loadChats();for(const c of chats)lsSet(`bc_profile_sent_${c.peerId}`,false);
       _refreshProfileSettingsCard();renderChatList();modal.classList.remove('open');toast('Профиль сохранён ✓');
-      for(const c of chats){
-        if(c.peerId===MY_ID)continue;
-        _queueProfileSync(c.peerId);
+      // Синхронизируем не только существующие чаты, но и контакты без истории.
+      // Иначе профиль ждал бы следующего обычного сообщения.
+      const profilePeers=[...new Set(chats.map(c=>c.peerId).concat(loadContacts().map(c=>c.id)))];
+      for(const pid of profilePeers){
+        if(pid===MY_ID)continue;
+        lsSet(`bc_profile_sent_${pid}`,false);
+        _queueProfileSync(pid);
       }
+      // Не полагаемся только на setTimeout: пользователь может сразу закрыть
+      // приложение после сохранения. Durable-запись уже создана, а этот await
+      // даёт ей немедленную попытку уйти в открытый WebSocket.
+      if(wsUp)await _drainOutbox().catch(()=>{});
     };
   }
   const p=getMyProfile();$('profileNameInput').value=p.name||'';$('profileMyId').textContent=MY_ID;
@@ -4694,7 +4702,7 @@ let _openChatAfterSave=false;
 window.openAddContact=()=>{$('newContactId').value='';$('addContactModal').classList.add('open');setTimeout(()=>$('newContactId').focus(),300);};
 window.closeAddContact=()=>{$('addContactModal').classList.remove('open');_openChatAfterSave=false;};
 window.closeAddContactOverlay=e=>{if(e.target===$('addContactModal'))closeAddContact();};
-window.saveContact=async()=>{const id=$('newContactId').value.trim().toLowerCase();if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}_resetProfileSyncState(id);contacts.push({id,name:'',nameSource:'profile',added:Date.now(),avatar:null,avatarSource:'profile'});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast('Контакт добавлен');closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,null,null);await renderChatList();openChatById(id);}};
+window.saveContact=async()=>{const id=$('newContactId').value.trim().toLowerCase();if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}_resetProfileSyncState(id);contacts.push({id,name:'',nameSource:'profile',added:Date.now(),avatar:null,avatarSource:'profile'});saveContacts(contacts);_queueProfileSync(id);if(wsUp)await _drainOutbox().catch(()=>{});renderContacts();_sendPresenceSubscriptions();toast('Контакт добавлен');closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,null,null);await renderChatList();openChatById(id);}};
 
 // ── SCREENS ──
 let currentScreen='scr-home';
