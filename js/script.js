@@ -686,6 +686,30 @@ function _outboxItemSize(item){
   const n=Number(item.fileInfo?.size||item.size||0);
   return n?formatSize(n):(item.type==='media'?'размер уточняется':'—');
 }
+const DOWNLOAD_RETRY_KEY='bc_download_retry_v1';
+function _downloadRetryLoad(){return lsGet(DOWNLOAD_RETRY_KEY,[]).filter(x=>x&&x.fileId).slice(-100);}
+function _downloadRetrySave(items){try{lsSet(DOWNLOAD_RETRY_KEY,items.slice(-100));}catch(e){}}
+function _rememberDownloadFailure(fileId,senderId,error){
+  const items=_downloadRetryLoad();
+  const old=items.find(x=>x.fileId===fileId);
+  const item={fileId,senderId:senderId||old?.senderId||'',error:String(error||'unknown'),attempts:Number(old?.attempts||0)+1,ts:Date.now()};
+  _downloadRetrySave([...items.filter(x=>x.fileId!==fileId),item]);
+  wsAudit('download_retry_recorded',{fileId,senderId:item.senderId,error:item.error,attempts:item.attempts});
+}
+function _discardDownloadRetry(fileId){
+  _downloadRetrySave(_downloadRetryLoad().filter(x=>x.fileId!==fileId));
+  wsAudit('download_retry_discarded',{fileId});
+  window.refreshDownloadRetryInspector?.();
+}
+window.refreshDownloadRetryInspector=()=>{
+  const box=document.getElementById('downloadRetryInspector');
+  const count=document.getElementById('downloadRetryCount');
+  if(!box)return;
+  const items=_downloadRetryLoad();
+  if(count)count.textContent=String(items.length);
+  box.innerHTML=items.length?items.map(x=>`<div style="padding:10px 12px;border-top:1px solid rgba(255,255,255,.06);display:flex;gap:8px;align-items:center"><div style="min-width:0;flex:1"><div style="font-size:13px;font-weight:600">Загрузка файла · ${esc(String(x.fileId))}</div><div style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(String(x.error))} · попыток: ${Number(x.attempts||0)}</div></div><button class="btn btn-ghost" data-download-retry-delete="${esc(x.fileId)}" style="margin:0;padding:7px 8px;font-size:11px;color:var(--err)">Удалить</button></div>`).join(''):'<div style="padding:12px;color:var(--muted);font-size:12px">Неудачных загрузок нет</div>';
+  box.querySelectorAll('[data-download-retry-delete]').forEach(btn=>btn.onclick=()=>{_discardDownloadRetry(btn.dataset.downloadRetryDelete);});
+};
 async function discardOutboxItem(msgId){
   const item=_outboxLoad().find(x=>x.msgId===msgId);
   if(!item)return false;
@@ -2109,6 +2133,7 @@ async function _finalizeDownload(ft){
     }
   }catch(e){}
   ft.state='done';
+  _discardDownloadRetry(ft.fileId);
   fileTransfers.delete(ft.fileId);
   toast(`${ft.photo?'Фото':(ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл')))} загружен`);
 }
@@ -2727,6 +2752,9 @@ async function onWS(msg){
     case 'file-fetch-error':{
       const {fileId:efId,msg:efMsg}=msg;
       console.error(`[File] Fetch error: ${efId}`, efMsg);
+      const failedTransfer=fileTransfers.get(efId);
+      _rememberDownloadFailure(efId,failedTransfer?.senderId||'',efMsg||'download-error');
+      window.refreshDownloadRetryInspector?.();
       toast(`Ошибка загрузки файла: ${efMsg}`,'err');
       // Сбрасываем спиннер обратно в кнопку Download
       const spinner=document.querySelector(`.tg-spinner[data-fileid="${efId}"]`);
@@ -3590,6 +3618,14 @@ function openSettingsModal(){
           </div>
         </div>
 
+        <!-- Неудачные загрузки файлов -->
+        <div class="settings-sec">
+          <div class="settings-sec-label">Неудачные загрузки · <b id="downloadRetryCount">0</b></div>
+          <div class="settings-card">
+            <div id="downloadRetryInspector"></div>
+          </div>
+        </div>
+
         <!-- Опасная зона -->
         <div class="settings-sec">
           <div class="settings-sec-label">Опасная зона</div>
@@ -3640,6 +3676,7 @@ function openSettingsModal(){
   const clearAuditBtn=document.getElementById('clearWsAuditBtn');
   if(clearAuditBtn)clearAuditBtn.onclick=()=>{window.clearWsAudit();if(auditCount)auditCount.textContent=String(lsGet(WS_AUDIT_KEY,[]).length);};
   window.refreshOutboxInspector();
+  window.refreshDownloadRetryInspector();
 
   // Копирование ID
   const copyPill = document.getElementById('settingsCopyPill');
