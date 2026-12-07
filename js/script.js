@@ -758,7 +758,7 @@ async function _blobToObjectURL(blobId,mimeType){
   const blob=new Blob([buf],{type:mimeType||'application/octet-stream'});
   return URL.createObjectURL(blob);
 }
-const loadContacts=()=>lsGet('bc_contacts',[]);
+const loadContacts=()=>lsGet('bc_contacts',[]).map(c=>({...c,avatar:(c.avatar&&c.avatar!=='👤')?c.avatar:null}));
 const saveContacts=a=>lsSet('bc_contacts',a);
 
 // ── ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ ───────────────────────────────────────────────────
@@ -796,7 +796,8 @@ async function applyRemoteProfile(pid,p){
   if(!c.nameSource||c.nameSource==='profile'){
     if(!contact?.name && p.name){c.peerName=String(p.name).trim();c.nameSource='profile';}
   }
-  if(!c.avatarSource||c.avatarSource==='profile'){
+  const placeholderAvatar=!c.avatar||c.avatar==='👤';
+  if(placeholderAvatar||!c.avatarSource||c.avatarSource==='profile'){
     if(!contact?.avatar && p.avatar){c.avatar=p.avatar;c.avatarSource='profile';}
   }
   await saveChats(chats);renderChatList().catch(()=>{});
@@ -4622,14 +4623,12 @@ window.delContact=(i,e)=>{
 };
 window.startChatWithContact=async id=>{const ct=loadContacts().find(c=>c.id===id);await getOrCreateChat(id,ct?.name,ct?.avatar);await renderChatList();goHome();setTimeout(()=>openChatById(id),120);};
 
-const AVTS=['👤','🤖','🦊','🐱','🐶','🦁','🐼','🦄','🔥','⭐','🌊','🍄','❤️','🌚'];
-function initAvt(){$('avatarSelector').innerHTML=AVTS.map(e=>`<div class="icon-btn-sm" style="width:36px;height:36px;font-size:18px" onclick="selAvt('${e}',event)">${e}</div>`).join('');}
-window.selAvt=(em,e)=>{$('newContactAvatar').value=em;document.querySelectorAll('#avatarSelector .icon-btn-sm').forEach(el=>{el.style.borderColor='var(--border)';el.style.background='rgba(0,255,136,.08)';});if(e?.currentTarget){e.currentTarget.style.borderColor='var(--border-hi)';e.currentTarget.style.background='rgba(0,255,136,.18)';}};
+function initAvt(){}
 let _openChatAfterSave=false;
-window.openAddContact=()=>{$('newContactId').value='';$('newContactName').value='';$('newContactAvatar').value='👤';document.querySelectorAll('#avatarSelector .icon-btn-sm').forEach(el=>{el.style.borderColor='var(--border)';el.style.background='rgba(0,255,136,.08)';});$('addContactModal').classList.add('open');setTimeout(()=>$('newContactName').focus(),300);};
+window.openAddContact=()=>{$('newContactId').value='';$('newContactName').value='';$('addContactModal').classList.add('open');setTimeout(()=>$('newContactName').focus(),300);};
 window.closeAddContact=()=>{$('addContactModal').classList.remove('open');_openChatAfterSave=false;};
 window.closeAddContactOverlay=e=>{if(e.target===$('addContactModal'))closeAddContact();};
-window.saveContact=async()=>{const name=$('newContactName').value.trim(),id=$('newContactId').value.trim().toLowerCase(),avatar=$('newContactAvatar').value;if(!name){toast('Введите имя','err');return;}if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}contacts.push({name,id,added:Date.now(),avatar});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast(`«${name}» добавлен`);closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,name,avatar);await renderChatList();openChatById(id);}};
+window.saveContact=async()=>{const name=$('newContactName').value.trim(),id=$('newContactId').value.trim().toLowerCase();if(!name){toast('Введите имя','err');return;}if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}contacts.push({name,id,added:Date.now(),avatar:null});saveContacts(contacts);renderContacts();_sendPresenceSubscriptions();toast(`«${name}» добавлен`);closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,name,null);await renderChatList();openChatById(id);}};
 
 // ── SCREENS ──
 let currentScreen='scr-home';
