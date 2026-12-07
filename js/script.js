@@ -4881,9 +4881,8 @@ window.handleMediaSelect=async e=>{
         continue;
       }
       if(f.type.startsWith('image/')){
-        const isWifi=_netQuality.type==='wifi';
-        const c=isWifi?await readOriginalImage(f):await compressImage(f);
-        pendingFiles.push({name:c.name,type:c.type,data:c.dataURL,size:f.size,blob:f,isMedia:!isWifi,isPhoto:isWifi});
+        const c=await compressImage(f);
+        pendingFiles.push({name:c.name,type:c.type,data:c.dataURL,size:f.size,blob:f,isMedia:true});
       }
     }
   }finally{
@@ -5936,22 +5935,30 @@ function buildFileAvailableCard(m){
   }
 
   if(isAudio){
-    // Аудио — плитка с кнопкой скачать
+    // Голосовое до скачивания: тот же вид, что у обычного voice bubble,
+    // но Play заменён на Download.
     const wrap = document.createElement('div');
-    wrap.className = 'tg-audio-pending-wrap';
-    const dlBtn = document.createElement('div');
-    dlBtn.className = 'tg-audio-dl-btn';
-    dlBtn.innerHTML = '<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M12 15V3\" /> <path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\" /> <path d=\"m7 10 5 5 5-5\" /> </svg>';
+    wrap.className = 'voice-bubble-cont tg-audio-pending-wrap';
+    const voice = document.createElement('div');
+    voice.className = 'voice-bubble';
+    const dlBtn = document.createElement('button');
+    dlBtn.className = 'voice-play-btn voice-download-btn';
+    dlBtn.innerHTML = '<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12 15V3" /> <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /> <path d="m7 10 5 5 5-5" /> </svg>';
     dlBtn.onclick = e => { e.stopPropagation(); startDownloadUI(dlBtn, m.id, fa.senderId); };
-    wrap.appendChild(dlBtn);
-    const info = document.createElement('div');
-    info.className = 'tg-file-info';
-    const name = document.createElement('div');
-    name.className = 'tg-file-name';
-    name.textContent = fa.name ? fa.name.replace(/\.[^/.]+$/,'') : 'Аудио';
-    info.appendChild(name);
-    info.appendChild(makeBottomRow(formatSize(fa.size) + ' · MP3', ''));
-    wrap.appendChild(info);
+    voice.appendChild(dlBtn);
+    const right = document.createElement('div'); right.className = 'voice-right';
+    const wf = document.createElement('div'); wf.className = 'voice-waveform';
+    const waveform=m._voiceWaveform||[];
+    const bars=waveform.length?waveform:Array.from({length:42},()=>.25+Math.random()*.55);
+    for(let i=0;i<Math.min(bars.length,WF_BARS);i++){
+      const b=document.createElement('div');b.className='wf-bar';
+      b.style.height=Math.max(3,Math.round((bars[i]||.2)*22))+'px';wf.appendChild(b);
+    }
+    const bot=document.createElement('div');bot.className='voice-bottom';
+    const timer=document.createElement('span');timer.className='voice-timer';timer.textContent=fmtDur(m.voiceDuration||0);
+    const meta=document.createElement('span');meta.className='voice-meta-inline';meta.appendChild(buildTgFileMeta(m,isSent));
+    bot.appendChild(timer);bot.appendChild(meta);right.appendChild(wf);right.appendChild(bot);
+    voice.appendChild(right);wrap.appendChild(voice);
     return wrap;
   }
 
