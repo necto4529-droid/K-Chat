@@ -666,12 +666,14 @@ html.median-android #scr-chat>.chat-header{
     .file-size{font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:10.5px;color:var(--muted);margin-top:2px}
     video,audio{max-width:260px;width:100%;border-radius:12px;margin-top:4px;background:#000}
     /* ── fileAvailable аудио (получатель не скачал) ── */
-    .tg-audio-pending-wrap{position:relative;display:inline-flex;align-items:center;gap:12px;border-radius:16px;padding:9px 10px;min-width:200px;max-width:min(272px,72vw);width:min(272px,72vw);box-sizing:border-box;overflow:hidden;cursor:pointer}
+    .tg-audio-pending-wrap{position:relative;display:block;align-items:center;gap:12px;border-radius:16px;padding:0;min-width:200px;max-width:min(280px,72vw);width:min(280px,72vw);box-sizing:border-box;overflow:hidden;cursor:default}
     .msg-row.sent  .tg-audio-pending-wrap{background:var(--bubble-sent-bg);border:1px solid var(--bubble-sent-border);border-bottom-right-radius:4px}
     .msg-row.recv  .tg-audio-pending-wrap{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);border-bottom-left-radius:4px}
     .tg-audio-dl-btn{width:42px;height:42px;min-width:42px;border-radius:50%;background:rgba(0,217,255,.16);border:2px solid rgba(0,217,255,.45);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;cursor:pointer;transition:background .2s,transform .15s;position:relative}
     .tg-audio-dl-btn:active{transform:scale(.9)}
     .tg-audio-dl-btn:hover{background:rgba(0,217,255,.26)}
+    .tg-audio-pending-wrap .voice-download-btn{background:rgba(0,217,255,.18);color:var(--g);border:1px solid rgba(0,217,255,.42);box-shadow:0 2px 8px rgba(0,217,255,.12)}
+    .tg-audio-pending-wrap .voice-waveform{cursor:default}
     /* ══════════════════════════════════════════════════════
        КАСТОМНЫЙ ВИДЕОПЛЕЕР (Telegram-стиль)
        ══════════════════════════════════════════════════════ */
