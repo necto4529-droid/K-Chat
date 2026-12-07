@@ -780,15 +780,38 @@ function _validRemoteProfile(p){
   return !!p && typeof p==='object' && (typeof p.name==='string'||typeof p.avatar==='string') &&
     String(p.name||'').length<=80 && String(p.avatar||'').length<=180000;
 }
-async function applyRemoteProfile(pid,p){
+const REMOTE_PROFILE_PREFIX='bc_remote_profile_v1_';
+const _remoteProfileKey=pid=>REMOTE_PROFILE_PREFIX+encodeURIComponent(String(pid||'').toLowerCase());
+async function applyRemoteProfile(pid,p,createChat=true){
   if(!pid||pid===MY_ID||!_validRemoteProfile(p))return;
   const contacts=loadContacts();
   const contact=contacts.find(c=>c.id===pid);
   const chats=await loadChats();
   let c=chats.find(x=>x.peerId===pid);
-  if(!c){c={peerId:pid,peerName:pid,avatar:'👤',lastMsg:null,lastMsgTime:null,unread:0};chats.push(c);}
   const version=Number(p.version||1);
-  if(Number(c.remoteProfileVersion||0)>version)return;
+  const pending=lsGet(_remoteProfileKey(pid),null);
+  const knownVersion=Math.max(Number(c?.remoteProfileVersion||0),Number(pending?.version||0));
+  if(knownVersion>version)return;
+  // profile-update — это служебная синхронизация. Она не должна создавать
+  // новый чат у получателя только из-за добавления контакта отправителем.
+  if(!c&&!createChat){
+    lsSet(_remoteProfileKey(pid),p);
+    let changed=false;
+    const remoteName=String(p.name||'').trim();
+    const remoteAvatar=(p.avatar&&p.avatar!=='👤')?String(p.avatar):'';
+    if(contact){
+      if(remoteName&&(!contact.name||contact.nameSource==='profile')){contact.name=remoteName;contact.nameSource='profile';changed=true;}
+      if(remoteAvatar&&(!contact.avatar||contact.avatar==='👤'||contact.avatarSource==='profile')){contact.avatar=remoteAvatar;contact.avatarSource='profile';changed=true;}
+      contact.remoteProfileVersion=version;
+      changed=true;
+    }
+    if(changed)saveContacts(contacts);
+    renderContacts?.();
+    wsAudit('profile_received_pending',{from:pid,version});
+    return;
+  }
+  if(!c){c={peerId:pid,peerName:pid,avatar:'👤',lastMsg:null,lastMsgTime:null,unread:0};chats.push(c);}
+  lsSet(_remoteProfileKey(pid),p);
   c.remoteProfileVersion=version;
   const remoteName=String(p.name||'').trim();
   const remoteAvatar=(p.avatar&&p.avatar!=='👤')?String(p.avatar):'';
@@ -3018,9 +3041,8 @@ async function onWS(msg){
 async function decryptAndStore(from,payload,key){try{const buf=typeof payload==='string'?base64ToArrayBuffer(payload):new Uint8Array(payload).buffer;const pt=DEC.decode(await decData(buf,key));await handleEnvelope(from,JSON.parse(pt));}catch(e){console.warn('decrypt fail',e);}}
 
 async function handleEnvelope(from,env){
-  if(env.profile)await applyRemoteProfile(from,env.profile);
+  if(env.profile)await applyRemoteProfile(from,env.profile,env.type!=='profile-update');
   if(env.type==='profile-update'){
-    await applyRemoteProfile(from,env.profile);
     return;
   }
   if(env.type==='sticker'){
@@ -4702,7 +4724,7 @@ let _openChatAfterSave=false;
 window.openAddContact=()=>{$('newContactId').value='';$('addContactModal').classList.add('open');setTimeout(()=>$('newContactId').focus(),300);};
 window.closeAddContact=()=>{$('addContactModal').classList.remove('open');_openChatAfterSave=false;};
 window.closeAddContactOverlay=e=>{if(e.target===$('addContactModal'))closeAddContact();};
-window.saveContact=async()=>{const id=$('newContactId').value.trim().toLowerCase();if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}_resetProfileSyncState(id);contacts.push({id,name:'',nameSource:'profile',added:Date.now(),avatar:null,avatarSource:'profile'});saveContacts(contacts);_queueProfileSync(id);if(wsUp)await _drainOutbox().catch(()=>{});renderContacts();_sendPresenceSubscriptions();toast('Контакт добавлен');closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;await getOrCreateChat(id,null,null);await renderChatList();openChatById(id);}};
+window.saveContact=async()=>{const id=$('newContactId').value.trim().toLowerCase();if(!id){toast('Введите ID','err');return;}if(id===MY_ID){toast('Нельзя добавить себя','err');return;}const contacts=loadContacts();if(contacts.find(c=>c.id===id)){toast('Такой ID уже есть','err');return;}_resetProfileSyncState(id);contacts.push({id,name:'',nameSource:'profile',added:Date.now(),avatar:null,avatarSource:'profile'});saveContacts(contacts);const pending=lsGet(_remoteProfileKey(id),null);if(pending)await applyRemoteProfile(id,pending,false);_queueProfileSync(id);if(wsUp)await _drainOutbox().catch(()=>{});renderContacts();_sendPresenceSubscriptions();toast('Контакт добавлен');closeAddContact();if(_openChatAfterSave){_openChatAfterSave=false;const ct=loadContacts().find(c=>c.id===id);await getOrCreateChat(id,ct?.name,ct?.avatar);await renderChatList();openChatById(id);}};
 
 // ── SCREENS ──
 let currentScreen='scr-home';
