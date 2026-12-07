@@ -2874,6 +2874,13 @@ async function onWS(msg){
         // msg-delivered на этот ACK, поэтому на отправителе остаётся одна галочка.
         _ackEventNow(eventId);
         if(eventId && eventId > lsGet('bc_last_event_id', 0)) lsSet('bc_last_event_id', eventId);
+        // Если чат уже был открыт до прихода сообщения, одного входа в чат
+        // больше не будет. Отправляем read-receipt после сохранения нового
+        // сообщения — в том числе для файлов, голосовых и видео, без ожидания
+        // скачивания или воспроизведения вложения.
+        if(activePid===from && currentScreen==='scr-chat'){
+          setTimeout(()=>_sendChatReadReceipt(from).catch(()=>{}),0);
+        }
       }catch(e){
         console.warn('decrypt fail',e);
         // НЕ обновляем bc_last_event_id если расшифровка не удалась — сервер повторит отправку
