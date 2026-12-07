@@ -1231,7 +1231,7 @@ setInterval(() => { if (wsUp) _drainOutbox().catch(() => {}); }, 5000);
 // ── ОПТИМИЗАЦИЯ 5: wsSend с буферизацией ────────────────────────────────────
 // Критические пакеты не дропаются при недоступном WS, а буферизуются.
 window._wsSendBuffer = window._wsSendBuffer || [];
-const _WS_BUFFER_TYPES = new Set(['chat-read','voice-listened','vn-watched']);
+const _WS_BUFFER_TYPES = new Set(['chat-read','voice-listened','vn-watched','ack-msg']);
 const _WS_BUFFER_MAX = 100;
 
 // ── ОПТИМИЗАЦИЯ 9: Индикатор «ожидает отправки» ─────────────────────────────
@@ -2515,18 +2515,17 @@ async function handleFileRef(from,env){
 // ── WS ──
 async function registerPushNotifications(){if(!window.OneSignal)return;try{const granted=await OneSignal.Notifications.requestPermission();if(granted){const pid=await OneSignal.User.getOnesignalId();if(pid)wsSend({type:'register-push',playerId:pid});}}catch(e){}}
 
-async function markDelivered(msgId,peerId,isExplicitFileDelivered){
+async function markDelivered(msgId,peerId,isReadReceipt){
   if(!peerId) return;
   await withChatLock(peerId, async()=>{
     const msgs = await loadMsgs(peerId);
     const m = msgs.find(m=>m.id===msgId);
     if(m && !m.delivered){
-      // ИСПРАВЛЕНИЕ: Файлы и видео-кружки помечаются доставленными (✔✔)
-      // ТОЛЬКО через явный сигнал 'file-delivered' от получателя.
-      // Игнорируем для них системный 'msg-delivered' от сервера (который
-      // срабатывает сразу при попадании сообщения в очередь сервера).
-      const isAttachment = m.file || m.videoNote || m.media;
-      if(isAttachment && !isExplicitFileDelivered) return;
+      // Для обычного серверного msg-delivered вложения не считаем прочитанными.
+      // Исключение — явный read-receipt из открытого чата (isReadReceipt).
+  // Так две галочки для медиа означают «увидено в чате», а не «скачано».
+      const isAttachment = m.file || m.videoNote || m.media || m.voice;
+      if(isAttachment && !isReadReceipt) return;
 
       m.delivered = true;
       // ФИКС: снимаем _pending при доставке (часики → ✔✔)
@@ -2843,15 +2842,17 @@ async function onWS(msg){
       if(fdFileId && fdPeerId){
         _fileSentToPeer.delete(fdFileId); // чистим Map
         try{const _sftp=lsGet('_fileSentToPeer',{});delete _sftp[fdFileId];lsSet('_fileSentToPeer',_sftp);}catch(e){}
-        await markDelivered(fdFileId, fdPeerId, true);
+        // Скачивание — отдельное состояние и больше не меняет галочки.
+        // ✔✔ выставляются через chat-read, когда файл увиден в открытом чате.
+        wsAudit('file_downloaded_received',{fileId:fdFileId,by:fdPeerId});
       }
       if(eventId) wsSend({type:'ack-event',eventId});
       break;
     }
     case 'incoming-msg':{
       const from=(msg.from||'').toLowerCase();
-      // Подтверждение «доставлено» отправляем СРАЗУ после успешного сохранения
-      // (ниже). Прочитано — отдельным ack-msg, когда пользователь откроет чат.
+      // После расшифровки подтверждаем только приём durable-события.
+      // Read-receipt отправляется отдельно при открытии самого чата.
       if(isContactBlocked(from)){
         // Событие всё равно подтверждаем, чтобы сервер не держал его в очереди.
         _ackEventNow(eventId);
@@ -2869,11 +2870,9 @@ async function onWS(msg){
         const buf=typeof msg.payload==='string'?base64ToArrayBuffer(msg.payload):new Uint8Array(msg.payload).buffer;
         const pt=DEC.decode(await decData(buf,key));
         await handleEnvelope(from,JSON.parse(pt));
-        // Доставлено на устройство — подтверждаем событие сразу (очередь сервера
-        // очищается, повторов не будет). Прочтение уйдёт отдельно.
+        // Подтверждаем только обработку durable-события. Сервер больше не создаёт
+        // msg-delivered на этот ACK, поэтому на отправителе остаётся одна галочка.
         _ackEventNow(eventId);
-        _queuePendingAck(from,msg.msgId,null);
-        if(activePid===from&&currentScreen==='scr-chat')_flushPendingAcks(from);
         if(eventId && eventId > lsGet('bc_last_event_id', 0)) lsSet('bc_last_event_id', eventId);
       }catch(e){
         console.warn('decrypt fail',e);
@@ -3088,6 +3087,7 @@ async function handleEnvelope(from,env){
       for(const mid of env.msgIds){
         await markDelivered(mid, from, true);
       }
+      wsAudit('msg_read_confirmed_local',{from,msgIds:env.msgIds.slice(0,100),count:env.msgIds.length});
     }
   }else if(env.type==='pin-msg'){
     await handleInPinMsg(from,env);
@@ -3122,11 +3122,11 @@ async function _sendChatReadReceipt(pid){
   // Собираем ID всех НЕ прочитанных входящих сообщений от этого пира
   const msgs = await loadMsgs(pid);
   // Отправляем один envelope со списком msgId входящих сообщений
-  // Собеседник пометит их как delivered (✔✔ у него)
-  // ИСПРАВЛЕНИЕ: исключаем файлы и видео-кружки, которые ещё не скачаны (fileAvailable / _vnPending).
-  // Для них ✔✔ ставится только через file-delivered — после реального скачивания файла получателем.
+  // Собеседник пометит их как прочитанные (✔✔ у отправителя). В список
+  // входят и медиа/файлы: для галочек достаточно увидеть сообщение в чате,
+  // скачивание, прослушивание и просмотр остаются отдельными действиями.
   const unreadIds = msgs
-    .filter(m => m.type==='recv' && !m._readReceiptSent && !m.fileAvailable && !(m.videoNote && m._vnPending))
+    .filter(m => m.type==='recv' && !m._readReceiptSent)
     .map(m => m.id);
   if(!unreadIds.length) return;
   try{
@@ -3135,6 +3135,13 @@ async function _sendChatReadReceipt(pid){
     })), key);
     if(!wsUp) return;
     wsSend({type:'send-msg', target:pid, msgId:uid(), payload:payloadToB64(enc)});
+    wsAudit('chat_read_sent',{to:pid,count:unreadIds.length,msgIds:unreadIds.slice(0,100)});
+    // Этот ACK отправляется только после открытия чата. До этого момента
+    // обычный incoming-msg подтверждается лишь как принятое durable-событие.
+    for(const mid of unreadIds){
+      const ackSent = wsSend({type:'ack-msg',msgId:mid})===true;
+      wsAudit(ackSent?'ack_msg_sent':'ack_msg_queued',{to:pid,msgId:mid});
+    }
     // Помечаем как отправленные ТОЛЬКО после успешной отправки в живой WS.
     await withChatLock(pid, async()=>{
       const m2 = await loadMsgs(pid);
