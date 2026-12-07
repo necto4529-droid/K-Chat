@@ -836,6 +836,14 @@ async function sendProfileUpdate(pid){
   wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc)});
   wsAudit('profile_update_sent',{to:pid,version:getMyProfile().version});return true;
 }
+function _queueProfileSync(pid){
+  if(!pid||pid===MY_ID)return;
+  // Один стабильный ID на контакт: повторная постановка не создаёт дубли,
+  // но запись переживает офлайн, перезапуск и отсутствие ключа.
+  _outboxPush({type:'profile-update',peerId:pid,msgId:`profile-sync-${pid}`,ts:Date.now(),nextTry:0,attempts:0});
+  _outboxDrainSoon();
+  wsAudit('profile_sync_queued',{to:pid,version:getMyProfile().version});
+}
 // Профиль должен синхронизироваться не только в первом сообщении.
 // Локальный флаг первого сообщения мог остаться от старой версии клиента,
 // поэтому после каждого нового WS-сеанса отправляем небольшой зашифрованный
@@ -846,12 +854,11 @@ async function _syncProfilesAfterConnect(){
   const ids=[...new Set(loadContacts().map(c=>c?.id).filter(id=>id&&id!==MY_ID).concat(activePid&&activePid!==MY_ID?[activePid]:[]))];
   for(const pid of ids){
     if(!wsUp)break;
-    let sent=false;
-    for(let attempt=0;attempt<3&&!sent;attempt++){
-      sent=await sendProfileUpdate(pid).catch(()=>false);
-      if(!sent&&attempt<2)await new Promise(r=>setTimeout(r,700));
-    }
+    // Сначала durable-запись, затем обычный drain. Даже если WS оборвётся
+    // сразу после отправки, запись останется до msg-accepted от сервера.
+    _queueProfileSync(pid);
   }
+  _outboxDrainSoon();
 }
 // ── CHATS: IDB 'meta' — основное хранилище; localStorage — backup ──
 // ВАЖНО: раньше чаты хранились ТОЛЬКО в localStorage → терялись при очистке браузера.
@@ -1243,7 +1250,7 @@ async function _sendOutboxItem(item) {
   // Профиль добавляется только в первое исходящее envelope для этого чата,
   // чтобы аватар не увеличивал каждое последующее сообщение.
   const profileMark=`bc_profile_sent_${pid}`;
-  if(!lsGet(profileMark,false)) env.profile=_profileForEnvelope();
+  if(item.profileIncluded||!lsGet(profileMark,false)) env.profile=_profileForEnvelope();
 
   const enc = await encData(ENC.encode(JSON.stringify(env)), key);
   const payload=payloadToB64(enc);
@@ -1259,7 +1266,10 @@ async function _sendOutboxItem(item) {
     return false;
   }
   wsSend(outgoing);
-  if(env.profile)lsSet(profileMark,true);
+  // Фиксируем факт вложения в самой durable-записи. Если сокет оборвётся,
+  // повторная попытка всё равно сохранит профиль; глобальный маркер ставится
+  // только после msg-accepted ниже.
+  if(env.profile)_outboxPatch(item.msgId,{profileIncluded:true});
   return true;
 }
 
@@ -1312,6 +1322,7 @@ function _onMsgAccepted(msgId) {
   const item = _outboxLoad().find(x => x.msgId === msgId);
   wsAudit('msg_accepted',{msgId});
   if (!item) return;
+  if(item.profileIncluded)lsSet(`bc_profile_sent_${item.peerId}`,true);
   _outboxRemove(msgId);
   _markMsgSent(item.peerId, msgId);
   if (item.nextTry) _outboxPatch(msgId, { nextTry: 0 });
@@ -2864,6 +2875,7 @@ async function onWS(msg){
       const waiter=_publicKeyWaiters.get(peerId);
       if(waiter){clearTimeout(waiter.timer);_publicKeyWaiters.delete(peerId);waiter.resolve(msg.publicKey?{publicKey:msg.publicKey,keyVersion:msg.keyVersion||1}:null);}
       wsAudit('public_key_received',{peerId,keyVersion:msg.keyVersion||null,available:!!msg.publicKey});
+      if(msg.publicKey)setTimeout(()=>_drainOutbox().catch(()=>{}),0);
       break;
     }
     case 'presence':setOnline(msg.peerId.toLowerCase(),!!msg.online,true,msg.lastSeen,msg.now);break;
@@ -3750,9 +3762,7 @@ function openProfileModal(){
       _refreshProfileSettingsCard();renderChatList();modal.classList.remove('open');toast('Профиль сохранён ✓');
       for(const c of chats){
         if(c.peerId===MY_ID)continue;
-        sendProfileUpdate(c.peerId).then(ok=>{
-          if(!ok)_outboxPush({type:'profile-update',peerId:c.peerId,msgId:uid(),ts:Date.now(),nextTry:0,attempts:0});
-        }).catch(()=>{_outboxPush({type:'profile-update',peerId:c.peerId,msgId:uid(),ts:Date.now(),nextTry:0,attempts:0});});
+        _queueProfileSync(c.peerId);
       }
     };
   }
