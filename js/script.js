@@ -765,6 +765,18 @@ const saveContacts=a=>lsSet('bc_contacts',a);
 // Профиль хранится только на устройствах. В сеть он попадает только внутри
 // уже зашифрованного chat-envelope или зашифрованных метаданных файла.
 const PROFILE_KEY='bc_my_profile_v1';
+// В старых версиях profile-update ошибочно выставлял этот маркер до первого
+// обычного сообщения. Однократно сбрасываем только служебные маркеры, чтобы
+// уже существующие устройства тоже отправили профиль в первом сообщении.
+try{
+  if(localStorage.getItem('bc_profile_marker_migration_v2')!=='1'){
+    for(let i=localStorage.length-1;i>=0;i--){
+      const k=localStorage.key(i);
+      if(k&&k.startsWith('bc_profile_sent_'))localStorage.removeItem(k);
+    }
+    localStorage.setItem('bc_profile_marker_migration_v2','1');
+  }
+}catch(e){}
 function getMyProfile(){
   const p=lsGet(PROFILE_KEY,{name:'',avatar:'👤',version:1});
   return {name:String(p?.name||'').trim().slice(0,80),avatar:String(p?.avatar||'👤'),version:Number(p?.version||1)};
@@ -1345,7 +1357,10 @@ function _onMsgAccepted(msgId) {
   const item = _outboxLoad().find(x => x.msgId === msgId);
   wsAudit('msg_accepted',{msgId});
   if (!item) return;
-  if(item.profileIncluded)lsSet(`bc_profile_sent_${item.peerId}`,true);
+  // Служебный profile-update мог прийти получателю до первого обычного
+  // сообщения и не создавать чат. Поэтому он не должен выставлять маркер,
+  // иначе первое сообщение создаст чат только с ID без имени и аватарки.
+  if(item.profileIncluded&&item.type!=='profile-update')lsSet(`bc_profile_sent_${item.peerId}`,true);
   _outboxRemove(msgId);
   _markMsgSent(item.peerId, msgId);
   if (item.nextTry) _outboxPatch(msgId, { nextTry: 0 });
