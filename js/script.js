@@ -760,6 +760,63 @@ async function _blobToObjectURL(blobId,mimeType){
 }
 const loadContacts=()=>lsGet('bc_contacts',[]);
 const saveContacts=a=>lsSet('bc_contacts',a);
+
+// ── ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ ───────────────────────────────────────────────────
+// Профиль хранится только на устройствах. В сеть он попадает только внутри
+// уже зашифрованного chat-envelope или зашифрованных метаданных файла.
+const PROFILE_KEY='bc_my_profile_v1';
+function getMyProfile(){
+  const p=lsGet(PROFILE_KEY,{name:'',avatar:'👤',version:1});
+  return {name:String(p?.name||'').trim().slice(0,80),avatar:String(p?.avatar||'👤'),version:Number(p?.version||1)};
+}
+function avatarMarkup(value,extraClass=''){
+  const v=String(value||'👤');
+  if(/^data:image\/(png|jpe?g|webp);base64,/i.test(v)){
+    return `<img class="${extraClass}" src="${v}" alt="" draggable="false">`;
+  }
+  return esc(v.slice(0,8));
+}
+function _validRemoteProfile(p){
+  return !!p && typeof p==='object' && (typeof p.name==='string'||typeof p.avatar==='string') &&
+    String(p.name||'').length<=80 && String(p.avatar||'').length<=180000;
+}
+async function applyRemoteProfile(pid,p){
+  if(!pid||pid===MY_ID||!_validRemoteProfile(p))return;
+  const contacts=loadContacts();
+  const contact=contacts.find(c=>c.id===pid);
+  const chats=await loadChats();
+  let c=chats.find(x=>x.peerId===pid);
+  if(!c){c={peerId:pid,peerName:pid,avatar:'👤',lastMsg:null,lastMsgTime:null,unread:0};chats.push(c);}
+  const version=Number(p.version||1);
+  if(Number(c.remoteProfileVersion||0)>version)return;
+  c.remoteProfileVersion=version;
+  if(p.name)c.remoteName=String(p.name).trim();
+  if(p.avatar)c.remoteAvatar=String(p.avatar);
+  // Ручное имя чата и имя контакта всегда имеют приоритет над профилем.
+  if(!c.nameSource||c.nameSource==='profile'){
+    if(!contact?.name && p.name){c.peerName=String(p.name).trim();c.nameSource='profile';}
+  }
+  if(!c.avatarSource||c.avatarSource==='profile'){
+    if(!contact?.avatar && p.avatar){c.avatar=p.avatar;c.avatarSource='profile';}
+  }
+  await saveChats(chats);renderChatList().catch(()=>{});
+  if(activePid===pid&&currentScreen==='scr-chat'){
+    const n=$('peerName');if(n)n.textContent=c.peerName||pid;
+    const a=$('chatHeaderAvatar');if(a)a.innerHTML=avatarMarkup(c.avatar||'👤');
+  }
+  wsAudit('profile_received',{from:pid,version});
+}
+function _profileForEnvelope(){
+  const p=getMyProfile();
+  return {name:p.name,avatar:p.avatar,version:p.version};
+}
+async function sendProfileUpdate(pid){
+  if(!pid||pid===MY_ID||!wsUp)return false;
+  const key=keyCache[pid]||await getKey(pid);if(!key)return false;
+  const enc=await encData(ENC.encode(JSON.stringify({type:'profile-update',profile:_profileForEnvelope(),ts:Date.now()})),key);
+  wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc)});
+  wsAudit('profile_update_sent',{to:pid,version:getMyProfile().version});return true;
+}
 // ── CHATS: IDB 'meta' — основное хранилище; localStorage — backup ──
 // ВАЖНО: раньше чаты хранились ТОЛЬКО в localStorage → терялись при очистке браузера.
 // Теперь IDB — главное, ls — быстрый кэш для первого рендера.
@@ -1120,7 +1177,9 @@ async function _sendOutboxItem(item) {
   if (!key) return false;
 
   let env = null;
-  if (item.type === 'voice') {
+  if(item.type==='profile-update'){
+    env={type:'profile-update',profile:_profileForEnvelope(),ts:item.ts||Date.now()};
+  } else if (item.type === 'voice') {
     const buf = item.voiceBlobId ? await loadBlob(item.voiceBlobId) : null;
     if (!buf) return false;
     const dataURL = await _blobToDataURL(buf, 'audio/webm');
@@ -1145,6 +1204,11 @@ async function _sendOutboxItem(item) {
     env = { type: 'msg', id: item.msgId, text: item.text || '', ts: item.ts, replyTo: item.replyTo || null, forwarded: false };
   }
 
+  // Профиль добавляется только в первое исходящее envelope для этого чата,
+  // чтобы аватар не увеличивал каждое последующее сообщение.
+  const profileMark=`bc_profile_sent_${pid}`;
+  if(!lsGet(profileMark,false)) env.profile=_profileForEnvelope();
+
   const enc = await encData(ENC.encode(JSON.stringify(env)), key);
   const payload=payloadToB64(enc);
   const outgoing={type:'send-msg',target:pid,msgId:item.msgId,payload};
@@ -1159,6 +1223,7 @@ async function _sendOutboxItem(item) {
     return false;
   }
   wsSend(outgoing);
+  if(env.profile)lsSet(profileMark,true);
   return true;
 }
 
@@ -1752,7 +1817,8 @@ function _fileMetaFields(meta,fallback){
     photo:!!(meta&&meta.a==='photo'),
     waveform:Array.isArray(meta&&meta.w)?meta.w:[],
     durSec:Number(meta&&meta.d)||0,
-    replyTo:(meta&&meta.r)||f.replyTo||null
+    replyTo:(meta&&meta.r)||f.replyTo||null,
+    profile:(meta&&meta.p)||null
   };
 }
 
@@ -1923,6 +1989,7 @@ async function uploadFileToServer(item){
       v:(item.videoNote||item.fileInfo?.isVideoNote)?1:0,
       a:isVoice?'voice':(isPhoto?'photo':''),w:isVoice?(item.waveform||[]):[],
       d:item.duration||item.fileInfo?.durSec||0,r:item.replyTo||null
+      ,p:_profileForEnvelope()
     });
     _outboxPatch(fileId,{metaName});
   }
@@ -2295,6 +2362,7 @@ async function handleFileAvailable(msg){
   }
 
   const f=_fileMetaFields(meta,{name:rawName,mime:msg.mimeType,caption:msg.caption,thumb:msg.thumb});
+  if(f.profile)await applyRemoteProfile(senderId,f.profile);
   if(!meta&&rawName.startsWith(VN_FILE_PREFIX)){
     f.vnote=true;f.mime=msg.mimeType||'video/webm';
     try{const legacy=JSON.parse(msg.caption||'{}');f.durSec=legacy.durSec||0;f.replyTo=legacy.replyTo||null;}catch(e){}
@@ -2898,6 +2966,11 @@ async function onWS(msg){
 async function decryptAndStore(from,payload,key){try{const buf=typeof payload==='string'?base64ToArrayBuffer(payload):new Uint8Array(payload).buffer;const pt=DEC.decode(await decData(buf,key));await handleEnvelope(from,JSON.parse(pt));}catch(e){console.warn('decrypt fail',e);}}
 
 async function handleEnvelope(from,env){
+  if(env.profile)await applyRemoteProfile(from,env.profile);
+  if(env.type==='profile-update'){
+    await applyRemoteProfile(from,env.profile);
+    return;
+  }
   if(env.type==='sticker'){
     const m={id:env.id,sticker:env.sticker,type:'recv',time:new Date(env.ts||Date.now()).toISOString(),reactions:{},edited:false,replyTo:env.replyTo||null,delivered:true,forwarded:false};
     const ct=loadContacts().find(co=>co.id===from);
@@ -3408,7 +3481,7 @@ function updateSendBtn(){
 }
 
 // ── CHATS ──
-async function getOrCreateChat(pid,peerName,avatar){let chats=await loadChats();let c=chats.find(c=>c.peerId===pid);if(!c){c={peerId:pid,peerName:peerName||(pid===MY_ID?'⭐ Избранное':pid),avatar:avatar||(pid===MY_ID?'⭐':'👤'),lastMsg:null,lastMsgTime:null,unread:0};chats.push(c);}else{if(peerName)c.peerName=peerName;if(avatar)c.avatar=avatar;}await saveChats(chats);return c;}
+async function getOrCreateChat(pid,peerName,avatar){let chats=await loadChats();let c=chats.find(c=>c.peerId===pid);if(!c){c={peerId:pid,peerName:peerName||(pid===MY_ID?'⭐ Избранное':pid),avatar:avatar||(pid===MY_ID?'⭐':'👤'),nameSource:peerName?'contact':'id',avatarSource:avatar?'contact':'default',lastMsg:null,lastMsgTime:null,unread:0};chats.push(c);}else{if(peerName&&c.nameSource!=='manual'){c.peerName=peerName;c.nameSource='contact';}if(avatar&&c.avatarSource!=='manual'){c.avatar=avatar;c.avatarSource='contact';}}await saveChats(chats);return c;}
 async function updateChat(pid,upd){let c=await loadChats();const i=c.findIndex(x=>x.peerId===pid);if(i!==-1){c[i]={...c[i],...upd};await saveChats(c);}renderChatList();}
 async function deleteChatData(pid){await saveChats((await loadChats()).filter(c=>c.peerId!==pid));renderChatList();}
 window.clearAllData=()=>{ showConfirm({icon:'<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21\" /> <path d=\"m5.082 11.09 8.828 8.828\" /> </svg>',title:'Стереть все данные?',text:'Все чаты, история, контакты и ключи шифрования будут удалены навсегда.',yesLabel:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21" /> <path d="m5.082 11.09 8.828 8.828" /> </svg> Да, стереть всё',onYes:()=>{_chatsCache=null;localStorage.clear();indexedDB.deleteDatabase(DB_NAME);setTimeout(()=>location.reload(),200);}});};
@@ -3591,6 +3664,63 @@ function showConfirm({icon='<svg class="lucide-icon lucide" xmlns="http://www.w3
 // ══════════════════════════════════════════════════════
 // ── SETTINGS MODAL ──
 // ══════════════════════════════════════════════════════
+function _resizeProfileAvatar(file){
+  return new Promise((resolve,reject)=>{
+    if(!file||!file.type.startsWith('image/'))return reject(new Error('Выберите изображение'));
+    const r=new FileReader();r.onerror=reject;r.onload=()=>{
+      const img=new Image();img.onerror=reject;img.onload=()=>{
+        const size=480,scale=Math.min(1,size/Math.max(img.width,img.height));
+        const w=Math.max(1,Math.round(img.width*scale)),h=Math.max(1,Math.round(img.height*scale));
+        const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);
+        resolve(c.toDataURL('image/jpeg',.82));
+      };img.src=r.result;
+    };r.readAsDataURL(file);
+  });
+}
+function _refreshProfileSettingsCard(){
+  const p=getMyProfile(),name=$('settingsProfileName'),av=$('settingsProfileAvatar');
+  if(name)name.textContent=p.name||'Профиль не заполнен';
+  if(av)av.innerHTML=avatarMarkup(p.avatar||'👤');
+}
+function openProfileModal(){
+  let modal=$('profileModal');
+  if(!modal){
+    modal=document.createElement('div');modal.id='profileModal';modal.className='modal-overlay';
+    modal.innerHTML=`<div class="profile-sheet">
+      <div class="modal-handle"></div><div class="profile-topbar"><button class="back-btn" id="profileBackBtn">‹</button><div class="bar-title">Мой профиль</div></div>
+      <div class="profile-editor">
+        <label class="profile-avatar-edit" for="profileAvatarInput"><div id="profileAvatarPreview">👤</div><span>Изменить</span></label>
+        <input id="profileAvatarInput" type="file" accept="image/*" hidden>
+        <div class="profile-hint">Аватар сжимается до 480×480 и хранится на устройствах</div>
+        <label class="section-label" for="profileNameInput">Имя</label><input class="input" id="profileNameInput" maxlength="80" placeholder="Как вас будут видеть собеседники" autocomplete="name">
+        <div class="profile-id-card"><div><div class="section-label">Мой ID</div><code id="profileMyId"></code></div><button class="settings-copy-pill" id="profileCopyId">Копировать</button></div>
+        <button class="btn" id="profileSaveBtn">Сохранить профиль</button>
+      </div></div>`;
+    document.body.appendChild(modal);
+    $('profileBackBtn').onclick=()=>modal.classList.remove('open');
+    modal.addEventListener('click',e=>{if(e.target===modal)modal.classList.remove('open');});
+    $('profileAvatarInput').onchange=async e=>{try{$('profileAvatarPreview').innerHTML=avatarMarkup(await _resizeProfileAvatar(e.target.files[0]));$('profileAvatarPreview').dataset.avatar=$('profileAvatarPreview').querySelector('img')?.src||'';}catch(err){toast(err.message||'Не удалось обработать аватар','err');}};
+    $('profileCopyId').onclick=()=>copyToClipboard(MY_ID).then(()=>toast('ID скопирован ✓'));
+    $('profileSaveBtn').onclick=async()=>{
+      const p=getMyProfile(),name=$('profileNameInput').value.trim();
+      const img=$('profileAvatarPreview').dataset.avatar||p.avatar||'👤';
+      if(!name){toast('Введите имя','err');return;}
+      const next={name,avatar:img,version:(p.version||0)+1};lsSet(PROFILE_KEY,next);
+      const chats=await loadChats();for(const c of chats)lsSet(`bc_profile_sent_${c.peerId}`,false);
+      _refreshProfileSettingsCard();renderChatList();modal.classList.remove('open');toast('Профиль сохранён ✓');
+      for(const c of chats){
+        if(c.peerId===MY_ID)continue;
+        sendProfileUpdate(c.peerId).then(ok=>{
+          if(!ok)_outboxPush({type:'profile-update',peerId:c.peerId,msgId:uid(),ts:Date.now(),nextTry:0,attempts:0});
+        }).catch(()=>{_outboxPush({type:'profile-update',peerId:c.peerId,msgId:uid(),ts:Date.now(),nextTry:0,attempts:0});});
+      }
+    };
+  }
+  const p=getMyProfile();$('profileNameInput').value=p.name||'';$('profileMyId').textContent=MY_ID;
+  $('profileAvatarPreview').innerHTML=avatarMarkup(p.avatar||'👤');$('profileAvatarPreview').dataset.avatar=/^data:image\//.test(p.avatar||'')?p.avatar:'';
+  modal.classList.add('open');
+}
+window.openProfileModal=openProfileModal;
 function openSettingsModal(){
   let modal = document.getElementById('settingsModal');
   if(!modal){
@@ -3608,14 +3738,15 @@ function openSettingsModal(){
           <span class="settings-hdr-title">Настройки</span>
         </div>
 
-        <!-- Мой ID -->
+        <!-- Мой профиль -->
         <div class="settings-sec">
-          <div class="settings-sec-label">Мой ID</div>
-          <div class="settings-card">
-            <div class="settings-id-row">
-              <span class="settings-id-val" id="settingsMyId">${MY_ID}</span>
-              <div class="settings-copy-pill" id="settingsCopyPill"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <rect width="8" height="4" x="8" y="2" rx="1" ry="1" /> <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /> </svg> Копировать</div>
+          <div class="settings-card settings-profile-open" id="settingsProfileOpen">
+            <div class="settings-profile-avatar" id="settingsProfileAvatar">👤</div>
+            <div class="settings-profile-info">
+              <div class="settings-profile-name" id="settingsProfileName">Профиль не заполнен</div>
+              <div class="settings-profile-sub">Имя, аватар и мой ID</div>
             </div>
+            <span class="settings-profile-chevron">›</span>
           </div>
         </div>
 
@@ -3750,9 +3881,9 @@ function openSettingsModal(){
     document.body.appendChild(modal);
   }
 
-  // Обновляем ID
-  const idEl = document.getElementById('settingsMyId');
-  if(idEl) idEl.textContent = MY_ID;
+  _refreshProfileSettingsCard();
+  const profileOpen=document.getElementById('settingsProfileOpen');
+  if(profileOpen)profileOpen.onclick=openProfileModal;
 
   const auditCount=document.getElementById('wsAuditCount');
   if(auditCount)auditCount.textContent=String(lsGet(WS_AUDIT_KEY,[]).length);
@@ -4261,6 +4392,19 @@ async function unpinChat(pid){
   toast('Чат откреплён');
 }
 
+async function renameChat(pid){
+  const chats=await loadChats(),c=chats.find(x=>x.peerId===pid);if(!c)return;
+  let modal=$('chatRenameModal');
+  if(!modal){
+    modal=document.createElement('div');modal.id='chatRenameModal';modal.className='modal-overlay';
+    modal.innerHTML='<div class="modal"><div class="modal-handle"></div><div class="modal-title">Переименовать чат</div><div class="section-label">Новое название</div><input class="input" id="chatRenameInput" maxlength="80" autocomplete="off"><button class="btn" id="chatRenameSave">Сохранить</button><button class="btn btn-ghost" id="chatRenameCancel" style="margin-top:0">Отмена</button></div>';
+    document.body.appendChild(modal);modal.addEventListener('click',e=>{if(e.target===modal)modal.classList.remove('open');});
+  }
+  const input=$('chatRenameInput');input.value=c.peerName||pid;modal.classList.add('open');setTimeout(()=>{input.focus();input.select();},120);
+  $('chatRenameCancel').onclick=()=>modal.classList.remove('open');
+  $('chatRenameSave').onclick=async()=>{const name=input.value.trim().slice(0,80);if(!name){toast('Название не может быть пустым','err');return;}c.peerName=name;c.nameSource='manual';await saveChats(chats);renderChatList();if(activePid===pid){const n=$('peerName');if(n)n.textContent=name;}wsAudit('chat_name_changed_local',{peerId:pid});modal.classList.remove('open');toast('Название чата изменено');};
+}
+
 // ── Контекстное меню чата на главном экране ──
 async function showChatCtx(pid,tx,ty){
   const chats=await loadChats();
@@ -4299,6 +4443,7 @@ async function showChatCtx(pid,tx,ty){
     }
     renderChatList();
   });
+  add('<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>','Переименовать',()=>{closeAll();renameChat(pid);});
   // Заблокировать / Разблокировать
   if(pid!==MY_ID){
     if(isBlocked){
@@ -4425,7 +4570,7 @@ async function renderChatList(){
       ?'<span class="chat-badge">'+c.unread+'</span>'
       :(c.marked?'<span class="chat-badge dot"></span>':'');
     let _hh=0;const _hs=String(c.peerId||c.peerName||'');for(let i=0;i<_hs.length;i++)_hh=(_hh*31+_hs.charCodeAt(i))>>>0;
-    item.innerHTML='<div class="chat-avatar" style="--av:'+(_hh%360)+'">'+c.avatar+'<span class="presence-dot'+(on?' online':'')+'"></span></div>'
+    item.innerHTML='<div class="chat-avatar" style="--av:'+(_hh%360)+'">'+avatarMarkup(c.avatar||'👤')+'<span class="presence-dot'+(on?' online':'')+'"></span></div>'
       +'<div class="chat-info"><div class="chat-name-row"><span class="chat-name">'+nameHtml+'</span>'+pinBadge+blockBadge+'</div>'
       +'<div class="chat-last-msg">'+lastHtml+'</div></div>'
       +'<div class="chat-meta"><span class="chat-time">'+fmtTime(c.lastMsgTime)+'</span>'+badge+'</div>';
