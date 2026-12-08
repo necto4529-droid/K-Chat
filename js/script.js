@@ -2072,13 +2072,16 @@ async function uploadFileToServer(item){
   if(!metaName){
     const isVoice=item.type==='voice';
     const isPhoto=!!item.photo||!!item.fileInfo?.isPhoto;
+    const includeProfile=isVoice||!!item.videoNote||!!item.fileInfo?.isVideoNote;
     metaName=await encryptFileMeta(key,{
       n:item.fileInfo?.name||(isVoice?'voice.webm':'Файл'),
       m:item.fileInfo?.type||(isVoice?'audio/webm':'application/octet-stream'),c:item.caption||'',t:item.thumb||'',
       v:(item.videoNote||item.fileInfo?.isVideoNote)?1:0,
       a:isVoice?'voice':(isPhoto?'photo':''),w:isVoice?(item.waveform||[]):[],
       d:item.duration||item.fileInfo?.durSec||0,r:item.replyTo||null
-      ,p:_profileForEnvelope()
+      // Профиль нужен для голосовых и видеокружков, но не для обычных
+      // файлов и видео: это уменьшает заголовок и ускоряет чанковую передачу.
+      ,...(includeProfile?{p:_profileForEnvelope()}: {})
     });
     _outboxPatch(fileId,{metaName});
   }
@@ -2931,6 +2934,12 @@ async function onWS(msg){
         _ackOk=await handleFileAvailable(msg);
       }
       if(eventId&&_ackOk){wsSend({type:'ack-event',eventId});wsAudit('file_available_ack_sent',{eventId,fileId:msg.fileId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}
+      // Если файл пришёл в уже открытый чат, повторного входа не будет.
+      // Считаем вложение увиденным сразу после сохранения placeholder в истории;
+      // скачивание файла для ✔✔ не требуется.
+      if(_ackOk&&activePid===_faFrom&&currentScreen==='scr-chat'){
+        setTimeout(()=>_sendChatReadReceipt(_faFrom).catch(()=>{}),0);
+      }
       break;
     }
     // ОПТИМИЗАЦИЯ 3+4: сервер сообщает сколько чанков уже есть — обновляем UI
