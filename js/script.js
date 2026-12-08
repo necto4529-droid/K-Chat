@@ -2891,6 +2891,8 @@ async function onWS(msg){
       if(wsUp) wsSend({type:'presence-visibility', visible: lsGet('bc_last_seen_enabled', false)});
       if(activePid) wsSend({type:'query-presence',target:activePid});
       registerPushNotifications().catch(()=>{});
+      registerMedianFcmToken().catch(()=>{});
+      setTimeout(()=>registerMedianFcmToken().catch(()=>{}),1500);
       broadcastLastSeen().catch(()=>{});
       
       // ИСПРАВЛЕНИЕ КЛИЕНТСКОГО ДУБЛЯ:
@@ -3733,6 +3735,36 @@ window.testMedianFcm=async function(){
   alert('FCM работает: токен получен.\n\n'+(copied?'Токен скопирован в буфер обмена.':'Скопируйте токен из консоли Median.')+'\n\n'+token);
   toast(copied?'FCM-токен получен и скопирован':'FCM-токен получен');
 };
+
+// Автоматическая регистрация FCM в K-Chat после авторизации WebSocket.
+// Диагностическая кнопка выше остаётся отдельной и по-прежнему показывает токен.
+async function registerMedianFcmToken(){
+  if(!IS_MEDIAN)return null;
+  const fcm=window.median&&window.median.firebaseMessaging;
+  if(!fcm)return null;
+  const call=(method,args={})=>new Promise(resolve=>{
+    try{
+      if(typeof fcm[method]!=='function'){resolve({ok:false,reason:'method-unavailable'});return;}
+      fcm[method]({...args,callback:(result)=>resolve(result||{})});
+    }catch(error){resolve({ok:false,error:String(error&&error.message||error)});}
+  });
+  try{
+    const permission=await call('requestPermission');
+    if(permission.granted!==true)return null;
+    let result=await call('register');
+    let token=typeof result.token==='string'?result.token:'';
+    if(!token){result=await call('getToken');token=typeof result.token==='string'?result.token:'';}
+    if(!token)return null;
+    if(wsUp){
+      wsSend({type:'register-fcm',token,platform:'android',app:'median'});
+      wsAudit('fcm_token_registration_sent',{length:token.length});
+    }
+    return token;
+  }catch(e){
+    wsAudit('fcm_token_registration_error',{error:String(e&&e.message||e)});
+    return null;
+  }
+}
 
 // ══════════════════════════════════════════════════════
 // ── ТЕМЫ / АКЦЕНТНЫЕ ЦВЕТА ──
