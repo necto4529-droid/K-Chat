@@ -888,7 +888,7 @@ async function sendProfileUpdate(pid){
   if(!pid||pid===MY_ID||!wsUp)return false;
   const key=keyCache[pid]||await getKey(pid);if(!key)return false;
   const enc=await encData(ENC.encode(JSON.stringify({type:'profile-update',profile:_profileForEnvelope(),ts:Date.now()})),key);
-  wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc)});
+  wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});
   wsAudit('profile_update_sent',{to:pid,version:getMyProfile().version});return true;
 }
 function _queueProfileSync(pid){
@@ -1941,7 +1941,7 @@ const _fileSentToPeer=new Map();
 // Отправка сигнала активности (ephemeral, не сохраняется)
 async function _sendActivitySignal(pid,activityType){
   const key=keyCache[pid];if(!key||!wsUp)return;
-  try{const enc=await encData(ENC.encode(JSON.stringify({type:'activity',activityType,ts:Date.now()})),key);wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),ephemeral:true});}catch(e){}
+  try{const enc=await encData(ENC.encode(JSON.stringify({type:'activity',activityType,ts:Date.now()})),key);wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),ephemeral:true,silentPush:true});}catch(e){}
 }
 
 // ── Heartbeat "выбирает стикер..." — отправляем каждые 3с пока панель открыта ──
@@ -2370,7 +2370,7 @@ async function _finalizeDownload(ft){
       const key=await getKey(ft.senderId);
       if(key){
         const enc=await encData(ENC.encode(JSON.stringify({type:'file-delivered',fileId:ft.fileId,ts:Date.now()})),key);
-        wsSend({type:'send-msg',target:ft.senderId,msgId:uid(),payload:payloadToB64(enc)});
+        wsSend({type:'send-msg',target:ft.senderId,msgId:uid(),payload:payloadToB64(enc),silentPush:true});
       }
     }
   }catch(e){}
@@ -3346,7 +3346,7 @@ async function _sendChatReadReceipt(pid){
       type:'chat-read', msgIds:unreadIds, ts:Date.now()
     })), key);
     if(!wsUp) return;
-    wsSend({type:'send-msg', target:pid, msgId:uid(), payload:payloadToB64(enc)});
+    wsSend({type:'send-msg', target:pid, msgId:uid(), payload:payloadToB64(enc), silentPush:true});
     wsAudit('chat_read_sent',{to:pid,count:unreadIds.length,msgIds:unreadIds.slice(0,100)});
     // Этот ACK отправляется только после открытия чата. До этого момента
     // обычный incoming-msg подтверждается лишь как принятое durable-событие.
@@ -5671,7 +5671,7 @@ async function toggleReaction(msgId,emoji){
   if(activePid===MY_ID)return;
   const key=keyCache[activePid];if(!key)return;
   const enc=await encData(ENC.encode(JSON.stringify({type:'reaction',msgId,emoji,ts:Date.now()})),key);
-  wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc)});
+  wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});
 }
 async function handleInReaction(from,msgId,emoji){await withChatLock(from,async()=>{const msgs=await loadMsgs(from);const m=msgs.find(m=>m.id===msgId);if(!m)return;if(!m.reactions)m.reactions={};if(!m.reactions[emoji])m.reactions[emoji]=[];const idx=m.reactions[emoji].indexOf(from);if(idx===-1)m.reactions[emoji].push(from);else m.reactions[emoji].splice(idx,1);if(!m.reactions[emoji].length)delete m.reactions[emoji];await saveMsgs(from,msgs);});if(activePid===from){const msgs=await loadMsgs(from);const m=msgs.find(m=>m.id===msgId);if(m)reRenderReactions(document.querySelector(`.msg-row[data-msgid="${msgId}"]`),m.reactions,msgId);}}
 function reRenderReactions(row,reactions,msgId){if(!row)return;const os=row.querySelector('.reactions-strip');if(os)os.remove();if(!reactions||!Object.keys(reactions).some(k=>reactions[k].length>0))return;const strip=document.createElement('div');strip.className='reactions-strip';Object.entries(reactions).filter(([,v])=>v.length>0).forEach(([em,users])=>{const chip=document.createElement('div');chip.className='reaction-chip'+(users.includes(MY_ID)?' mine':'');chip.innerHTML=`${em}<span class="rc-count">${users.length}</span>`;chip.onclick=e=>{e.stopPropagation();toggleReaction(msgId,em);};strip.appendChild(chip);});row.appendChild(strip);}
@@ -5680,7 +5680,7 @@ function reRenderReactions(row,reactions,msgId){if(!row)return;const os=row.quer
 let editId=null;
 async function startEdit(msgId){const msgs=await loadMsgs(activePid);const m=msgs.find(m=>m.id===msgId);if(!m||m.media||m.voice||m.file||m.fileAvailable)return;editId=msgId;$('editBar').classList.add('visible');$('editBarPreview').textContent=m.text;const inp=$('messageInput');inp.value=m.text;inp.focus();inp.style.height='auto';inp.style.height=Math.min(inp.scrollHeight,120)+'px';$('sendBtn').innerHTML='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M20 6 9 17l-5-5" /> </svg>';}
 window.cancelEdit=()=>{editId=null;$('editBar').classList.remove('visible');$('messageInput').value='';$('messageInput').style.height='';$('sendBtn').innerHTML='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" /> <path d="M6 12h16" /> </svg>';};
-async function commitEdit(newText){await withChatLock(activePid,async()=>{const msgs=await loadMsgs(activePid);const m=msgs.find(m=>m.id===editId);if(!m)return;m.text=newText;m.edited=true;m.editedTs=Date.now();await saveMsgs(activePid,msgs);});const row=document.querySelector(`.msg-row[data-msgid="${editId}"]`);if(row){const bt=row.querySelector('.bubble-text');if(bt){bt.innerHTML=formatText(newText);if(!bt.querySelector('.msg-edited')){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';bt.appendChild(ed);}}}await updateChat(activePid,{lastMsg:newText,lastMsgTime:Date.now()});if(activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'edit',msgId:editId,newText,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc)});}}cancelEdit();}
+async function commitEdit(newText){await withChatLock(activePid,async()=>{const msgs=await loadMsgs(activePid);const m=msgs.find(m=>m.id===editId);if(!m)return;m.text=newText;m.edited=true;m.editedTs=Date.now();await saveMsgs(activePid,msgs);});const row=document.querySelector(`.msg-row[data-msgid="${editId}"]`);if(row){const bt=row.querySelector('.bubble-text');if(bt){bt.innerHTML=formatText(newText);if(!bt.querySelector('.msg-edited')){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';bt.appendChild(ed);}}}await updateChat(activePid,{lastMsg:newText,lastMsgTime:Date.now()});if(activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'edit',msgId:editId,newText,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});}}cancelEdit();}
 async function handleInEdit(from,msgId,newText,ts){await withChatLock(from,async()=>{const msgs=await loadMsgs(from);const m=msgs.find(m=>m.id===msgId);if(!m)return;m.text=newText;m.edited=true;m.editedTs=ts||Date.now();await saveMsgs(from,msgs);});if(activePid===from){const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);if(row){const bt=row.querySelector('.bubble-text');if(bt){bt.innerHTML=formatText(newText);if(!bt.querySelector('.msg-edited')){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';bt.appendChild(ed);}}}}}
 
 // ── DELETE ──
@@ -5700,7 +5700,7 @@ function deleteMsg(msgId){
         if(_m0.voice?.blobId)deleteBlob(_m0.voice.blobId);
         if(_m0.file?.blobId)deleteBlob(_m0.file.blobId);
       }
-      await withChatLock(activePid,async()=>{const msgs=await loadMsgs(activePid);const idx=msgs.findIndex(m=>m.id===msgId);if(idx===-1)return;msgs.splice(idx,1);await saveMsgs(activePid,msgs);});const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);if(row)(row.closest('.msg-row-outer')||row).remove();const msgs=await loadMsgs(activePid);const last=msgs[msgs.length-1];await updateChat(activePid,{lastMsg:last?.text||(last?.voice?'Голосовое':last?.media?'Фото':last?.file?`${last.file.name}`:''),lastMsgTime:last?.time?new Date(last.time).getTime():null});if(activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'delete',msgId,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc)});}}
+      await withChatLock(activePid,async()=>{const msgs=await loadMsgs(activePid);const idx=msgs.findIndex(m=>m.id===msgId);if(idx===-1)return;msgs.splice(idx,1);await saveMsgs(activePid,msgs);});const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);if(row)(row.closest('.msg-row-outer')||row).remove();const msgs=await loadMsgs(activePid);const last=msgs[msgs.length-1];await updateChat(activePid,{lastMsg:last?.text||(last?.voice?'Голосовое':last?.media?'Фото':last?.file?`${last.file.name}`:''),lastMsgTime:last?.time?new Date(last.time).getTime():null});if(activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'delete',msgId,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});}}
     }
   });
 }
@@ -6038,7 +6038,7 @@ async function _sendAutoDelSignal(pid, ttl, key){
   try{
     const payload={type:'autodel-set',ttl:ttl||null,key:key||null,setBy:MY_ID,ts:Date.now()};
     const enc=await encData(ENC.encode(JSON.stringify(payload)),cryptoKey);
-    wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc)});
+    wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});
   }catch(e){}
 }
 
@@ -7140,7 +7140,7 @@ function deleteSelectedMessages(){
         newMsgs=msgs.filter(m=>!selectedMessages.has(m.id));
         await saveMsgs(pidForLock,newMsgs);
       });
-      for(const id of selectedMessages){const row=document.querySelector(`.msg-row[data-msgid="${id}"]`);if(row)(row.closest('.msg-row-outer')||row).remove();if(activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'delete',msgId:id,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc)});}}}
+      for(const id of selectedMessages){const row=document.querySelector(`.msg-row[data-msgid="${id}"]`);if(row)(row.closest('.msg-row-outer')||row).remove();if(activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'delete',msgId:id,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});}}}
       const last=newMsgs[newMsgs.length-1];await updateChat(activePid,{lastMsg:last?.text||(last?.voice?'Голосовое':last?.media?'Фото':last?.file?`${last.file.name}`:''),lastMsgTime:last?.time?new Date(last.time).getTime():null});exitSelectionMode();toast('Сообщения удалены');
     }
   });
@@ -7561,7 +7561,7 @@ async function broadcastLastSeenOff(){
     if(!key) continue;
     try{
       const enc = await encData(ENC.encode(JSON.stringify({type:'last-seen-off',v:1})), key);
-      wsSend({type:'send-msg', target:chat.peerId, msgId:uid(), payload:payloadToB64(enc)});
+      wsSend({type:'send-msg', target:chat.peerId, msgId:uid(), payload:payloadToB64(enc), silentPush:true});
     }catch(e){}
   }
 }
@@ -7581,7 +7581,7 @@ async function broadcastLastSeen(){
     if(!key) continue;
     try{
       const enc = await encData(ENC.encode(JSON.stringify({type:'last-seen',ts,v:1})), key);
-      wsSend({type:'send-msg', target:chat.peerId, msgId:uid(), payload:payloadToB64(enc)});
+      wsSend({type:'send-msg', target:chat.peerId, msgId:uid(), payload:payloadToB64(enc), silentPush:true});
     }catch(e){}
   }
 }
@@ -7707,7 +7707,7 @@ async function _sendBlockSignal(pid, isBlocked){
   if(!wsUp||!keyCache[pid])return;
   try{
     const enc=await encData(ENC.encode(JSON.stringify({type:'block-status',blocked:isBlocked,ts:Date.now()})),keyCache[pid]);
-    wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),ephemeral:true});
+    wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),ephemeral:true,silentPush:true});
   }catch(e){}
 }
 
@@ -10029,7 +10029,7 @@ async function _sendPinSignal(pid,action,msgId,preview,msgTs){
   try{
     const payload={type:'pin-msg',action,msgId,preview:preview||'',msgTs:msgTs||null,ts:Date.now()};
     const enc=await encData(ENC.encode(JSON.stringify(payload)),key);
-    wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc)});
+    wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});
   }catch(e){}
 }
 
