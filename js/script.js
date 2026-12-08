@@ -2953,6 +2953,12 @@ async function onWS(msg){
       if(w)w.resolve({});
       break;
     }
+    case 'file-header-rejected':{
+      const w=storeAckWaiters.get('hdr_'+msg.fileId);
+      if(w)w.resolve(null);
+      wsAudit('file_header_rejected',{fileId:msg.fileId,reason:msg.reason||'unknown'});
+      break;
+    }
     case 'store-chunks-ack':{
       const w=storeAckWaiters.get('chunks_'+msg.fileId);
       if(w)w.resolve(msg);
