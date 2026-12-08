@@ -581,6 +581,23 @@ async function _metaPut(key,value){
   });
 }
 
+// Единое время сообщения для сортировки. Офлайн-события могут прийти
+// позже старых событий, поэтому порядок массива нельзя определять по
+// порядку доставки/вставки в IndexedDB.
+function _messageTimeMs(m){
+  const raw=m?.time??m?.ts;
+  const n=typeof raw==='number'?raw:Date.parse(raw||'');
+  return Number.isFinite(n)?n:0;
+}
+function _sortMessagesChronologically(list){
+  return (Array.isArray(list)?list:[]).map((m,i)=>({m,i})).sort((a,b)=>{
+    const dt=_messageTimeMs(a.m)-_messageTimeMs(b.m);
+    if(dt)return dt;
+    const aid=String(a.m?.id||''),bid=String(b.m?.id||'');
+    return aid<bid?-1:aid>bid?1:a.i-b.i;
+  }).map(x=>x.m);
+}
+
 // История сообщений хранится ТОЛЬКО в IndexedDB. Раньше здесь был
 // открытый текстовый бэкап в localStorage — убран по требованиям безопасности.
 async function loadMsgs(peerId){
@@ -599,18 +616,21 @@ async function loadMsgs(peerId){
     if((!idbResult||!idbResult.length)&&legacy&&legacy.length){
       try{ await _idbPut(peerId,legacy); }catch(e){}
       localStorage.removeItem(`bc_msgs_${peerId}`);
-      return legacy;
+      return _sortMessagesChronologically(legacy);
     }
     if(legacy) localStorage.removeItem(`bc_msgs_${peerId}`);
-    return idbResult||[];
+    return _sortMessagesChronologically(idbResult||[]);
   }
   // IDB недоступен — показываем старый бэкап, чтобы не потерять данные в этот раз
-  return legacy&&legacy.length?legacy:[];
+  return _sortMessagesChronologically(legacy&&legacy.length?legacy:[]);
 }
 
 async function saveMsgs(peerId,messages){
+  // Сохраняем канонический порядок, чтобы любой следующий рендер
+  // начинался с хронологически отсортированной истории.
+  const ordered=_sortMessagesChronologically(messages);
   for(let i=0;i<3;i++){
-    try{ await _idbPut(peerId,messages); return; }catch(e){ db=null;_dbOpenPromise=null; }
+    try{ await _idbPut(peerId,ordered); return; }catch(e){ db=null;_dbOpenPromise=null; }
     if(i<2) await new Promise(r=>setTimeout(r,i===0?80:200));
   }
   console.warn('[storage] saveMsgs failed for',peerId);
@@ -6542,6 +6562,7 @@ function buildRow(m,silent=false){
   if(m.type==='system'){
     const el=buildSysMsg(m.text||'');
     el.dataset.msgid=m.id;
+    el.dataset.msgtime=String(_messageTimeMs(m));
     if(silent)el.classList.add('initial-render');
     return el;
   }
@@ -6551,7 +6572,7 @@ function buildRow(m,silent=false){
   const slot=document.createElement('div');slot.className='msg-check-slot';
   const check=document.createElement('div');check.className='msg-check';check.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M20 6 9 17l-5-5\" /> </svg>';
   slot.appendChild(check);outer.appendChild(slot);
-  const row=document.createElement('div');row.className=`msg-row ${m.type}${silent?' initial-render':''}`;row.dataset.msgid=m.id;
+  const row=document.createElement('div');row.className=`msg-row ${m.type}${silent?' initial-render':''}`;row.dataset.msgid=m.id;row.dataset.msgtime=String(_messageTimeMs(m));
   // Помечаем закреплённое сообщение
   if(activePid&&getPinnedMsgs(activePid).some(p=>p.id===m.id)){row.classList.add('pinned-msg');
     // Inject pin badge SVG
@@ -7106,7 +7127,15 @@ async function loadChatHistory(pid,reset=false){
     const wasBot=area.scrollHeight-area.scrollTop-area.clientHeight<80;
     // Собираем набор уже отрисованных ID — надёжнее чем slice по индексу
     const renderedIds=new Set([...area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]')].map(r=>r.dataset.msgid));
-    const newMsgs=msgs.filter(m=>!renderedIds.has(m.id));
+    // При reset=true в DOM находятся только последние 30 сообщений.
+    // Остальные записи — старая история, а не новые события доставки.
+    // Раньше они все добавлялись в конец и перемешивали офлайн-сообщения
+    // со старыми сообщениями.
+    const renderedRows=[...area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]')];
+    const newestRenderedTime=renderedRows.reduce((max,row)=>{
+      const t=Number(row.dataset.msgtime||0);return t>max?t:max;
+    },0);
+    const newMsgs=msgs.filter(m=>!renderedIds.has(m.id)&&(_messageTimeMs(m)>=newestRenderedTime||!newestRenderedTime));
     if(newMsgs.length){
       const frag=document.createDocumentFragment();
       // Для определения разделителя дат берём timestamp последнего сепаратора
@@ -7182,6 +7211,18 @@ function appendOrReloadMsg(pid,m){
     return;
   }
   const wasBot=area.scrollHeight-area.scrollTop-area.clientHeight<80;
+  const newTs=_messageTimeMs(m);
+  const rows=[...area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]')];
+  const lastTs=rows.length?Number(rows[rows.length-1].dataset.msgtime||0):0;
+  // Асинхронные WS-обработчики могут завершиться не в порядке eventId.
+  // Не вставляем более старое сообщение после нового — перестраиваем DOM
+  // из уже отсортированной истории IndexedDB.
+  if(rows.length&&newTs<lastTs){
+    loadChatHistory(pid,true).then(()=>{
+      if(activePid===pid&&wasBot)area.scrollTop=area.scrollHeight;
+    }).catch(()=>{});
+    return;
+  }
   // Проверяем нужен ли разделитель дат
   const allRows=area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]');
   const lastRow=allRows.length?allRows[allRows.length-1]:null;
