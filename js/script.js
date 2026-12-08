@@ -1141,7 +1141,7 @@ function stopPeerActivity(){
 
 // ── WEBSOCKET ──
 let ws=null,wsUp=false,wsRetry=0,pingInterval=null;
-let lastHiddenTime=0,ignoreNextVisibilityReturn=false;
+let lastHiddenTime=0,ignoreNextVisibilityReturn=false,_nativePickerOpen=false;
 const WS_DELAYS=[2000,3000,5000,8000,15000,30000];
 
 // ── SCROLL STATE (Telegram-стиль) ──
@@ -2893,6 +2893,8 @@ async function onWS(msg){
       registerPushNotifications().catch(()=>{});
       registerMedianFcmToken().catch(()=>{});
       setTimeout(()=>registerMedianFcmToken().catch(()=>{}),1500);
+      setTimeout(()=>registerMedianFcmToken().catch(()=>{}),5000);
+      setTimeout(()=>registerMedianFcmToken().catch(()=>{}),15000);
       broadcastLastSeen().catch(()=>{});
       
       // ИСПРАВЛЕНИЕ КЛИЕНТСКОГО ДУБЛЯ:
@@ -3737,11 +3739,26 @@ window.testMedianFcm=async function(){
 };
 
 // Автоматическая регистрация FCM в K-Chat после авторизации WebSocket.
-// Диагностическая кнопка выше остаётся отдельной и по-прежнему показывает токен.
+// Токен сохраняем локально: если Median выдаёт его с задержкой или WS
+// переподключается, регистрация не теряется и повторяется безопасно.
+let _fcmRegistrationPromise=null;
+const FCM_TOKEN_CACHE_KEY='bc_fcm_token_v1';
+const FCM_DEVICE_ID_KEY='bc_fcm_device_id_v1';
+function getFcmDeviceId(){
+  let id=lsGet(FCM_DEVICE_ID_KEY,'');
+  if(!id){id='fcm-'+uid();lsSet(FCM_DEVICE_ID_KEY,id);}
+  return id;
+}
 async function registerMedianFcmToken(){
   if(!IS_MEDIAN)return null;
+  if(_fcmRegistrationPromise)return _fcmRegistrationPromise;
+  _fcmRegistrationPromise=(async()=>{
   const fcm=window.median&&window.median.firebaseMessaging;
-  if(!fcm)return null;
+  const cached=lsGet(FCM_TOKEN_CACHE_KEY,'');
+  if(!fcm){
+    if(cached&&wsUp)wsSend({type:'register-fcm',token:cached,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
+    return cached||null;
+  }
   const call=(method,args={})=>new Promise(resolve=>{
     try{
       if(typeof fcm[method]!=='function'){resolve({ok:false,reason:'method-unavailable'});return;}
@@ -3750,20 +3767,28 @@ async function registerMedianFcmToken(){
   });
   try{
     const permission=await call('requestPermission');
-    if(permission.granted!==true)return null;
+    if(permission.granted!==true){
+      if(cached&&wsUp)wsSend({type:'register-fcm',token:cached,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
+      return cached||null;
+    }
     let result=await call('register');
     let token=typeof result.token==='string'?result.token:'';
     if(!token){result=await call('getToken');token=typeof result.token==='string'?result.token:'';}
+    if(!token)token=cached;
     if(!token)return null;
+    lsSet(FCM_TOKEN_CACHE_KEY,token);
     if(wsUp){
-      wsSend({type:'register-fcm',token,platform:'android',app:'median'});
+      wsSend({type:'register-fcm',token,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
       wsAudit('fcm_token_registration_sent',{length:token.length});
     }
     return token;
   }catch(e){
     wsAudit('fcm_token_registration_error',{error:String(e&&e.message||e)});
-    return null;
+    if(cached&&wsUp)wsSend({type:'register-fcm',token:cached,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
+    return cached||null;
   }
+  })();
+  try{return await _fcmRegistrationPromise;}finally{_fcmRegistrationPromise=null;}
 }
 
 // ══════════════════════════════════════════════════════
@@ -5355,15 +5380,15 @@ function _initAttachSheetHandlers(){
   // ── Кнопки выбора ──
   $('attachItemPhoto').onclick=()=>{
     closeAttachSheet();
-    ignoreNextVisibilityReturn=true;$('mediaInput').click();
+    _nativePickerOpen=true;ignoreNextVisibilityReturn=true;$('mediaInput').click();
   };
   $('attachItemVideo').onclick=()=>{
     closeAttachSheet();
-    ignoreNextVisibilityReturn=true;$('videoInput').click();
+    _nativePickerOpen=true;ignoreNextVisibilityReturn=true;$('videoInput').click();
   };
   $('attachItemFile').onclick=()=>{
     closeAttachSheet();
-    ignoreNextVisibilityReturn=true;$('fileInput').click();
+    _nativePickerOpen=true;ignoreNextVisibilityReturn=true;$('fileInput').click();
   };
   $('attachItemSticker').onclick=async()=>{
     await closeAttachSheet();
@@ -5373,6 +5398,7 @@ function _initAttachSheetHandlers(){
 }
 
 window.handleMediaSelect=async e=>{
+  _nativePickerOpen=false;
   if(processingFiles)return;
   const files=Array.from(e.target.files);
   if(!files.length)return;
@@ -5399,6 +5425,7 @@ window.handleMediaSelect=async e=>{
   }
 };
 window.handleVideoSelect=async e=>{
+  _nativePickerOpen=false;
   if(processingFiles)return;
   const files=Array.from(e.target.files);
   if(!files.length)return;
@@ -5422,6 +5449,7 @@ window.handleVideoSelect=async e=>{
   }
 };
 window.handleFileSelect=async e=>{
+  _nativePickerOpen=false;
   if(processingFiles)return;
   const files=Array.from(e.target.files);
   if(!files.length)return;
@@ -7726,6 +7754,10 @@ document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='hidden'){
     wsAudit('app_hidden');
     lastHiddenTime=Date.now();_lastSeenBroadcastTs=0;
+    if(_nativePickerOpen){
+      wsAudit('native_media_picker_hidden');
+      return;
+    }
     // ИСПРАВЛЕНИЕ: при сворачивании/закрытии приложения — отправляем stop typing/activity.
     // Собеседник немедленно уберёт "печатает..." даже если мы вышли из приложения.
     if (activePid && wsUp) {
@@ -7738,17 +7770,21 @@ document.addEventListener('visibilitychange',()=>{
     if(wsUp) wsSend({type:'presence-hide'});
   } else {
     wsAudit('app_visible');
+    const wasNativePicker=_nativePickerOpen;
+    _nativePickerOpen=false;
     ensureWS();
     if(IS_MEDIAN)setTimeout(_probeMedianWebSocket,350);
     if(wsUp) wsSend({type:'presence-show'});
     const hd=Date.now()-lastHiddenTime;
-    if(ignoreNextVisibilityReturn){ignoreNextVisibilityReturn=false;}
+    if(wasNativePicker){ignoreNextVisibilityReturn=false;}
+    else if(ignoreNextVisibilityReturn){ignoreNextVisibilityReturn=false;}
     else if(hd>3000){if(activePid)leaveChat();else goHome();}
     else if(activePid&&wsUp)wsSend({type:'query-presence',target:activePid});
   }
 });
 // Надёжная отправка last-seen и stop-typing при закрытии/сворачивании
 window.addEventListener('pagehide', () => {
+  if(_nativePickerOpen){wsAudit('native_media_picker_pagehide');return;}
   wsAudit('pagehide');
   _lastSeenBroadcastTs=0;
   // ИСПРАВЛЕНИЕ: отправляем stop-typing/activity при закрытии страницы
@@ -7761,6 +7797,7 @@ window.addEventListener('pagehide', () => {
   if(wsUp) wsSend({type:'presence-hide'});
 });
 window.addEventListener('beforeunload', () => {
+  if(_nativePickerOpen){wsAudit('native_media_picker_beforeunload');return;}
   wsAudit('beforeunload');
   _lastSeenBroadcastTs=0;
   // ИСПРАВЛЕНИЕ: отправляем stop-typing/activity перед выгрузкой страницы
@@ -10463,6 +10500,7 @@ document.addEventListener('visibilitychange', function(){
 // Median callback при сворачивании/закрытии приложения (Android)
 window.gonative_app_paused = function(){
   wsAudit('median_paused');
+  if(_nativePickerOpen){wsAudit('native_media_picker_median_paused');return;}
   _lastSeenBroadcastTs = 0;
   broadcastLastSeen().catch(()=>{});
   if(wsUp) wsSend({type:'presence-hide'});
@@ -10470,8 +10508,12 @@ window.gonative_app_paused = function(){
 // Median callback при возврате в приложение (Android)
 window.gonative_app_resumed = function(){
   wsAudit('median_resumed');
+  const wasNativePicker=_nativePickerOpen;
+  _nativePickerOpen=false;
   ensureWS();
   if(IS_MEDIAN)setTimeout(_probeMedianWebSocket,350);
+  setTimeout(()=>registerMedianFcmToken().catch(()=>{}),800);
+  setTimeout(()=>registerMedianFcmToken().catch(()=>{}),4000);
   if(wsUp) wsSend({type:'presence-show'});
   if(activePid && wsUp) wsSend({type:'query-presence', target:activePid});
   if(lsGet('bc_bio_lock', false) && !_bioUnlocked) bioLock();
