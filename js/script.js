@@ -3661,6 +3661,44 @@ applyEnergySave(lsGet('bc_energy_save', false));
 window.openSettings=()=>openSettingsModal();
 window.closeSettingsModal=()=>closeSettingsModal();
 
+// Временная диагностика FCM для Median-приложения.
+// Токен не отправляется на сервер K-Chat и не сохраняется в localStorage.
+window.testMedianFcm=async function(){
+  const fcm=window.median&&window.median.firebaseMessaging;
+  if(!fcm){
+    toast('FCM Bridge Median недоступен. Откройте K-Chat в новой APK Median.','warn');
+    return;
+  }
+  const call=(method,args={})=>new Promise(resolve=>{
+    try{
+      if(typeof fcm[method]!=='function'){resolve({ok:false,reason:'method-unavailable'});return;}
+      fcm[method]({...args,callback:(result)=>resolve(result||{})});
+    }catch(error){resolve({ok:false,error:String(error&&error.message||error)});}
+  });
+  toast('Запрашиваю разрешение на уведомления…');
+  const permission=await call('requestPermission');
+  if(permission.granted!==true){
+    toast('Разрешение на push не выдано. Проверьте настройки уведомлений Android.','warn');
+    return;
+  }
+  toast('Регистрирую устройство в Firebase…');
+  let result=await call('register');
+  let token=typeof result.token==='string'?result.token:'';
+  if(!token){
+    result=await call('getToken');
+    token=typeof result.token==='string'?result.token:'';
+  }
+  if(!token){
+    toast('FCM-токен не получен. Проверьте google-services.json и новую APK.','err');
+    return;
+  }
+  let copied=false;
+  try{await navigator.clipboard.writeText(token);copied=true;}catch(_e){}
+  console.log('[FCM] token:',token);
+  alert('FCM работает: токен получен.\n\n'+(copied?'Токен скопирован в буфер обмена.':'Скопируйте токен из консоли Median.')+'\n\n'+token);
+  toast(copied?'FCM-токен получен и скопирован':'FCM-токен получен');
+};
+
 // ══════════════════════════════════════════════════════
 // ── ТЕМЫ / АКЦЕНТНЫЕ ЦВЕТА ──
 // ══════════════════════════════════════════════════════
@@ -3928,6 +3966,9 @@ function openSettingsModal(){
               <button class="btn" id="exportWsAuditBtn" style="margin:0;flex:1;padding:10px 8px;font-size:13px">Скачать журнал</button>
               <button class="btn btn-ghost" id="clearWsAuditBtn" style="margin:0;padding:10px 8px;font-size:13px">Очистить</button>
             </div>
+            <div style="display:flex;gap:8px;padding:0 12px 12px">
+              <button class="btn" id="testMedianFcmBtn" style="margin:0;flex:1;padding:10px 8px;font-size:13px">Проверить FCM Push</button>
+            </div>
           </div>
         </div>
 
@@ -3996,6 +4037,8 @@ function openSettingsModal(){
   if(exportAuditBtn)exportAuditBtn.onclick=window.exportWsAudit;
   const clearAuditBtn=document.getElementById('clearWsAuditBtn');
   if(clearAuditBtn)clearAuditBtn.onclick=()=>{window.clearWsAudit();if(auditCount)auditCount.textContent=String(lsGet(WS_AUDIT_KEY,[]).length);};
+  const testMedianFcmBtn=document.getElementById('testMedianFcmBtn');
+  if(testMedianFcmBtn)testMedianFcmBtn.onclick=window.testMedianFcm;
   window.refreshOutboxInspector();
   window.refreshDownloadRetryInspector();
 
