@@ -1568,8 +1568,39 @@ function _wsTakeOver(){
   _wsReplaced = false; _wsTakeAt = Date.now();
   ensureWS();
 }
-document.addEventListener('visibilitychange',()=>{ wsAudit('visibility_change',{state:document.visibilityState}); if(document.visibilityState==='visible') _wsTakeOver(); });
-window.addEventListener('focus',()=>{wsAudit('window_focus');_wsTakeOver();});
+// При обычном возврате в приложение WebView может оставить WebSocket формально
+// открытым, хотя сообщения, пришедшие пока приложение было свёрнуто, остались
+// только в durable-очереди сервера. В таком случае registered не приходит ещё
+// раз, поэтому одного ensureWS() недостаточно. Запрашиваем дельту явно.
+let _foregroundSyncTimer=null;
+function _requestForegroundSync(reason='foreground'){
+  clearTimeout(_foregroundSyncTimer);
+  _foregroundSyncTimer=setTimeout(()=>{
+    _foregroundSyncTimer=null;
+    if(document.visibilityState==='hidden')return;
+    if(ws&&ws.readyState===WebSocket.OPEN&&wsUp){
+      const sinceId=Number(lsGet('bc_last_event_id',0))||0;
+      wsSend({type:'delta-sync',sinceId});
+      wsAudit('foreground_delta_sync',{reason,sinceId});
+      if(activePid&&currentScreen==='scr-chat')_sendChatReadReceipt(activePid).catch(()=>{});
+    }else{
+      wsAudit('foreground_sync_waiting',{reason});
+      ensureWS();
+    }
+  },250);
+}
+document.addEventListener('visibilitychange',()=>{
+  wsAudit('visibility_change',{state:document.visibilityState});
+  if(document.visibilityState==='visible'){
+    _wsTakeOver();
+    _requestForegroundSync('visibility');
+  }
+});
+window.addEventListener('focus',()=>{
+  wsAudit('window_focus');
+  _wsTakeOver();
+  _requestForegroundSync('focus');
+});
 document.addEventListener('pointerdown',()=>{ if(_wsReplaced && Date.now()-_wsTakeAt>3000) _wsTakeOver(); },true);
 function ensureWS(){
   if(_authFailed){wsAudit('connect_skipped_auth_failed');return;}
@@ -10526,6 +10557,7 @@ window.gonative_app_resumed = function(){
   const wasNativePicker=_nativePickerOpen;
   _nativePickerOpen=false;
   ensureWS();
+  _requestForegroundSync('median-resumed');
   if(IS_MEDIAN)setTimeout(_probeMedianWebSocket,350);
   setTimeout(()=>registerMedianFcmToken().catch(()=>{}),800);
   setTimeout(()=>registerMedianFcmToken().catch(()=>{}),4000);
