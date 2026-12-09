@@ -3701,7 +3701,8 @@ window.openSettings=()=>openSettingsModal();
 window.closeSettingsModal=()=>closeSettingsModal();
 
 // Временная диагностика FCM для Median-приложения.
-// Токен не отправляется на сервер K-Chat и не сохраняется в localStorage.
+// Токен не отправляется на сервер K-Chat и не сохраняется в localStorage
+// этой диагностикой. Она также показывает Android notification channels.
 window.testMedianFcm=async function(){
   const fcm=window.median&&window.median.firebaseMessaging;
   if(!fcm){
@@ -3714,13 +3715,16 @@ window.testMedianFcm=async function(){
       fcm[method]({...args,callback:(result)=>resolve(result||{})});
     }catch(error){resolve({ok:false,error:String(error&&error.message||error)});}
   });
-  toast('Запрашиваю разрешение на уведомления…');
-  const permission=await call('requestPermission');
+  const bridgeMethods=['requestPermission','checkPermission','register','getToken','getChannels','createChannel','deleteChannel']
+    .filter(method=>typeof fcm[method]==='function');
+  toast('Проверяю разрешение и Android-каналы…');
+  let permission=await call('checkPermission');
+  if(permission.reason==='method-unavailable')permission=await call('requestPermission');
   if(permission.granted!==true){
     toast('Разрешение на push не выдано. Проверьте настройки уведомлений Android.','warn');
     return;
   }
-  toast('Регистрирую устройство в Firebase…');
+  toast('Проверяю регистрацию устройства в Firebase…');
   let result=await call('register');
   let token=typeof result.token==='string'?result.token:'';
   if(!token){
@@ -3733,9 +3737,20 @@ window.testMedianFcm=async function(){
   }
   let copied=false;
   try{await navigator.clipboard.writeText(token);copied=true;}catch(_e){}
-  console.log('[FCM] token:',token);
-  alert('FCM работает: токен получен.\n\n'+(copied?'Токен скопирован в буфер обмена.':'Скопируйте токен из консоли Median.')+'\n\n'+token);
-  toast(copied?'FCM-токен получен и скопирован':'FCM-токен получен');
+  const channels=await call('getChannels');
+  const report={
+    median:IS_MEDIAN,
+    permission,
+    tokenPresent:Boolean(token),
+    tokenPreview:token.slice(0,12)+'…'+token.slice(-8),
+    channels,
+    bridgeMethods
+  };
+  console.log('[FCM] diagnostic:',report,'token:',token);
+  alert('Диагностика FCM\n\n'+JSON.stringify(report,null,2)+
+    '\n\n'+(copied?'Полный токен скопирован в буфер обмена.':'Полный токен не удалось скопировать.')+
+    '\n\nИщите в channels канал kchat_messages_v2 и сведения о его звуке.');
+  toast(copied?'Диагностика FCM готова, токен скопирован':'Диагностика FCM готова');
 };
 
 // Автоматическая регистрация FCM в K-Chat после авторизации WebSocket.
@@ -4059,7 +4074,7 @@ function openSettingsModal(){
               <button class="btn btn-ghost" id="clearWsAuditBtn" style="margin:0;padding:10px 8px;font-size:13px">Очистить</button>
             </div>
             <div style="display:flex;gap:8px;padding:0 12px 12px">
-              <button class="btn" id="testMedianFcmBtn" style="margin:0;flex:1;padding:10px 8px;font-size:13px">Проверить FCM Push</button>
+              <button class="btn" id="testMedianFcmBtn" style="margin:0;flex:1;padding:10px 8px;font-size:13px">Диагностика FCM и каналов</button>
             </div>
           </div>
         </div>
