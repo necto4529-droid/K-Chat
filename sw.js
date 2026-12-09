@@ -7,14 +7,14 @@
      • картинки/шрифты — Cache-First.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v66';
+const CACHE_NAME = 'kchat-v67';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './css/style.css','./css/style.css?v=4.0.5',
-  './js/script.js','./js/script.js?v=4.5.10',
+  './js/script.js','./js/script.js?v=4.5.11',
   './stickers.js',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
