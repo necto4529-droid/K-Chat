@@ -2724,7 +2724,7 @@ async function handleFileRef(from,env){
 }
 
 // ── WS ──
-async function registerPushNotifications(){if(!window.OneSignal)return;try{const granted=await OneSignal.Notifications.requestPermission();if(granted){const pid=await OneSignal.User.getOnesignalId();if(pid)wsSend({type:'register-push',playerId:pid});}}catch(e){}}
+async function registerPushNotifications(){if(!areNotificationsEnabled()||!window.OneSignal)return;try{const granted=await OneSignal.Notifications.requestPermission();if(granted){const pid=await OneSignal.User.getOnesignalId();if(pid)wsSend({type:'register-push',playerId:pid});}}catch(e){}}
 
 async function markDelivered(msgId,peerId,isReadReceipt){
   if(!peerId) return;
@@ -3731,62 +3731,11 @@ applyEnergySave(lsGet('bc_energy_save', false));
 window.openSettings=()=>openSettingsModal();
 window.closeSettingsModal=()=>closeSettingsModal();
 
-// Временная диагностика FCM для Median-приложения.
-// Токен не отправляется на сервер K-Chat и не сохраняется в localStorage
-// этой диагностикой. Она также показывает Android notification channels.
-window.testMedianFcm=async function(){
-  const fcm=window.median&&window.median.firebaseMessaging;
-  if(!fcm){
-    toast('FCM Bridge Median недоступен. Откройте K-Chat в новой APK Median.','warn');
-    return;
-  }
-  const call=(method,args={})=>new Promise(resolve=>{
-    try{
-      if(typeof fcm[method]!=='function'){resolve({ok:false,reason:'method-unavailable'});return;}
-      fcm[method]({...args,callback:(result)=>resolve(result||{})});
-    }catch(error){resolve({ok:false,error:String(error&&error.message||error)});}
-  });
-  const bridgeMethods=['requestPermission','checkPermission','register','getToken','getChannels','createChannel','deleteChannel']
-    .filter(method=>typeof fcm[method]==='function');
-  toast('Проверяю разрешение и Android-каналы…');
-  let permission=await call('checkPermission');
-  if(permission.reason==='method-unavailable')permission=await call('requestPermission');
-  if(permission.granted!==true){
-    toast('Разрешение на push не выдано. Проверьте настройки уведомлений Android.','warn');
-    return;
-  }
-  toast('Проверяю регистрацию устройства в Firebase…');
-  let result=await call('register');
-  let token=typeof result.token==='string'?result.token:'';
-  if(!token){
-    result=await call('getToken');
-    token=typeof result.token==='string'?result.token:'';
-  }
-  if(!token){
-    toast('FCM-токен не получен. Проверьте google-services.json и новую APK.','err');
-    return;
-  }
-  let copied=false;
-  try{await navigator.clipboard.writeText(token);copied=true;}catch(_e){}
-  const channels=await call('getChannels');
-  const report={
-    median:IS_MEDIAN,
-    permission,
-    tokenPresent:Boolean(token),
-    tokenPreview:token.slice(0,12)+'…'+token.slice(-8),
-    channels,
-    bridgeMethods
-  };
-  console.log('[FCM] diagnostic:',report,'token:',token);
-  alert('Диагностика FCM\n\n'+JSON.stringify(report,null,2)+
-    '\n\n'+(copied?'Полный токен скопирован в буфер обмена.':'Полный токен не удалось скопировать.')+
-    '\n\nИщите в channels канал kchat_messages_v2 и сведения о его звуке.');
-  toast(copied?'Диагностика FCM готова, токен скопирован':'Диагностика FCM готова');
-};
-
 // Автоматическая регистрация FCM в K-Chat после авторизации WebSocket.
 // Токен сохраняем локально: если Median выдаёт его с задержкой или WS
 // переподключается, регистрация не теряется и повторяется безопасно.
+const NOTIFICATIONS_ENABLED_KEY='bc_notifications_enabled';
+function areNotificationsEnabled(){return lsGet(NOTIFICATIONS_ENABLED_KEY,true)!==false;}
 let _fcmRegistrationPromise=null;
 const FCM_TOKEN_CACHE_KEY='bc_fcm_token_v1';
 const FCM_DEVICE_ID_KEY='bc_fcm_device_id_v1';
@@ -3797,6 +3746,11 @@ function getFcmDeviceId(){
 }
 async function registerMedianFcmToken(){
   if(!IS_MEDIAN)return null;
+  if(!areNotificationsEnabled()){
+    const cachedOff=lsGet(FCM_TOKEN_CACHE_KEY,'');
+    if(wsUp)wsSend({type:'unregister-fcm',token:cachedOff,deviceId:getFcmDeviceId()});
+    return null;
+  }
   if(_fcmRegistrationPromise)return _fcmRegistrationPromise;
   _fcmRegistrationPromise=(async()=>{
   const fcm=window.median&&window.median.firebaseMessaging;
@@ -3835,6 +3789,12 @@ async function registerMedianFcmToken(){
   }
   })();
   try{return await _fcmRegistrationPromise;}finally{_fcmRegistrationPromise=null;}
+}
+
+function disableMedianFcmToken(){
+  if(!IS_MEDIAN||!wsUp)return;
+  wsSend({type:'unregister-fcm',token:lsGet(FCM_TOKEN_CACHE_KEY,''),deviceId:getFcmDeviceId()});
+  wsAudit('fcm_token_unregistration_sent');
 }
 
 // ══════════════════════════════════════════════════════
@@ -4047,6 +4007,21 @@ function openSettingsModal(){
           </div>
         </div>
 
+        <!-- Уведомления -->
+        <div class="settings-sec">
+          <div class="settings-sec-label">Уведомления</div>
+          <div class="settings-card">
+            <div class="settings-tog-row" id="notificationsRow">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></span>
+              <div class="settings-tog-info">
+                <div class="settings-tog-title">Push-уведомления</div>
+                <div class="settings-tog-desc" id="notificationsDesc">Новые сообщения и звонки отображаются даже когда K-Chat закрыт</div>
+              </div>
+              <div class="settings-tog-sw" id="notificationsSw"><div class="settings-tog-knob"></div></div>
+            </div>
+          </div>
+        </div>
+
         <!-- Конфиденциальность -->
         <div class="settings-sec">
           <div class="settings-sec-label">Конфиденциальность</div>
@@ -4103,9 +4078,6 @@ function openSettingsModal(){
             <div style="display:flex;gap:8px;padding:10px 12px 12px">
               <button class="btn" id="exportWsAuditBtn" style="margin:0;flex:1;padding:10px 8px;font-size:13px">Скачать журнал</button>
               <button class="btn btn-ghost" id="clearWsAuditBtn" style="margin:0;padding:10px 8px;font-size:13px">Очистить</button>
-            </div>
-            <div style="display:flex;gap:8px;padding:0 12px 12px">
-              <button class="btn" id="testMedianFcmBtn" style="margin:0;flex:1;padding:10px 8px;font-size:13px">Диагностика FCM и каналов</button>
             </div>
           </div>
         </div>
@@ -4175,8 +4147,6 @@ function openSettingsModal(){
   if(exportAuditBtn)exportAuditBtn.onclick=window.exportWsAudit;
   const clearAuditBtn=document.getElementById('clearWsAuditBtn');
   if(clearAuditBtn)clearAuditBtn.onclick=()=>{window.clearWsAudit();if(auditCount)auditCount.textContent=String(lsGet(WS_AUDIT_KEY,[]).length);};
-  const testMedianFcmBtn=document.getElementById('testMedianFcmBtn');
-  if(testMedianFcmBtn)testMedianFcmBtn.onclick=window.testMedianFcm;
   window.refreshOutboxInspector();
   window.refreshDownloadRetryInspector();
 
@@ -4311,6 +4281,37 @@ function openSettingsModal(){
       };
       netGrid.appendChild(opt);
     });
+  }
+
+  // Toggle "Push-уведомления" — включены по умолчанию.
+  const notifSaved=areNotificationsEnabled();
+  const notifSw=document.getElementById('notificationsSw');
+  const notifRow=document.getElementById('notificationsRow');
+  const notifDesc=document.getElementById('notificationsDesc');
+  if(notifSw)notifSw.classList.toggle('on',notifSaved);
+  if(notifDesc)notifDesc.textContent=notifSaved
+    ? 'Новые сообщения отображаются даже когда K-Chat закрыт'
+    : 'Push-уведомления отключены на этом устройстве';
+  if(notifRow){
+    notifRow.onclick=()=>{
+      const sw2=document.getElementById('notificationsSw');
+      if(!sw2)return;
+      const nowOn=sw2.classList.toggle('on');
+      lsSet(NOTIFICATIONS_ENABLED_KEY,nowOn);
+      const desc2=document.getElementById('notificationsDesc');
+      if(desc2)desc2.textContent=nowOn
+        ? 'Новые сообщения отображаются даже когда K-Chat закрыт'
+        : 'Push-уведомления отключены на этом устройстве';
+      _vib('tick');
+      if(nowOn){
+        registerMedianFcmToken().catch(()=>{});
+        registerPushNotifications().catch(()=>{});
+        toast('Уведомления включены');
+      }else{
+        disableMedianFcmToken();
+        toast('Уведомления выключены');
+      }
+    };
   }
 
   // Toggle "Время захода" — без input[type=checkbox], JS-управляемый
