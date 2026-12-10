@@ -5690,13 +5690,21 @@ async function processSendQueue(caption){
   queueInProgress=true;setInputsDisabled(true);
   const total=sendQueue.length;
   const photoCount=sendQueue.filter(f=>f&&f.isPhoto).length;
-  const albumId=photoCount>1?`album_${Date.now()}_${Math.random().toString(36).slice(2,8)}`:null;
-  let albumIndex=0;
+  const albumIds=new Map();
+  for(let batch=0;batch<Math.ceil(photoCount/10);batch++){
+    albumIds.set(batch,photoCount>1?`album_${Date.now()}_${batch}_${Math.random().toString(36).slice(2,8)}`:null);
+  }
+  let photoOrdinal=0;
   for(let i=0;i<total;i++){
     const original=sendQueue[i];
-    const fi=albumId&&original&&original.isPhoto
-      ? {...original,albumId,albumIndex:albumIndex++,albumTotal:photoCount}
-      : original;
+    let fi=original;
+    if(original&&original.isPhoto&&photoCount>1){
+      const batch=Math.floor(photoOrdinal/10);
+      const batchStart=batch*10;
+      const batchTotal=Math.min(10,photoCount-batchStart);
+      fi={...original,albumId:albumIds.get(batch),albumIndex:photoOrdinal-batchStart,albumTotal:batchTotal};
+      photoOrdinal++;
+    }
     try{await sendSingleMsg(caption,fi);}
     catch(e){if(!wsUp){toast(`Нет связи. Файл будет отправлен при подключении`,'warn');}else{toast(`Ошибка отправки ${fi.name}`,'err');}}
   }
@@ -7304,7 +7312,27 @@ function buildAlbumRow(messages,silent=false){
   baseBubble.querySelectorAll('.media-bubble,.media-with-caption,.bubble-text').forEach(el=>el.remove());
   const grid=document.createElement('div');
   grid.className=`album-grid ${first.type==='sent'?'sent':'recv'}`;
-  roots.forEach(photo=>grid.appendChild(photo));
+  const oddAlbum=group.length%2===1;
+  roots.forEach(photo=>{
+    photo.classList.add('album-tile');
+    const image=photo.querySelector('img');
+    if(oddAlbum&&image){
+      const markWide=()=>{
+        const ratio=(image.naturalWidth||0)/(image.naturalHeight||1);
+        // В нечётной группе любой заметно неквадратный снимок становится
+        // крупной плиткой 2×2: так не остаётся пустой клетки.
+        if(ratio>1.15||ratio<0.87)photo.classList.add('album-tile-large');
+      };
+      image.addEventListener('load',markWide);
+      if(image.complete)markWide();
+    }
+    grid.appendChild(photo);
+  });
+  // Если все снимки почти квадратные, растягиваем последний на две колонки.
+  // Альбом всё равно остаётся заполненным при нечётном количестве фото.
+  if(oddAlbum&&!roots.some(photo=>photo.classList.contains('album-tile-large'))&&roots.length){
+    roots[roots.length-1].classList.add('album-tile-wide');
+  }
   // Время и галочки принадлежат альбому целиком, а не отдельной фотографии.
   const meta=document.createElement('div');
   meta.className='media-meta-overlay album-meta-overlay';
