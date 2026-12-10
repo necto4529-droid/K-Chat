@@ -7142,7 +7142,9 @@ function buildRow(m,silent=false){
   }, {passive:false});
 
   window.openLightbox = (src,keepViewer=false) => {
+    img.style.opacity='0';
     img.src = src;
+    img.onload=()=>{img.style.opacity='1';};
     resetZoom(false);
     if(!keepViewer)window._chatPhotoViewer=null;
     overlay.classList.add('open');
@@ -7275,6 +7277,14 @@ function buildMessageBlocks(messages,silent=false){
   }
   return frag;
 }
+const _albumRenderTimers=new Map();
+function scheduleAlbumRender(pid){
+  clearTimeout(_albumRenderTimers.get(pid));
+  _albumRenderTimers.set(pid,setTimeout(()=>{
+    _albumRenderTimers.delete(pid);
+    if(activePid===pid)loadChatHistory(pid,true).catch(()=>{});
+  },90));
+}
 async function loadChatHistory(pid,reset=false){
   const area=$('messagesArea');const msgs=await loadMsgs(pid);const total=msgs.length;
   const INITIAL_BATCH=30;
@@ -7396,9 +7406,7 @@ function appendOrReloadMsg(pid,m){
   const area=$('messagesArea');
   // Второй и последующие элементы альбома требуют перестройки блока,
   // чтобы уже показанные фотографии объединились без дублей в DOM.
-  if(m.albumId&&m.media&&area.querySelector(`.msg-row[data-msgid][data-album-id="${m.albumId}"]`)){
-    loadChatHistory(pid,true).catch(()=>{});return;
-  }
+  if(m.albumId&&m.media){scheduleAlbumRender(pid);return;}
   const ec=area.querySelector('.empty-chat');if(ec)ec.remove();
   // ── Дедупликация DOM: если строка уже есть — заменяем, не добавляем новую ──
   const existingRow=area.querySelector(`.msg-row[data-msgid="${m.id}"],.sys-msg[data-msgid="${m.id}"]`);
