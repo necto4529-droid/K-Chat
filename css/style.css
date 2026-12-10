@@ -610,13 +610,16 @@ html.median-android #scr-chat>.chat-header{
     .msg-row.sent .media-with-caption{border-bottom-right-radius:4px}
     .msg-row.recv .media-with-caption{border-bottom-left-radius:4px}
     .media-caption-row{padding:5px 10px 6px;font-size:13px;color:rgba(255,255,255,.88);line-height:1.4;background:transparent}
-    .album-grid{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;width:min(260px,72vw);align-items:stretch;border-radius:16px;overflow:hidden;line-height:0}
-    .album-grid.sent{margin-left:auto;border-bottom-right-radius:4px}
-    .album-grid.recv{margin-right:auto;border-bottom-left-radius:4px}
-    .album-grid>div{position:relative;min-width:0;overflow:hidden}
-    .album-grid .media-img{width:100%!important;height:126px!important;min-width:0!important;max-width:none!important;max-height:none!important;object-fit:cover!important;border-radius:0!important;transition:filter .18s ease,transform .22s ease}
-    .album-grid>div:active .media-img{filter:brightness(.82);transform:scale(.985)}
-    .album-grid .album-meta-overlay{right:5px;bottom:5px;padding:3px 6px;z-index:2}
+    .album-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;width:min(260px,72vw);align-items:end}
+    .album-grid.sent{margin-left:auto}
+    .album-grid.recv{margin-right:auto}
+    .album-grid .msg-row-outer{width:100%;min-width:0}
+    .album-grid .msg-row{max-width:none;width:100%;min-width:0}
+    .album-grid .msg-check-slot{display:none}
+    .album-grid .bubble{max-width:100%;width:100%;padding:0!important;border-radius:10px!important;overflow:hidden}
+    .album-grid .media-bubble,.album-grid .media-with-caption{width:100%;border-radius:10px!important}
+    .album-grid .media-img{width:100%!important;height:126px!important;min-width:0!important;max-width:none!important;max-height:none!important;object-fit:cover!important}
+    .album-grid .media-meta-overlay{right:4px;bottom:4px;padding:2px 4px}
     .lightbox-overlay{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:opacity .25s;overflow:hidden;touch-action:none}
     .lightbox-overlay.open{opacity:1;pointer-events:all}
     .lightbox-img{max-width:95vw;max-height:95vh;object-fit:contain;border-radius:16px;transform-origin:center center;transition:opacity .18s ease,transform .05s linear;will-change:opacity,transform;touch-action:none;user-select:none;-webkit-user-drag:none}
