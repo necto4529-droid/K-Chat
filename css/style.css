@@ -611,6 +611,9 @@ html.median-android #scr-chat>.chat-header{
     .msg-row.recv .media-with-caption{border-bottom-left-radius:4px}
     .media-caption-row{padding:5px 10px 6px;font-size:13px;color:rgba(255,255,255,.88);line-height:1.4;background:transparent}
     .album-grid{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;width:min(260px,72vw);align-items:stretch;border-radius:16px;overflow:hidden;line-height:0}
+    .album-shell{position:relative;display:block;width:min(260px,72vw);line-height:0}
+    .album-shell .album-grid{width:100%}
+    .album-shell>.album-meta-overlay{position:absolute!important;right:5px;bottom:5px;z-index:3;width:max-content!important;min-width:0!important;overflow:visible!important}
     .album-grid.sent{margin-left:auto;border-bottom-right-radius:4px}
     .album-grid.recv{margin-right:auto;border-bottom-left-radius:4px}
     .album-grid>div{position:relative;min-width:0;overflow:hidden}
@@ -622,7 +625,7 @@ html.median-android #scr-chat>.chat-header{
     .album-grid .album-meta-overlay{right:5px;bottom:5px;padding:3px 6px;z-index:2}
     .lightbox-overlay{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:opacity .25s;overflow:hidden;touch-action:none}
     .lightbox-overlay.open{opacity:1;pointer-events:all}
-    .lightbox-img{max-width:95vw;max-height:95vh;object-fit:contain;border-radius:16px;transform-origin:center center;transition:opacity .18s ease,transform .05s linear;will-change:opacity,transform;touch-action:none;user-select:none;-webkit-user-drag:none}
+    .lightbox-img{max-width:95vw;max-height:95vh;object-fit:contain;border-radius:16px;transform-origin:center center;transition:opacity .2s ease,filter .2s ease,transform .05s linear;will-change:opacity,filter,transform;touch-action:none;user-select:none;-webkit-user-drag:none}
     .lightbox-close{position:absolute;top:20px;right:20px;color:white;font-size:30px;cursor:pointer;z-index:10;padding:8px}
     .lightbox-zoom-hint{position:absolute;bottom:24px;left:50%;transform:translateX(-50%);font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:11px;color:rgba(255,255,255,.35);pointer-events:none;letter-spacing:.5px;opacity:1;transition:opacity .5s}
     .lightbox-zoom-hint.hidden{opacity:0}
