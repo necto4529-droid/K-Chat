@@ -7267,15 +7267,60 @@ function buildMessageBlocks(messages,silent=false){
       const group=[m];
       while(i+1<messages.length&&messages[i+1].albumId===m.albumId&&messages[i+1].media)group.push(messages[++i]);
       if(group.length>1){
-        const wrap=document.createElement('div');
-        wrap.className=`album-grid ${m.type==='sent'?'sent':'recv'}`;
-        group.sort((a,b)=>(a.albumIndex??0)-(b.albumIndex??0)).forEach(x=>wrap.appendChild(buildRow(x,silent)));
-        frag.appendChild(wrap);continue;
+        frag.appendChild(buildAlbumRow(group,silent));continue;
       }
     }
     frag.appendChild(buildRow(m,silent));
   }
   return frag;
+}
+function buildAlbumRow(messages,silent=false){
+  const group=[...messages].sort((a,b)=>(a.albumIndex??0)-(b.albumIndex??0));
+  const first=group[0];
+  const base=buildRow(first,silent);
+  const baseRow=base.querySelector('.msg-row');
+  const baseBubble=baseRow?.querySelector('.bubble');
+  if(!baseBubble)return base;
+  const roots=[];
+  const takePhotoRoot=(outer)=>{
+    const bubble=outer.querySelector('.bubble');
+    const root=bubble?.querySelector('.media-bubble,.media-with-caption');
+    if(!root)return null;
+    const photo=root.firstElementChild;
+    if(!photo)return null;
+    const meta=photo.querySelector('.media-meta-overlay');
+    if(meta)meta.remove();
+    return photo;
+  };
+  const firstRoot=takePhotoRoot(base);
+  if(firstRoot)roots.push(firstRoot);
+  for(const item of group.slice(1)){
+    const detached=buildRow(item,silent);
+    const photo=takePhotoRoot(detached);
+    if(photo)roots.push(photo);
+  }
+  if(roots.length<2)return base;
+  // Оставляем у единственного сообщения только одну медиагруппу.
+  baseBubble.querySelectorAll('.media-bubble,.media-with-caption,.bubble-text').forEach(el=>el.remove());
+  const grid=document.createElement('div');
+  grid.className=`album-grid ${first.type==='sent'?'sent':'recv'}`;
+  roots.forEach(photo=>grid.appendChild(photo));
+  // Время и галочки принадлежат альбому целиком, а не отдельной фотографии.
+  const meta=document.createElement('div');
+  meta.className='media-meta-overlay album-meta-overlay';
+  const time=document.createElement('span');time.className='msg-time-inline';
+  time.textContent=new Date(first.time).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'});meta.appendChild(time);
+  if(first.type==='sent'){
+    const ticks=document.createElement('span');ticks.className='msg-ticks '+(first._pending?'pending':(first.delivered?'double':'single'));
+    ticks.innerHTML=first._pending?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>':(first.delivered?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>':'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>');
+    meta.appendChild(ticks);
+  }
+  grid.appendChild(meta);baseBubble.appendChild(grid);
+  if(first.caption&&first.caption.trim()){
+    const cap=document.createElement('div');cap.className='media-caption-row bubble-text';cap.innerHTML=formatText(first.caption);baseBubble.appendChild(cap);
+  }
+  baseRow.dataset.albumId=first.albumId;
+  return base;
 }
 const _albumRenderTimers=new Map();
 function scheduleAlbumRender(pid){
@@ -7343,15 +7388,20 @@ async function loadChatHistory(pid,reset=false){
       const prevSeps=area.querySelectorAll('.date-separator');
       const lastSep=prevSeps.length?prevSeps[prevSeps.length-1]:null;
       let prevTs=lastSep?parseInt(lastSep.dataset.dateTs):null;
-      for(const m of newMsgs){
+      for(let i=0;i<newMsgs.length;i++){
+        const m=newMsgs[i];
         const ts=new Date(m.time).getTime();
         if(prevTs===null||!isSameDay(prevTs,ts)){
           const sep=buildDateSeparator(ts);
           frag.appendChild(sep);
           observeDateSeparator(sep);
         }
-        frag.appendChild(buildRow(m));
-        prevTs=ts;
+        if(m.albumId&&m.media&&i+1<newMsgs.length&&newMsgs[i+1].albumId===m.albumId){
+          const group=[];let j=i;
+          while(j<newMsgs.length&&newMsgs[j].albumId===m.albumId&&newMsgs[j].media){group.push(newMsgs[j]);j++;}
+          frag.appendChild(buildMessageBlocks(group));i=j-1;prevTs=new Date(group[group.length-1].time).getTime();continue;
+        }
+        frag.appendChild(buildRow(m));prevTs=ts;
       }
       area.appendChild(frag);
       renderedCount=total;
@@ -7377,9 +7427,15 @@ async function loadOlderMessages(){
     const batch=older.slice(-30);
     const frag=document.createDocumentFragment();
     let prevTs=null;
-    for(const m of batch){
+    for(let i=0;i<batch.length;i++){
+      const m=batch[i];
       const ts=new Date(m.time).getTime();
       if(prevTs===null||!isSameDay(prevTs,ts))frag.appendChild(buildDateSeparator(ts));
+      if(m.albumId&&m.media&&i+1<batch.length&&batch[i+1].albumId===m.albumId){
+        const group=[];let j=i;
+        while(j<batch.length&&batch[j].albumId===m.albumId&&batch[j].media){group.push(batch[j]);j++;}
+        frag.appendChild(buildMessageBlocks(group,true));i=j-1;prevTs=new Date(group[group.length-1].time).getTime();continue;
+      }
       frag.appendChild(buildRow(m,true));
       prevTs=ts;
     }
