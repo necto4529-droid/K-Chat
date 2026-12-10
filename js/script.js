@@ -8538,90 +8538,130 @@ function _isFrontCamera(){
   return true;
 }
 
+// ── КОНВЕЙЕР ВИДЕОКРУЖКА ──────────────────────────────────────────────
+// Камера → скрытый <video> → <canvas> (квадрат, по центру) → captureStream →
+// MediaRecorder. Запись идёт с canvas-трека, который не меняется никогда, поэтому
+// камеру можно переключать прямо во время записи: MediaRecorder этого не замечает
+// (раньше removeTrack/addTrack останавливал запись, а на многих Android нельзя
+// держать две камеры одновременно).
+let _vnCamStream=null,_vnRawAudioTrack=null,_vnSrcVideo=null,_vnCanvas=null,_vnCtx=null,_vnDrawRaf=0,_vnDrawOn=false;
+async function _vnAttachStream(camStream){
+  const p=_netQuality.getParams();
+  _vnCamStream=camStream;
+  const camVideo=camStream.getVideoTracks()[0];
+  _vnRawAudioTrack=camStream.getAudioTracks()[0]||null;
+  let audioTrack=null;
+  if(_vnRawAudioTrack){
+    const processed=_applyAudioFiltersToStream(new MediaStream([_vnRawAudioTrack]));
+    audioTrack=processed.getAudioTracks()[0];
+  }
+  const settings=(camVideo.getSettings&&camVideo.getSettings())||{};
+  if(settings.facingMode==='environment'||settings.facingMode==='user')_vnFacingMode=settings.facingMode;
+  const size=Math.max(240,Math.min(p.vnW||480,p.vnH||480));
+  const fps=p.vnFps||30;
+  _vnCanvas=document.createElement('canvas');_vnCanvas.width=size;_vnCanvas.height=size;
+  _vnCtx=_vnCanvas.getContext('2d',{alpha:false});
+  _vnCtx.fillStyle='#000';_vnCtx.fillRect(0,0,size,size);
+  _vnSrcVideo=document.createElement('video');
+  _vnSrcVideo.muted=true;_vnSrcVideo.playsInline=true;_vnSrcVideo.autoplay=true;
+  _vnSrcVideo.setAttribute('playsinline','');
+  _vnSrcVideo.srcObject=new MediaStream([camVideo]);
+  try{await _vnSrcVideo.play();}catch(e){}
+  _vnDrawOn=true;
+  let last=0;
+  const draw=(now)=>{
+    if(!_vnDrawOn)return;
+    _vnDrawRaf=requestAnimationFrame(draw);
+    if(now-last<1000/fps-4)return;
+    last=now;
+    const v=_vnSrcVideo;
+    if(!v||v.readyState<2||!v.videoWidth)return;
+    const vw=v.videoWidth,vh=v.videoHeight,side=Math.min(vw,vh);
+    try{_vnCtx.drawImage(v,(vw-side)/2,(vh-side)/2,side,side,0,0,size,size);}catch(e){}
+  };
+  _vnDrawRaf=requestAnimationFrame(draw);
+  const canvasStream=_vnCanvas.captureStream(fps);
+  _vnStream=new MediaStream();
+  _vnStream.addTrack(canvasStream.getVideoTracks()[0]);
+  if(audioTrack)_vnStream.addTrack(audioTrack);
+  const preview=$('vnPreview');
+  preview.srcObject=new MediaStream([camVideo]);
+  preview.style.transform=(_vnFacingMode==='user'?'scaleX(-1)':'scaleX(1)');
+  try{await preview.play();}catch(e){}
+}
+function _vnCleanupPipeline(){
+  _vnDrawOn=false;cancelAnimationFrame(_vnDrawRaf);_vnDrawRaf=0;
+  try{if(_vnCamStream)_vnCamStream.getTracks().forEach(t=>t.stop());}catch(e){}
+  try{if(_vnRawAudioTrack)_vnRawAudioTrack.stop();}catch(e){}
+  if(_vnSrcVideo){try{_vnSrcVideo.pause();}catch(e){}_vnSrcVideo.srcObject=null;_vnSrcVideo=null;}
+  _vnCamStream=null;_vnRawAudioTrack=null;_vnCanvas=null;_vnCtx=null;
+}
+async function _vnOpenCamera(constraintsList){
+  let lastErr=null;
+  for(const video of constraintsList){
+    try{return await navigator.mediaDevices.getUserMedia({video,audio:false});}
+    catch(e){lastErr=e;}
+  }
+  throw lastErr||new Error('camera unavailable');
+}
 async function flipCamera(){
-  if(!_vnRecording||_vnFlipping)return;
+  if(!_vnRecording||_vnFlipping||_vnStopping)return;
   _vnFlipping=true;
   const btn=$('vnFlipBtn');
   if(btn)btn.classList.add('flipping');
-
   const previousMode=_vnFacingMode;
   const targetMode=(previousMode==='user'?'environment':'user');
-
+  const p=_netQuality.getParams();
+  const oldTrack=_vnCamStream&&_vnCamStream.getVideoTracks()[0];
+  const oldId=(oldTrack&&oldTrack.getSettings&&oldTrack.getSettings().deviceId)||'';
+  const dim={width:{ideal:p.vnW},height:{ideal:p.vnH},frameRate:{ideal:p.vnFps}};
   try{
-    const p=_netQuality.getParams();
-    const oldVideoTrack=_vnStream&&_vnStream.getVideoTracks()[0];
-    if(!oldVideoTrack)throw new Error('Video track is unavailable');
-
-    // В первую очередь выбираем конкретное устройство. Это надёжнее, чем
-    // один только facingMode, особенно внутри Android WebView/Median.
+    if(!oldTrack)throw new Error('no video track');
     let devices=[];
-    try{
-      devices=(await navigator.mediaDevices.enumerateDevices())
-        .filter(d=>d.kind==='videoinput'&&d.deviceId);
-    }catch(e){devices=_vnCameraDevices||[];}
-    const currentId=(oldVideoTrack.getSettings&&oldVideoTrack.getSettings().deviceId)||'';
-    const wantedRear=/back|rear|environment|world|задн|основн/i;
-    const wantedFront=/front|facetime|user|передн|фронт/i;
-    const wanted=(targetMode==='environment'?wantedRear:wantedFront);
-    let target=devices.find(d=>d.deviceId!==currentId&&wanted.test(d.label||''));
-    // Если производитель скрыл названия камер, при двух камерах берём
-    // другую, отличную от текущей.
-    if(!target)target=devices.find(d=>d.deviceId!==currentId);
-
-    if(target){
-      const newStream=await navigator.mediaDevices.getUserMedia({
-        video:{
-          deviceId:{exact:target.deviceId},
-          width:{ideal:p.vnW,max:p.vnW},
-          height:{ideal:p.vnH,max:p.vnH},
-          frameRate:{ideal:p.vnFps,max:p.vnFps}
-        }
-      });
-      const newVideoTrack=newStream.getVideoTracks()[0];
-      if(!newVideoTrack)throw new Error('Target video track is unavailable');
-
-      // Меняем только видеотрек: обработанный аудиотрек и MediaRecorder
-      // остаются в том же MediaStream.
-      _vnStream.removeTrack(oldVideoTrack);
-      oldVideoTrack.stop();
-      _vnStream.addTrack(newVideoTrack);
-    }else{
-      // Запасной путь для браузеров, которые не раскрывают deviceId.
-      await oldVideoTrack.applyConstraints({
-        facingMode:{exact:targetMode},
-        width:{ideal:p.vnW,max:p.vnW},
-        height:{ideal:p.vnH,max:p.vnH},
-        frameRate:{ideal:p.vnFps,max:p.vnFps}
-      });
+    try{devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&d.deviceId);}catch(e){}
+    const rear=/back|rear|environment|world|задн|основн/i,front=/front|facetime|user|передн|фронт/i;
+    const re=targetMode==='environment'?rear:front;
+    let target=devices.find(d=>d.deviceId!==oldId&&re.test(d.label||''));
+    if(!target&&devices.length>1)target=devices.find(d=>d.deviceId!==oldId);
+    const tries=[];
+    if(target)tries.push({deviceId:{exact:target.deviceId},...dim});
+    tries.push({facingMode:{exact:targetMode},...dim},{facingMode:targetMode,...dim},{facingMode:targetMode});
+    // Сначала освобождаем текущую камеру: на большинстве Android две камеры
+    // одновременно открыть нельзя.
+    oldTrack.stop();
+    let newStream=null;
+    try{newStream=await _vnOpenCamera(tries);}
+    catch(err){
+      // Не вышло — возвращаем прежнюю камеру, чтобы запись не осталась без картинки.
+      try{newStream=await _vnOpenCamera([{facingMode:{exact:previousMode},...dim},{facingMode:previousMode}]);}catch(e2){}
+      if(!newStream)throw err;
+      throw Object.assign(new Error('flip-restored'),{restored:newStream});
     }
-
-    _vnFacingMode=targetMode;
-    _vnCameraIndex=Math.max(0,_vnCameraDevices.findIndex(d=>{
-      const id=oldVideoTrack.getSettings&&oldVideoTrack.getSettings().deviceId;
-      return d.deviceId===id;
-    }));
-
-    // Обновляем превью без пересоздания аудио и записи.
-    const preview=$('vnPreview');
-    if(preview){
-      preview.srcObject=null;
-      preview.srcObject=_vnStream;
-      preview.style.transform=(targetMode==='user'?'scaleX(-1)':'scaleX(1)');
-      try{await preview.play();}catch(e){}
-    }
-    
+    _vnApplyCameraTrack(newStream,targetMode);
     if(typeof _vib==='function')_vib('tick');
   }catch(e){
     console.error('[VN] Flip failed:',e);
-    _vnFacingMode=previousMode;
+    if(e&&e.restored)_vnApplyCameraTrack(e.restored,previousMode);
     toast('Не удалось переключить камеру','err');
   }finally{
-    setTimeout(()=>{
-      if(btn)btn.classList.remove('flipping');
-      _vnFlipping=false;
-    },500);
+    setTimeout(()=>{if(btn)btn.classList.remove('flipping');_vnFlipping=false;},400);
   }
 }
+async function _vnApplyCameraTrack(newStream,wantedMode){
+  const track=newStream.getVideoTracks()[0];
+  const st=(track.getSettings&&track.getSettings())||{};
+  _vnFacingMode=(st.facingMode==='user'||st.facingMode==='environment')?st.facingMode:wantedMode;
+  _vnCamStream=newStream;
+  const camOnly=new MediaStream([track]);
+  if(_vnSrcVideo){_vnSrcVideo.srcObject=camOnly;try{await _vnSrcVideo.play();}catch(e){}}
+  const preview=$('vnPreview');
+  if(preview){
+    preview.srcObject=new MediaStream([track]);
+    preview.style.transform=(_vnFacingMode==='user'?'scaleX(-1)':'scaleX(1)');
+    try{await preview.play();}catch(e){}
+  }
+}
+window.flipCamera=flipCamera;
 
 async function startVideoNote(){
   if(_vnRecording||isRecording||processingFiles)return;
@@ -8655,23 +8695,7 @@ async function startVideoNote(){
         latency:0,
       }
     });
-    // ── Разделяем аудио и видео, обрабатываем аудио и объединяем обратно ──
-    const originalVideoTrack = _vnStream.getVideoTracks()[0];
-    const originalAudioTrack = _vnStream.getAudioTracks()[0];
-    const originalAudioStream = new MediaStream([originalAudioTrack]);
-    const processedAudioStream = _applyAudioFiltersToStream(originalAudioStream);
-    const processedAudioTrack = processedAudioStream.getAudioTracks()[0];
-    
-    const combinedStream = new MediaStream();
-    combinedStream.addTrack(originalVideoTrack);
-    combinedStream.addTrack(processedAudioTrack);
-    _vnStream = combinedStream;
-
-    const preview=$('vnPreview');
-    preview.srcObject=_vnStream;
-    preview.style.transform=(_vnFacingMode==='user'?'scaleX(-1)':'scaleX(1)');
-    try{await preview.play();}catch(e){}
-
+    await _vnAttachStream(_vnStream);
   }catch(e){
     // Fallback на 480p если устройство не тянет 720p
     try{
@@ -8691,23 +8715,7 @@ async function startVideoNote(){
           latency:0,
         }
       });
-      // ── Разделяем аудио и видео, обрабатываем аудио и объединяем обратно (fallback) ──
-      const originalVideoTrack = _vnStream.getVideoTracks()[0];
-      const originalAudioTrack = _vnStream.getAudioTracks()[0];
-      const originalAudioStream = new MediaStream([originalAudioTrack]);
-      const processedAudioStream = _applyAudioFiltersToStream(originalAudioStream);
-      const processedAudioTrack = processedAudioStream.getAudioTracks()[0];
-      
-      const combinedStream = new MediaStream();
-      combinedStream.addTrack(originalVideoTrack);
-      combinedStream.addTrack(processedAudioTrack);
-      _vnStream = combinedStream;
-
-      const preview=$('vnPreview');
-      preview.srcObject=_vnStream;
-      preview.style.transform=(_vnFacingMode==='user'?'scaleX(-1)':'scaleX(1)');
-      try{await preview.play();}catch(e){}
-
+      await _vnAttachStream(_vnStream);
     }catch(e2){
       if(e2.name==='NotAllowedError'||e2.name==='PermissionDeniedError')toast('Нет доступа к камере/микрофону','err');
       else toast('Ошибка камеры','err');
@@ -8796,6 +8804,7 @@ function _stopVnInternal(){
     // Сбрасываем состояние кнопки паузы
     const pauseBtn=$('vnPauseBtn');
     if(pauseBtn){pauseBtn.classList.remove('paused');pauseBtn.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <rect x=\"14\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\" /> <rect x=\"5\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\" /> </svg>';pauseBtn.title='Пауза';}
+    _vnCleanupPipeline();
     if(_vnStream){_vnStream.getTracks().forEach(t=>t.stop());_vnStream=null;}
     if(_vnMediaRecorder&&_vnMediaRecorder.state!=='inactive'){
       _vnMediaRecorder.addEventListener('stop',()=>resolve(_vnChunks),{once:true});
