@@ -1297,7 +1297,9 @@ async function _sendOutboxItem(item) {
     }
     if (!media) return false;
     env = { type: 'media', id: item.msgId, text: item.text || '', ts: item.ts, replyTo: item.replyTo || null,
-      forwarded: false, media, caption: item.caption || item.text || '' };
+      forwarded: false, media, caption: item.caption || item.text || '',
+      albumId: item.albumId || null, albumIndex: Number.isFinite(item.albumIndex) ? item.albumIndex : null,
+      albumTotal: Number.isFinite(item.albumTotal) ? item.albumTotal : null };
   } else {
     env = { type: 'msg', id: item.msgId, text: item.text || '', ts: item.ts, replyTo: item.replyTo || null, forwarded: false };
   }
@@ -1568,6 +1570,12 @@ function _wsTakeOver(){
   _wsReplaced = false; _wsTakeAt = Date.now();
   ensureWS();
 }
+function _sendActiveChatState(){
+  if(!wsUp)return;
+  const pid=(currentScreen==='scr-chat'&&activePid)?String(activePid).toLowerCase():null;
+  wsSend({type:'active-chat',peerId:pid});
+  wsAudit('active_chat_sent',{peerId:pid});
+}
 // При обычном возврате в приложение WebView может оставить WebSocket формально
 // открытым, хотя сообщения, пришедшие пока приложение было свёрнуто, остались
 // только в durable-очереди сервера. В таком случае registered не приходит ещё
@@ -1594,12 +1602,14 @@ document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible'){
     _wsTakeOver();
     _requestForegroundSync('visibility');
+    setTimeout(_sendActiveChatState,300);
   }
 });
 window.addEventListener('focus',()=>{
   wsAudit('window_focus');
   _wsTakeOver();
   _requestForegroundSync('focus');
+  setTimeout(_sendActiveChatState,150);
 });
 document.addEventListener('pointerdown',()=>{ if(_wsReplaced && Date.now()-_wsTakeAt>3000) _wsTakeOver(); },true);
 function ensureWS(){
@@ -1654,6 +1664,7 @@ function ensureWS(){
     wsAudit('auth_sent');
     updateSendBtn();
     if(activePid)wsSend({type:'query-presence',target:activePid});
+    setTimeout(_sendActiveChatState,50);
     // ГАРАНТИРОВАННАЯ ДОСТАВКА: processOutbox() удалён здесь
     // Раньше вызывался при onopen, но ещё раз в registered event — двойная отправка!
     // Теперь только _drainOutbox() в registered event — единая надёжная очередь
@@ -3187,6 +3198,7 @@ async function handleEnvelope(from,env){
           }catch(e){}
         }).catch(()=>{});
       }else{m.media=env.media;m.caption=env.caption;}
+      if(env.albumId){m.albumId=env.albumId;m.albumIndex=Number.isFinite(env.albumIndex)?env.albumIndex:null;m.albumTotal=Number.isFinite(env.albumTotal)?env.albumTotal:null;}
     }
     else if(env.type==='voice'){
       if(env.voice?.data){
@@ -5204,6 +5216,7 @@ window.openChatById=async function(pid){
 
   // Теперь переход: контент уже готов, главный поток свободен.
   goScreen('scr-chat');
+  _sendActiveChatState();
   initPinnedBar(pid);
   initAutoDelBtn(pid);
   ensureWS();warmKey(pid);
@@ -5461,7 +5474,7 @@ window.handleMediaSelect=async e=>{
       }
       if(f.type.startsWith('image/')){
         const c=await compressImage(f);
-        pendingFiles.push({name:c.name,type:c.type,data:c.dataURL,size:f.size,blob:f,isMedia:true});
+        pendingFiles.push({name:c.name,type:c.type,data:c.dataURL,size:f.size,blob:f,isMedia:true,isPhoto:true});
       }
     }
   }finally{
@@ -5586,6 +5599,7 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
     if(fileInfo&&fileInfo.isMedia){
       m.media=fileInfo.media||{type:fileInfo.type,data:fileInfo.data};
       m.caption=text;
+      if(fileInfo.albumId){m.albumId=fileInfo.albumId;m.albumIndex=fileInfo.albumIndex;m.albumTotal=fileInfo.albumTotal;}
     }else if(fileInfo&&fileInfo.isVideoNote){
       m.videoNote=true;
       m.videoBlobId=msgId;
@@ -5626,6 +5640,7 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
         await _storeBlobSafe(msgId+'_media',new Blob([base64ToArrayBuffer(b64)],{type:fileInfo.type||'image/jpeg'}));
         _outboxPush({type:'media',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,
           caption:text,mediaType:fileInfo.type||'image/jpeg',mediaBlobId:msgId+'_media',
+          albumId:fileInfo.albumId||null,albumIndex:Number.isFinite(fileInfo.albumIndex)?fileInfo.albumIndex:null,albumTotal:Number.isFinite(fileInfo.albumTotal)?fileInfo.albumTotal:null,
           nextTry:0,attempts:0});
       }else{
         _outboxPush({type:'msg',peerId:targetPid,msgId,text,ts,replyTo:replyTo||null,nextTry:0,attempts:0});
@@ -5670,7 +5685,23 @@ async function sendMsg(){
   await sendSingleMsg(text);inp.value='';inp.style.height='';cancelReply();
 }
 // ОПТИМИЗАЦИЯ 11: processSendQueue — обработка offline
-async function processSendQueue(caption){if(queueInProgress)return;queueInProgress=true;setInputsDisabled(true);const total=sendQueue.length;for(let i=0;i<total;i++){const fi=sendQueue[i];try{await sendSingleMsg(caption,fi);}catch(e){if(!wsUp){toast(`Нет связи. Файл будет отправлен при подключении`,'warn');}else{toast(`Ошибка отправки ${fi.name}`,'err');}}}sendQueue=[];queueInProgress=false;setInputsDisabled(false);hideProgressToast();}
+async function processSendQueue(caption){
+  if(queueInProgress)return;
+  queueInProgress=true;setInputsDisabled(true);
+  const total=sendQueue.length;
+  const photoCount=sendQueue.filter(f=>f&&f.isPhoto).length;
+  const albumId=photoCount>1?`album_${Date.now()}_${Math.random().toString(36).slice(2,8)}`:null;
+  let albumIndex=0;
+  for(let i=0;i<total;i++){
+    const original=sendQueue[i];
+    const fi=albumId&&original&&original.isPhoto
+      ? {...original,albumId,albumIndex:albumIndex++,albumTotal:photoCount}
+      : original;
+    try{await sendSingleMsg(caption,fi);}
+    catch(e){if(!wsUp){toast(`Нет связи. Файл будет отправлен при подключении`,'warn');}else{toast(`Ошибка отправки ${fi.name}`,'err');}}
+  }
+  sendQueue=[];queueInProgress=false;setInputsDisabled(false);hideProgressToast();
+}
 
 $('sendBtn').addEventListener('click',()=>sendMsg().catch(console.warn));
 $('messageInput').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg().catch(console.warn);}});
@@ -6680,6 +6711,7 @@ function buildRow(m,silent=false){
   const check=document.createElement('div');check.className='msg-check';check.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M20 6 9 17l-5-5\" /> </svg>';
   slot.appendChild(check);outer.appendChild(slot);
   const row=document.createElement('div');row.className=`msg-row ${m.type}${silent?' initial-render':''}`;row.dataset.msgid=m.id;row.dataset.msgtime=String(_messageTimeMs(m));
+  if(m.albumId)row.dataset.albumId=m.albumId;
   // Помечаем закреплённое сообщение
   if(activePid&&getPinnedMsgs(activePid).some(p=>p.id===m.id)){row.classList.add('pinned-msg');
     // Inject pin badge SVG
@@ -6818,7 +6850,7 @@ function buildRow(m,silent=false){
     // Загрузка src
     const _setImgSrc = (src) => {
       img.src = src;
-      img.onclick = e => { e.stopPropagation(); openLightbox(src); };
+      img.onclick = e => { e.stopPropagation(); openChatPhotoViewer(m,src); };
     };
 
     if(m.media.data){
@@ -6987,6 +7019,7 @@ function buildRow(m,silent=false){
 
   // Double-tap state
   let lastTap = 0;
+  let viewerSwipeStartX = 0;
 
   let hintTimer = null;
 
@@ -7040,6 +7073,7 @@ function buildRow(m,silent=false){
       pinchMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
       pinchMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
     } else if(e.touches.length === 1){
+      viewerSwipeStartX=e.touches[0].clientX;
       // Double-tap detection
       const now = Date.now();
       if(now - lastTap < 300){
@@ -7088,6 +7122,8 @@ function buildRow(m,silent=false){
     if(e.touches.length === 0){
       isPanning = false;
       clampTranslate();
+      const dx=(e.changedTouches[0]?.clientX||viewerSwipeStartX)-viewerSwipeStartX;
+      if(scale<=1.05&&Math.abs(dx)>55&&window._chatPhotoViewer)stepChatPhoto(dx<0?1:-1);
     }
   }, {passive:false});
 
@@ -7105,15 +7141,40 @@ function buildRow(m,silent=false){
     applyTransform(false);
   }, {passive:false});
 
-  window.openLightbox = src => {
+  window.openLightbox = (src,keepViewer=false) => {
     img.src = src;
     resetZoom(false);
+    if(!keepViewer)window._chatPhotoViewer=null;
     overlay.classList.add('open');
     showHint();
   };
 
+  window.openChatPhotoViewer = async (message,src) => {
+    const pid=activePid;let msgs=[];
+    try{msgs=await loadMsgs(pid);}catch(e){}
+    const photos=msgs.filter(x=>x&&x.media&&(x.media.data||x.media.blobId));
+    const list=[];
+    for(const p of photos){
+      let u=p.media.data||p.media._tempUrl||null;
+      if(!u&&p.media.blobId){try{const b=await loadBlob(p.media.blobId);if(b)u=URL.createObjectURL(new Blob([b],{type:p.media.type||'image/jpeg'}));}catch(e){}}
+      if(u)list.push({id:p.id,src:u});
+    }
+    if(!list.length){openLightbox(src);return;}
+    const index=Math.max(0,list.findIndex(x=>x.id===message.id));
+    window._chatPhotoViewer={list,index};
+    openLightbox(list[index].src,true);
+    const counter=$('lightboxPhotoCounter');if(counter)counter.textContent=`${index+1} / ${list.length}`;
+  };
+  window.stepChatPhoto = direction => {
+    const v=window._chatPhotoViewer;if(!v||!v.list.length)return;
+    v.index=(v.index+direction+v.list.length)%v.list.length;
+    openLightbox(v.list[v.index].src,true);
+    const counter=$('lightboxPhotoCounter');if(counter)counter.textContent=`${v.index+1} / ${v.list.length}`;
+  };
+
   window.closeLightbox = () => {
     overlay.classList.remove('open');
+    window._chatPhotoViewer=null;
     // Небольшая задержка перед сбросом чтобы анимация закрытия прошла
     setTimeout(() => resetZoom(false), 300);
   };
@@ -7196,6 +7257,24 @@ window.deleteSelectedMessages=deleteSelectedMessages;window.exitSelectionMode=ex
 
 // ── HISTORY ──
 let _historyOldestTime=null,_historyNoMore=true,_loadingOlder=false;
+function buildMessageBlocks(messages,silent=false){
+  const frag=document.createDocumentFragment();
+  for(let i=0;i<messages.length;i++){
+    const m=messages[i];
+    if(m&&m.albumId&&m.media){
+      const group=[m];
+      while(i+1<messages.length&&messages[i+1].albumId===m.albumId&&messages[i+1].media)group.push(messages[++i]);
+      if(group.length>1){
+        const wrap=document.createElement('div');
+        wrap.className=`album-grid ${m.type==='sent'?'sent':'recv'}`;
+        group.sort((a,b)=>(a.albumIndex??0)-(b.albumIndex??0)).forEach(x=>wrap.appendChild(buildRow(x,silent)));
+        frag.appendChild(wrap);continue;
+      }
+    }
+    frag.appendChild(buildRow(m,silent));
+  }
+  return frag;
+}
 async function loadChatHistory(pid,reset=false){
   const area=$('messagesArea');const msgs=await loadMsgs(pid);const total=msgs.length;
   const INITIAL_BATCH=30;
@@ -7217,6 +7296,11 @@ async function loadChatHistory(pid,reset=false){
         const ts=new Date(m.time).getTime();
         if(prevTs===null||!isSameDay(prevTs,ts)){
           frag.appendChild(buildDateSeparator(ts));
+        }
+        if(m.albumId&&m.media&&i+1<msgs.length&&msgs[i+1].albumId===m.albumId){
+          const group=[];let j=i;
+          while(j<msgs.length&&msgs[j].albumId===m.albumId&&msgs[j].media){group.push(msgs[j]);j++;}
+          frag.appendChild(buildMessageBlocks(group,true));i=j-1;prevTs=new Date(group[group.length-1].time).getTime();continue;
         }
         frag.appendChild(buildRow(m,true));
         prevTs=ts;
@@ -7310,6 +7394,11 @@ async function loadOlderMessages(){
 function appendOrReloadMsg(pid,m){
   if(activePid!==pid)return;
   const area=$('messagesArea');
+  // Второй и последующие элементы альбома требуют перестройки блока,
+  // чтобы уже показанные фотографии объединились без дублей в DOM.
+  if(m.albumId&&m.media&&area.querySelector(`.msg-row[data-msgid][data-album-id="${m.albumId}"]`)){
+    loadChatHistory(pid,true).catch(()=>{});return;
+  }
   const ec=area.querySelector('.empty-chat');if(ec)ec.remove();
   // ── Дедупликация DOM: если строка уже есть — заменяем, не добавляем новую ──
   const existingRow=area.querySelector(`.msg-row[data-msgid="${m.id}"],.sys-msg[data-msgid="${m.id}"]`);
@@ -7637,6 +7726,8 @@ window.leaveChat=async()=>{
   // ИСПРАВЛЕНИЕ: перед выходом из чата — отправляем сигнал остановки typing и activity.
   // Собеседник немедленно уберёт "печатает..." (как в Telegram).
   if (activePid && wsUp) {
+    wsSend({type:'active-chat',peerId:null});
+    wsAudit('active_chat_sent',{peerId:null});
     // Сбрасываем таймер typing перед отправкой stop
     clearTimeout(window._tyd);
     window._tyd = null;
