@@ -598,6 +598,39 @@ function _sortMessagesChronologically(list){
   }).map(x=>x.m);
 }
 
+// Каноническая форма истории. Один и тот же envelope может попасть в IDB
+// повторно после восстановления соединения. Для альбома дополнительно
+// допускается только одна запись на albumIndex: это не меняет порядок фото и
+// не даёт повторной доставке создать лишнюю плитку.
+function _normalizeMessageHistory(list){
+  const byId=new Map();
+  for(const raw of (Array.isArray(list)?list:[])){
+    if(!raw||typeof raw!=='object')continue;
+    const id=String(raw.id||'');
+    if(!id)continue;
+    const prev=byId.get(id);
+    if(!prev){byId.set(id,raw);continue;}
+    // Оставляем более полную запись, не теряя поля из другой попытки сохранения.
+    byId.set(id,{...prev,...raw,media:raw.media||prev.media,voice:raw.voice||prev.voice,file:raw.file||prev.file});
+  }
+  const albumIndexes=new Map(),out=[];
+  for(const m of byId.values()){
+    if(m.albumId&&m.media&&Number.isFinite(m.albumIndex)){
+      const key=String(m.albumId)+'\u0000'+String(m.albumIndex);
+      const old=albumIndexes.get(key);
+      if(old){
+        const oldScore=Number(!!old.media?.blobId)+Number(!!old.media?.data)+Number(!!old.media?.type);
+        const newScore=Number(!!m.media?.blobId)+Number(!!m.media?.data)+Number(!!m.media?.type);
+        if(newScore>oldScore){const oi=out.indexOf(old);if(oi>=0)out[oi]=m;albumIndexes.set(key,m);}
+        continue;
+      }
+      albumIndexes.set(key,m);
+    }
+    out.push(m);
+  }
+  return _sortMessagesChronologically(out);
+}
+
 // История сообщений хранится ТОЛЬКО в IndexedDB. Раньше здесь был
 // открытый текстовый бэкап в localStorage — убран по требованиям безопасности.
 async function loadMsgs(peerId){
@@ -616,19 +649,19 @@ async function loadMsgs(peerId){
     if((!idbResult||!idbResult.length)&&legacy&&legacy.length){
       try{ await _idbPut(peerId,legacy); }catch(e){}
       localStorage.removeItem(`bc_msgs_${peerId}`);
-      return _sortMessagesChronologically(legacy);
+      return _normalizeMessageHistory(legacy);
     }
     if(legacy) localStorage.removeItem(`bc_msgs_${peerId}`);
-    return _sortMessagesChronologically(idbResult||[]);
+    return _normalizeMessageHistory(idbResult||[]);
   }
   // IDB недоступен — показываем старый бэкап, чтобы не потерять данные в этот раз
-  return _sortMessagesChronologically(legacy&&legacy.length?legacy:[]);
+  return _normalizeMessageHistory(legacy&&legacy.length?legacy:[]);
 }
 
 async function saveMsgs(peerId,messages){
   // Сохраняем канонический порядок, чтобы любой следующий рендер
   // начинался с хронологически отсортированной истории.
-  const ordered=_sortMessagesChronologically(messages);
+  const ordered=_normalizeMessageHistory(messages);
   for(let i=0;i<3;i++){
     try{ await _idbPut(peerId,ordered); return; }catch(e){ db=null;_dbOpenPromise=null; }
     if(i<2) await new Promise(r=>setTimeout(r,i===0?80:200));
@@ -961,7 +994,7 @@ async function warmAllChatKeys(){
 }
 const chatLocks=new Map();
 async function withChatLock(pid,fn){while(chatLocks.get(pid))await chatLocks.get(pid);let resolveLock;const lockPromise=new Promise(res=>{resolveLock=res;});chatLocks.set(pid,lockPromise);try{return await fn();}finally{chatLocks.delete(pid);resolveLock();}}
-async function upsertMsg(pid,m){return withChatLock(pid,async()=>{let a=await loadMsgs(pid);const i=a.findIndex(x=>x.id===m.id);if(i!==-1)a[i]={...a[i],...m};else{a.push(m);if(a.length>500)a=a.slice(-500);}await saveMsgs(pid,a);});}
+async function upsertMsg(pid,m){return withChatLock(pid,async()=>{let a=await loadMsgs(pid);const i=a.findIndex(x=>x.id===m.id);if(i!==-1)a[i]={...a[i],...m};else{a.push(m);if(a.length>500)a=a.slice(-500);}await saveMsgs(pid,_normalizeMessageHistory(a));});}
 
 // ── CRYPTO ──
 const keyCache={};
@@ -5803,8 +5836,7 @@ function deleteMsg(msgId){
         remaining=msgs.filter(m=>!deletedIds.includes(m.id));
         await saveMsgs(activePid,remaining);
       });
-      const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
-      if(row)(row.closest('.msg-row-outer')||row).remove();
+      _removeMsgRows(deletedIds.length?deletedIds:[msgId],deletedAlbumId);
       const last=remaining[remaining.length-1];
       await updateChat(activePid,{lastMsg:last?.text||(last?.voice?'Голосовое':last?.media?'Фото':last?.file?`${last.file.name}`:''),lastMsgTime:last?.time?new Date(last.time).getTime():null});
       if(activePid!==MY_ID&&deletedIds.length){
@@ -5815,13 +5847,14 @@ function deleteMsg(msgId){
   });
 }
 async function handleInDelete(from,msgId){
-  let albumId=null;
+  let albumId=null,doomedIds=[];
   await withChatLock(from,async()=>{
     const msgs=await loadMsgs(from);
     const target=msgs.find(m=>m.id===msgId);
     if(!target)return;
     albumId=target.albumId||null;
     const doomed=msgs.filter(m=>m.id===msgId||(albumId&&m.albumId===albumId));
+    doomedIds=doomed.map(m=>m.id);
     for(const m of doomed){
       if(m.media?.blobId)deleteBlob(m.media.blobId);
       if(m.voice?.blobId)deleteBlob(m.voice.blobId);
@@ -5829,10 +5862,7 @@ async function handleInDelete(from,msgId){
     }
     await saveMsgs(from,msgs.filter(m=>!doomed.includes(m)));
   });
-  if(activePid===from){
-    const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
-    if(row)(row.closest('.msg-row-outer')||row).remove();
-  }
+  if(activePid===from)_removeMsgRows([msgId,...doomedIds],albumId);
 }
 
 // ══════════════════════════════════════════════════════
@@ -7303,6 +7333,7 @@ function deleteSelectedMessages(){
         newMsgs=msgs.filter(m=>!(selectedMessages.has(m.id)||(m.albumId&&selectedAlbumIds.has(m.albumId))));
         await saveMsgs(pidForLock,newMsgs);
       });
+      _removeMsgRows([...selectedMessages],null);
       for(const id of selectedMessages){const row=document.querySelector(`.msg-row[data-msgid="${id}"]`);if(row)(row.closest('.msg-row-outer')||row).remove();if(activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'delete',msgId:id,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});}}}
       const last=newMsgs[newMsgs.length-1];await updateChat(activePid,{lastMsg:last?.text||(last?.voice?'Голосовое':last?.media?'Фото':last?.file?`${last.file.name}`:''),lastMsgTime:last?.time?new Date(last.time).getTime():null});exitSelectionMode();toast('Сообщения удалены');
     }
@@ -7312,25 +7343,69 @@ window.deleteSelectedMessages=deleteSelectedMessages;window.exitSelectionMode=ex
 
 // ── HISTORY ──
 let _historyOldestTime=null,_historyNoMore=true,_loadingOlder=false;
+// ── ЕДИНАЯ МОДЕЛЬ ОТОБРАЖЕНИЯ ──────────────────────────────────────────
+// В хранилище каждое фото — отдельное сообщение (id, albumId, albumIndex).
+// На экране альбом — ОДИН элемент. Все пути отрисовки (открытие чата,
+// догрузка, дозагрузка старых, приход нового фото) работают через эти
+// элементы, поэтому альбом не может ни раздвоиться, ни "порваться" границей
+// порции истории.
+function _buildDisplayItems(msgs){
+  const items=[],byAlbum=new Map();
+  for(const m of (Array.isArray(msgs)?msgs:[])){
+    if(!m)continue;
+    if(m.albumId&&m.media){
+      let it=byAlbum.get(m.albumId);
+      if(!it){it={album:true,albumId:m.albumId,msgs:[]};byAlbum.set(m.albumId,it);items.push(it);}
+      it.msgs.push(m);
+    }else items.push({album:false,msgs:[m]});
+  }
+  for(const it of items){
+    if(it.album){
+      const seen=new Set();
+      it.msgs=it.msgs.filter(m=>{
+        if(!Number.isFinite(m.albumIndex))return true;
+        if(seen.has(m.albumIndex))return false;
+        seen.add(m.albumIndex);return true;
+      }).sort((a,b)=>(Number.isFinite(a.albumIndex)?a.albumIndex:0)-(Number.isFinite(b.albumIndex)?b.albumIndex:0));
+      if(it.msgs.length<2)it.album=false;
+    }
+    const times=it.msgs.map(x=>_messageTimeMs(x));
+    it.first=Math.min(...times);it.last=Math.max(...times);
+    it.ids=it.msgs.map(x=>x.id);
+  }
+  return items;
+}
+function _renderedIdSet(area){
+  const set=new Set();
+  area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]').forEach(r=>{
+    set.add(r.dataset.msgid);
+    if(r.dataset.msgids)r.dataset.msgids.split(',').forEach(x=>x&&set.add(x));
+  });
+  return set;
+}
+function _buildItemNode(it,silent){
+  return it.album?buildAlbumRow(it.msgs,silent):buildRow(it.msgs[0],silent);
+}
+function _removeMsgRows(ids,albumId){
+  const idSet=new Set((ids||[]).filter(Boolean));
+  document.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]').forEach(r=>{
+    const own=[r.dataset.msgid,...(r.dataset.msgids?r.dataset.msgids.split(','):[])];
+    if(own.some(x=>idSet.has(x))||(albumId&&r.dataset.albumId===albumId))(r.closest('.msg-row-outer')||r).remove();
+  });
+}
 function buildMessageBlocks(messages,silent=false){
   const frag=document.createDocumentFragment();
-  const renderedAlbums=new Set();
-  for(let i=0;i<messages.length;i++){
-    const m=messages[i];
-    if(m&&m.albumId&&m.media){
-      if(renderedAlbums.has(m.albumId))continue;
-      renderedAlbums.add(m.albumId);
-      const group=messages.filter(x=>x&&x.albumId===m.albumId&&x.media);
-      if(group.length>1){
-        frag.appendChild(buildAlbumRow(group,silent));continue;
-      }
-    }
-    frag.appendChild(buildRow(m,silent));
-  }
+  for(const it of _buildDisplayItems(messages))frag.appendChild(_buildItemNode(it,silent));
   return frag;
 }
 function buildAlbumRow(messages,silent=false){
-  const group=[...messages].sort((a,b)=>(a.albumIndex??0)-(b.albumIndex??0));
+  const seenIndexes=new Set();
+  const group=[...messages].filter(m=>{
+    if(!m||!m.media)return false;
+    if(!Number.isFinite(m.albumIndex))return true;
+    if(seenIndexes.has(m.albumIndex))return false;
+    seenIndexes.add(m.albumIndex);return true;
+  }).sort((a,b)=>(a.albumIndex??0)-(b.albumIndex??0));
   const first=group[0];
   const base=buildRow(first,silent);
   const baseRow=base.querySelector('.msg-row');
@@ -7381,6 +7456,8 @@ function buildAlbumRow(messages,silent=false){
     const cap=document.createElement('div');cap.className='media-caption-row bubble-text';cap.innerHTML=formatText(first.caption);baseBubble.appendChild(cap);
   }
   baseRow.dataset.albumId=first.albumId;
+  baseRow.dataset.msgids=group.map(x=>x.id).join(',');
+  baseRow.dataset.msgtime=String(Math.min(...group.map(x=>_messageTimeMs(x))));
   return base;
 }
 const _albumRenderTimers=new Map();
@@ -7394,87 +7471,78 @@ function scheduleAlbumRender(pid){
 async function loadChatHistory(pid,reset=false){
   const area=$('messagesArea');const msgs=await loadMsgs(pid);const total=msgs.length;
   const INITIAL_BATCH=30;
+  const items=_buildDisplayItems(msgs);
   if(reset){
-    // Очищаем область сообщений (floatingDate теперь снаружи — не трогаем)
     area.innerHTML='';
     renderedCount=0;
     _historyOldestTime=null;_historyNoMore=true;
-    if(!total){
-      const ec=document.createElement('div');ec.className='empty-chat';ec.innerHTML=`<div class="empty-chat-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /> </svg></div><div class="empty-chat-text">Нет сообщений<br><span style="font-size:11px;font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;opacity:.6">Напишите первое сообщение</span></div>`;area.appendChild(ec);
+    if(!items.length){
+      const ec=document.createElement('div');ec.className='empty-chat';ec.innerHTML=`<div class="empty-chat-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /> </svg></div><div class="empty-chat-text">Нет сообщений<br><span style="font-size:11px;font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;opacity:.6">Напишите первое сообщение</span></div>`;
+      area.appendChild(ec);
     }else{
-      // Рендерим ТОЛЬКО последние N сообщений. Остальные подгружаются при скролле
-      // вверх — иначе открытие чата с сотнями сообщений блокирует анимацию.
+      // Порция режется по ЭЛЕМЕНТАМ (альбом = один элемент), а не по сообщениям.
       const frag=document.createDocumentFragment();
       let prevTs=null;
-      const renderedAlbums=new Set();
-      const startIdx=Math.max(0,msgs.length-INITIAL_BATCH);
-      for(let i=startIdx;i<msgs.length;i++){
-        const m=msgs[i];
-        if(m.albumId&&m.media){
-          if(renderedAlbums.has(m.albumId))continue;
-          renderedAlbums.add(m.albumId);
-          const group=msgs.filter(x=>x&&x.albumId===m.albumId&&x.media);
-          if(group.length>1){
-            const groupTs=group.reduce((min,x)=>Math.min(min,new Date(x.time).getTime()),Infinity);
-            if(prevTs===null||!isSameDay(prevTs,groupTs))frag.appendChild(buildDateSeparator(groupTs));
-            frag.appendChild(buildAlbumRow(group,true));
-            prevTs=group.reduce((max,x)=>Math.max(max,new Date(x.time).getTime()),0);
-            continue;
-          }
-        }
-        const ts=new Date(m.time).getTime();
-        if(prevTs===null||!isSameDay(prevTs,ts)){
-          frag.appendChild(buildDateSeparator(ts));
-        }
-        frag.appendChild(buildRow(m,true));
-        prevTs=ts;
+      const startIdx=Math.max(0,items.length-INITIAL_BATCH);
+      for(let i=startIdx;i<items.length;i++){
+        const it=items[i];
+        if(prevTs===null||!isSameDay(prevTs,it.first))frag.appendChild(buildDateSeparator(it.first));
+        frag.appendChild(_buildItemNode(it,true));
+        prevTs=it.last;
       }
       area.appendChild(frag);
       renderedCount=total;
-      _historyOldestTime=new Date(msgs[startIdx].time).getTime();
+      _historyOldestTime=items[startIdx].first;
       _historyNoMore=startIdx===0;
     }
     area.scrollTop=area.scrollHeight;
     initFloatingDate();
   }else{
-    // Инкрементальная загрузка: добавляем только те сообщения которых нет в DOM
-    const area=$('messagesArea');
     const wasBot=area.scrollHeight-area.scrollTop-area.clientHeight<80;
-    // Собираем набор уже отрисованных ID — надёжнее чем slice по индексу
-    const renderedIds=new Set([...area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]')].map(r=>r.dataset.msgid));
-    // При reset=true в DOM находятся только последние 30 сообщений.
-    // Остальные записи — старая история, а не новые события доставки.
-    // Раньше они все добавлялись в конец и перемешивали офлайн-сообщения
-    // со старыми сообщениями.
+    // Набор ВСЕХ отрисованных id — включая вторую, третью… фото альбома.
+    const renderedIds=_renderedIdSet(area);
     const renderedRows=[...area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]')];
     const newestRenderedTime=renderedRows.reduce((max,row)=>{
       const t=Number(row.dataset.msgtime||0);return t>max?t:max;
     },0);
-    const newMsgs=msgs.filter(m=>!renderedIds.has(m.id)&&(_messageTimeMs(m)>=newestRenderedTime||!newestRenderedTime));
-    if(newMsgs.length){
+    const toAppend=[];
+    for(const it of items){
+      const have=it.ids.filter(id=>renderedIds.has(id));
+      if(have.length){
+        // Альбом уже на экране. Если к нему добавились фото — перестраиваем его на месте.
+        if(it.album){
+          const row=area.querySelector(`.msg-row[data-album-id="${it.albumId}"]`);
+          if(row){
+            const cur=(row.dataset.msgids||row.dataset.msgid||'').split(',').filter(Boolean);
+            if(cur.length!==it.ids.length||cur.some((x,k)=>x!==it.ids[k])){
+              const node=buildAlbumRow(it.msgs,true);
+              const outer=row.closest('.msg-row-outer')||row;
+              const nodeOuter=(node.classList&&node.classList.contains('msg-row-outer'))?node:(node.querySelector&&node.querySelector('.msg-row-outer'))||node;
+              outer.replaceWith(nodeOuter);
+            }
+          }
+        }
+        continue;
+      }
+      if(!newestRenderedTime||it.first>=newestRenderedTime)toAppend.push(it);
+    }
+    if(toAppend.length){
       const frag=document.createDocumentFragment();
-      // Для определения разделителя дат берём timestamp последнего сепаратора
       const prevSeps=area.querySelectorAll('.date-separator');
       const lastSep=prevSeps.length?prevSeps[prevSeps.length-1]:null;
       let prevTs=lastSep?parseInt(lastSep.dataset.dateTs):null;
-      for(let i=0;i<newMsgs.length;i++){
-        const m=newMsgs[i];
-        const ts=new Date(m.time).getTime();
-        if(prevTs===null||!isSameDay(prevTs,ts)){
-          const sep=buildDateSeparator(ts);
+      for(const it of toAppend){
+        if(prevTs===null||!isSameDay(prevTs,it.first)){
+          const sep=buildDateSeparator(it.first);
           frag.appendChild(sep);
           observeDateSeparator(sep);
         }
-        if(m.albumId&&m.media&&i+1<newMsgs.length&&newMsgs[i+1].albumId===m.albumId){
-          const group=[];let j=i;
-          while(j<newMsgs.length&&newMsgs[j].albumId===m.albumId&&newMsgs[j].media){group.push(newMsgs[j]);j++;}
-          frag.appendChild(buildMessageBlocks(group));i=j-1;prevTs=new Date(group[group.length-1].time).getTime();continue;
-        }
-        frag.appendChild(buildRow(m));prevTs=ts;
+        frag.appendChild(_buildItemNode(it,false));
+        prevTs=it.last;
       }
       area.appendChild(frag);
       renderedCount=total;
-      if(_historyOldestTime===null&&msgs.length)_historyOldestTime=new Date(msgs[0].time).getTime();
+      if(_historyOldestTime===null&&items.length)_historyOldestTime=items[0].first;
       if(wasBot)area.scrollTop=area.scrollHeight;
     }
   }
@@ -7491,41 +7559,29 @@ async function loadOlderMessages(){
     if(_historyOldestTime===null){
       _historyNoMore=true;return;
     }
-    const older=all.filter(m=>new Date(m.time).getTime()<_historyOldestTime);
+    const items=_buildDisplayItems(all);
+    const renderedIds=_renderedIdSet(area);
+    // Только элементы, которых ещё нет на экране и которые начались раньше текущей границы.
+    const older=items.filter(it=>it.first<_historyOldestTime&&!it.ids.some(id=>renderedIds.has(id)));
     if(!older.length){_historyNoMore=true;return;}
     const batch=older.slice(-30);
     const frag=document.createDocumentFragment();
     let prevTs=null;
-    const renderedAlbums=new Set();
-    for(let i=0;i<batch.length;i++){
-      const m=batch[i];
-      if(m.albumId&&m.media){
-        if(renderedAlbums.has(m.albumId))continue;
-        renderedAlbums.add(m.albumId);
-        const group=all.filter(x=>x&&x.albumId===m.albumId&&x.media);
-        if(group.length>1){
-          const groupTs=group.reduce((min,x)=>Math.min(min,new Date(x.time).getTime()),Infinity);
-          if(prevTs===null||!isSameDay(prevTs,groupTs))frag.appendChild(buildDateSeparator(groupTs));
-          frag.appendChild(buildAlbumRow(group,true));
-          prevTs=group.reduce((max,x)=>Math.max(max,new Date(x.time).getTime()),0);
-          continue;
-        }
-      }
-      const ts=new Date(m.time).getTime();
-      if(prevTs===null||!isSameDay(prevTs,ts))frag.appendChild(buildDateSeparator(ts));
-      frag.appendChild(buildRow(m,true));
-      prevTs=ts;
+    for(const it of batch){
+      if(prevTs===null||!isSameDay(prevTs,it.first))frag.appendChild(buildDateSeparator(it.first));
+      frag.appendChild(_buildItemNode(it,true));
+      prevTs=it.last;
     }
     const prevHeight=area.scrollHeight;
     area.insertBefore(frag,area.firstChild);
     // Если день на стыке совпадает — убираем дублирующий разделитель
-    const after=frag.nextElementSibling;
-    if(after&&after.classList&&after.classList.contains('date-separator')&&prevTs!==null){
-      const afterTs=parseInt(after.dataset.dateTs);
-      if(!isNaN(afterTs)&&isSameDay(prevTs,afterTs))after.remove();
+    const seps=[...area.querySelectorAll('.date-separator')];
+    for(let k=0;k<seps.length-1;k++){
+      const a=parseInt(seps[k].dataset.dateTs),b=parseInt(seps[k+1].dataset.dateTs);
+      if(!isNaN(a)&&!isNaN(b)&&isSameDay(a,b)&&seps[k].nextElementSibling===seps[k+1])seps[k].remove();
     }
     area.scrollTop+=(area.scrollHeight-prevHeight);
-    _historyOldestTime=new Date(batch[0].time).getTime();
+    _historyOldestTime=batch[0].first;
     if(batch.length===older.length)_historyNoMore=true;
     renderedCount=area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]').length;
   }catch(e){
