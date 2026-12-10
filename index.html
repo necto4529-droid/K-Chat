@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=4.5.12" defer></script>
+  <script src="js/script.js?v=4.5.14" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -180,7 +180,10 @@
 
 <div class="lightbox-overlay" id="lightboxOverlay">
   <span class="lightbox-close" onclick="closeLightbox()"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>
+  <button class="lightbox-nav lightbox-prev" aria-label="Предыдущая фотография" onclick="event.stopPropagation();stepChatPhoto(-1)">‹</button>
   <img class="lightbox-img" id="lightboxImg" src="" alt="" draggable="false">
+  <button class="lightbox-nav lightbox-next" aria-label="Следующая фотография" onclick="event.stopPropagation();stepChatPhoto(1)">›</button>
+  <div class="lightbox-photo-counter" id="lightboxPhotoCounter"></div>
   <div class="lightbox-zoom-hint" id="lightboxZoomHint">щипок для масштаба · двойной тап для сброса</div>
 </div>
 
