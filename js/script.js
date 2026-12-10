@@ -7158,8 +7158,9 @@ function buildRow(m,silent=false){
 
   window.openLightbox = (src,keepViewer=false) => {
     img.style.opacity='0';
+    img.style.filter='blur(4px)';
     img.src = src;
-    img.onload=()=>{img.style.opacity='1';};
+    img.onload=()=>{img.style.opacity='1';img.style.filter='blur(0)';};
     resetZoom(false);
     if(!keepViewer)window._chatPhotoViewer=null;
     overlay.classList.add('open');
@@ -7276,11 +7277,13 @@ window.deleteSelectedMessages=deleteSelectedMessages;window.exitSelectionMode=ex
 let _historyOldestTime=null,_historyNoMore=true,_loadingOlder=false;
 function buildMessageBlocks(messages,silent=false){
   const frag=document.createDocumentFragment();
+  const renderedAlbums=new Set();
   for(let i=0;i<messages.length;i++){
     const m=messages[i];
     if(m&&m.albumId&&m.media){
-      const group=[m];
-      while(i+1<messages.length&&messages[i+1].albumId===m.albumId&&messages[i+1].media)group.push(messages[++i]);
+      if(renderedAlbums.has(m.albumId))continue;
+      renderedAlbums.add(m.albumId);
+      const group=messages.filter(x=>x&&x.albumId===m.albumId&&x.media);
       if(group.length>1){
         frag.appendChild(buildAlbumRow(group,silent));continue;
       }
@@ -7330,10 +7333,13 @@ function buildAlbumRow(messages,silent=false){
     ticks.innerHTML=first._pending?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>':(first.delivered?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>':'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>');
     meta.appendChild(ticks);
   }
-  // Overlay принадлежит последней плитке, а не grid-контейнеру.
-  // Поэтому он не создаёт дополнительную ячейку и всегда лежит поверх фото.
-  roots[roots.length-1].appendChild(meta);
-  baseBubble.appendChild(grid);
+  const shell=document.createElement('div');
+  shell.className='album-shell';
+  shell.appendChild(grid);
+  // Overlay принадлежит общей оболочке альбома и всегда находится
+  // строго в её правом нижнем углу, независимо от раскладки плиток.
+  shell.appendChild(meta);
+  baseBubble.appendChild(shell);
   if(first.caption&&first.caption.trim()){
     const cap=document.createElement('div');cap.className='media-caption-row bubble-text';cap.innerHTML=formatText(first.caption);baseBubble.appendChild(cap);
   }
@@ -7363,17 +7369,25 @@ async function loadChatHistory(pid,reset=false){
       // вверх — иначе открытие чата с сотнями сообщений блокирует анимацию.
       const frag=document.createDocumentFragment();
       let prevTs=null;
+      const renderedAlbums=new Set();
       const startIdx=Math.max(0,msgs.length-INITIAL_BATCH);
       for(let i=startIdx;i<msgs.length;i++){
         const m=msgs[i];
+        if(m.albumId&&m.media){
+          if(renderedAlbums.has(m.albumId))continue;
+          renderedAlbums.add(m.albumId);
+          const group=msgs.filter(x=>x&&x.albumId===m.albumId&&x.media);
+          if(group.length>1){
+            const groupTs=group.reduce((min,x)=>Math.min(min,new Date(x.time).getTime()),Infinity);
+            if(prevTs===null||!isSameDay(prevTs,groupTs))frag.appendChild(buildDateSeparator(groupTs));
+            frag.appendChild(buildAlbumRow(group,true));
+            prevTs=group.reduce((max,x)=>Math.max(max,new Date(x.time).getTime()),0);
+            continue;
+          }
+        }
         const ts=new Date(m.time).getTime();
         if(prevTs===null||!isSameDay(prevTs,ts)){
           frag.appendChild(buildDateSeparator(ts));
-        }
-        if(m.albumId&&m.media&&i+1<msgs.length&&msgs[i+1].albumId===m.albumId){
-          const group=[];let j=i;
-          while(j<msgs.length&&msgs[j].albumId===m.albumId&&msgs[j].media){group.push(msgs[j]);j++;}
-          frag.appendChild(buildMessageBlocks(group,true));i=j-1;prevTs=new Date(group[group.length-1].time).getTime();continue;
         }
         frag.appendChild(buildRow(m,true));
         prevTs=ts;
@@ -7445,15 +7459,23 @@ async function loadOlderMessages(){
     const batch=older.slice(-30);
     const frag=document.createDocumentFragment();
     let prevTs=null;
+    const renderedAlbums=new Set();
     for(let i=0;i<batch.length;i++){
       const m=batch[i];
+      if(m.albumId&&m.media){
+        if(renderedAlbums.has(m.albumId))continue;
+        renderedAlbums.add(m.albumId);
+        const group=all.filter(x=>x&&x.albumId===m.albumId&&x.media);
+        if(group.length>1){
+          const groupTs=group.reduce((min,x)=>Math.min(min,new Date(x.time).getTime()),Infinity);
+          if(prevTs===null||!isSameDay(prevTs,groupTs))frag.appendChild(buildDateSeparator(groupTs));
+          frag.appendChild(buildAlbumRow(group,true));
+          prevTs=group.reduce((max,x)=>Math.max(max,new Date(x.time).getTime()),0);
+          continue;
+        }
+      }
       const ts=new Date(m.time).getTime();
       if(prevTs===null||!isSameDay(prevTs,ts))frag.appendChild(buildDateSeparator(ts));
-      if(m.albumId&&m.media&&i+1<batch.length&&batch[i+1].albumId===m.albumId){
-        const group=[];let j=i;
-        while(j<batch.length&&batch[j].albumId===m.albumId&&batch[j].media){group.push(batch[j]);j++;}
-        frag.appendChild(buildMessageBlocks(group,true));i=j-1;prevTs=new Date(group[group.length-1].time).getTime();continue;
-      }
       frag.appendChild(buildRow(m,true));
       prevTs=ts;
     }
