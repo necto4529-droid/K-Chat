@@ -7319,20 +7319,13 @@ function buildAlbumRow(messages,silent=false){
     if(oddAlbum&&image){
       const markWide=()=>{
         const ratio=(image.naturalWidth||0)/(image.naturalHeight||1);
-        // В нечётной группе любой заметно неквадратный снимок становится
-        // крупной плиткой 2×2: так не остаётся пустой клетки.
-        if(ratio>1.15||ratio<0.87)photo.classList.add('album-tile-large');
+        if(ratio>=1.35)photo.classList.add('album-tile-wide');
       };
       image.addEventListener('load',markWide);
       if(image.complete)markWide();
     }
     grid.appendChild(photo);
   });
-  // Если все снимки почти квадратные, растягиваем последний на две колонки.
-  // Альбом всё равно остаётся заполненным при нечётном количестве фото.
-  if(oddAlbum&&!roots.some(photo=>photo.classList.contains('album-tile-large'))&&roots.length){
-    roots[roots.length-1].classList.add('album-tile-wide');
-  }
   // Время и галочки принадлежат альбому целиком, а не отдельной фотографии.
   const meta=document.createElement('div');
   meta.className='media-meta-overlay album-meta-overlay';
