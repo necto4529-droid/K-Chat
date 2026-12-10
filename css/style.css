@@ -614,6 +614,9 @@ html.median-android #scr-chat>.chat-header{
     .album-grid.sent{margin-left:auto;border-bottom-right-radius:4px}
     .album-grid.recv{margin-right:auto;border-bottom-left-radius:4px}
     .album-grid>div{position:relative;min-width:0;overflow:hidden}
+    /* Метаданные альбома не должны становиться элементом CSS Grid.
+       Они лежат поверх последней части фотографии, как в Telegram. */
+    .album-grid>.album-meta-overlay{position:absolute!important;right:5px;bottom:5px;z-index:3;grid-column:auto!important;grid-row:auto!important;width:max-content!important;min-width:0!important;overflow:visible!important}
     .album-grid .media-img{width:100%!important;height:126px!important;min-width:0!important;max-width:none!important;max-height:none!important;object-fit:cover!important;border-radius:0!important;transition:filter .18s ease,transform .22s ease}
     .album-grid>div:active .media-img{filter:brightness(.82);transform:scale(.985)}
     .album-grid .album-meta-overlay{right:5px;bottom:5px;padding:3px 6px;z-index:2}
