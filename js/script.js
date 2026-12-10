@@ -7330,7 +7330,10 @@ function buildAlbumRow(messages,silent=false){
     ticks.innerHTML=first._pending?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>':(first.delivered?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>':'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>');
     meta.appendChild(ticks);
   }
-  grid.appendChild(meta);baseBubble.appendChild(grid);
+  // Overlay принадлежит последней плитке, а не grid-контейнеру.
+  // Поэтому он не создаёт дополнительную ячейку и всегда лежит поверх фото.
+  roots[roots.length-1].appendChild(meta);
+  baseBubble.appendChild(grid);
   if(first.caption&&first.caption.trim()){
     const cap=document.createElement('div');cap.className='media-caption-row bubble-text';cap.innerHTML=formatText(first.caption);baseBubble.appendChild(cap);
   }
