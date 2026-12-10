@@ -5785,19 +5785,55 @@ function deleteMsg(msgId){
     yesLabel:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg> Удалить',
     noLabel:'Отмена',
     onYes: async ()=>{
-      // Удаляем blob если есть
-      const _msgs0=await loadMsgs(activePid);
-      const _m0=_msgs0.find(m=>m.id===msgId);
-      if(_m0){
-        if(_m0.media?.blobId)deleteBlob(_m0.media.blobId);
-        if(_m0.voice?.blobId)deleteBlob(_m0.voice.blobId);
-        if(_m0.file?.blobId)deleteBlob(_m0.file.blobId);
+      let deletedIds=[],deletedAlbumId=null;
+      let remaining=[];
+      await withChatLock(activePid,async()=>{
+        const msgs=await loadMsgs(activePid);
+        const target=msgs.find(m=>m.id===msgId);
+        if(!target)return;
+        const albumId=target.albumId||null;
+        deletedAlbumId=albumId;
+        const doomed=msgs.filter(m=>m.id===msgId||(albumId&&m.albumId===albumId));
+        deletedIds=doomed.map(m=>m.id);
+        for(const m of doomed){
+          if(m.media?.blobId)deleteBlob(m.media.blobId);
+          if(m.voice?.blobId)deleteBlob(m.voice.blobId);
+          if(m.file?.blobId)deleteBlob(m.file.blobId);
+        }
+        remaining=msgs.filter(m=>!deletedIds.includes(m.id));
+        await saveMsgs(activePid,remaining);
+      });
+      const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
+      if(row)(row.closest('.msg-row-outer')||row).remove();
+      const last=remaining[remaining.length-1];
+      await updateChat(activePid,{lastMsg:last?.text||(last?.voice?'Голосовое':last?.media?'Фото':last?.file?`${last.file.name}`:''),lastMsgTime:last?.time?new Date(last.time).getTime():null});
+      if(activePid!==MY_ID&&deletedIds.length){
+        const key=keyCache[activePid];
+        if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'delete',msgId,albumId:deletedAlbumId,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});}
       }
-      await withChatLock(activePid,async()=>{const msgs=await loadMsgs(activePid);const idx=msgs.findIndex(m=>m.id===msgId);if(idx===-1)return;msgs.splice(idx,1);await saveMsgs(activePid,msgs);});const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);if(row)(row.closest('.msg-row-outer')||row).remove();const msgs=await loadMsgs(activePid);const last=msgs[msgs.length-1];await updateChat(activePid,{lastMsg:last?.text||(last?.voice?'Голосовое':last?.media?'Фото':last?.file?`${last.file.name}`:''),lastMsgTime:last?.time?new Date(last.time).getTime():null});if(activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'delete',msgId,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});}}
     }
   });
 }
-async function handleInDelete(from,msgId){await withChatLock(from,async()=>{const msgs=await loadMsgs(from);const idx=msgs.findIndex(m=>m.id===msgId);if(idx===-1)return;msgs.splice(idx,1);await saveMsgs(from,msgs);});if(activePid===from){const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);if(row)(row.closest('.msg-row-outer')||row).remove();}}
+async function handleInDelete(from,msgId){
+  let albumId=null;
+  await withChatLock(from,async()=>{
+    const msgs=await loadMsgs(from);
+    const target=msgs.find(m=>m.id===msgId);
+    if(!target)return;
+    albumId=target.albumId||null;
+    const doomed=msgs.filter(m=>m.id===msgId||(albumId&&m.albumId===albumId));
+    for(const m of doomed){
+      if(m.media?.blobId)deleteBlob(m.media.blobId);
+      if(m.voice?.blobId)deleteBlob(m.voice.blobId);
+      if(m.file?.blobId)deleteBlob(m.file.blobId);
+    }
+    await saveMsgs(from,msgs.filter(m=>!doomed.includes(m)));
+  });
+  if(activePid===from){
+    const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
+    if(row)(row.closest('.msg-row-outer')||row).remove();
+  }
+}
 
 // ══════════════════════════════════════════════════════
 // ── АВТОУДАЛЕНИЕ СООБЩЕНИЙ (Telegram-стиль) ──
@@ -7255,15 +7291,16 @@ function deleteSelectedMessages(){
       let newMsgs=null;
       await withChatLock(pidForLock,async()=>{
         const msgs=await loadMsgs(pidForLock);
+        const selectedAlbumIds=new Set(msgs.filter(m=>selectedMessages.has(m.id)&&m.albumId).map(m=>m.albumId));
         // Удаляем blobs выбранных сообщений
         for(const m of msgs){
-          if(selectedMessages.has(m.id)){
+          if(selectedMessages.has(m.id)||(m.albumId&&selectedAlbumIds.has(m.albumId))){
             if(m.media?.blobId)deleteBlob(m.media.blobId);
             if(m.voice?.blobId)deleteBlob(m.voice.blobId);
             if(m.file?.blobId)deleteBlob(m.file.blobId);
           }
         }
-        newMsgs=msgs.filter(m=>!selectedMessages.has(m.id));
+        newMsgs=msgs.filter(m=>!(selectedMessages.has(m.id)||(m.albumId&&selectedAlbumIds.has(m.albumId))));
         await saveMsgs(pidForLock,newMsgs);
       });
       for(const id of selectedMessages){const row=document.querySelector(`.msg-row[data-msgid="${id}"]`);if(row)(row.closest('.msg-row-outer')||row).remove();if(activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'delete',msgId:id,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});}}}
