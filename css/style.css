@@ -614,7 +614,10 @@ html.median-android #scr-chat>.chat-header{
     .album-grid.sent{margin-left:auto;border-bottom-right-radius:4px}
     .album-grid.recv{margin-right:auto;border-bottom-left-radius:4px}
     .album-grid>div{position:relative;min-width:0;overflow:hidden}
+    .album-grid .album-tile-large{grid-column:span 2;grid-row:span 2}
+    .album-grid .album-tile-wide{grid-column:span 2}
     .album-grid .media-img{width:100%!important;height:126px!important;min-width:0!important;max-width:none!important;max-height:none!important;object-fit:cover!important;border-radius:0!important;transition:filter .18s ease,transform .22s ease}
+    .album-grid .album-tile-large .media-img{height:255px!important}
     .album-grid>div:active .media-img{filter:brightness(.82);transform:scale(.985)}
     .album-grid .album-meta-overlay{right:5px;bottom:5px;padding:3px 6px;z-index:2}
     .lightbox-overlay{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:opacity .25s;overflow:hidden;touch-action:none}
