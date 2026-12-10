@@ -5690,13 +5690,28 @@ async function processSendQueue(caption){
   queueInProgress=true;setInputsDisabled(true);
   const total=sendQueue.length;
   const photoCount=sendQueue.filter(f=>f&&f.isPhoto).length;
-  const albumId=photoCount>1?`album_${Date.now()}_${Math.random().toString(36).slice(2,8)}`:null;
-  let albumIndex=0;
+  // Telegram-style: one album contains no more than 10 photos.
+  // A larger selection is split into consecutive albums (10 + remainder).
+  const albumIds=new Map();
+  for(let batch=0;batch<Math.ceil(photoCount/10);batch++){
+    albumIds.set(batch,photoCount>1
+      ? `album_${Date.now()}_${batch}_${Math.random().toString(36).slice(2,8)}`
+      : null);
+  }
+  let photoOrdinal=0;
   for(let i=0;i<total;i++){
     const original=sendQueue[i];
-    const fi=albumId&&original&&original.isPhoto
-      ? {...original,albumId,albumIndex:albumIndex++,albumTotal:photoCount}
-      : original;
+    let fi=original;
+    if(original&&original.isPhoto&&photoCount>1){
+      const batch=Math.floor(photoOrdinal/10);
+      const batchStart=batch*10;
+      const batchTotal=Math.min(10,photoCount-batchStart);
+      fi={...original,
+        albumId:albumIds.get(batch),
+        albumIndex:photoOrdinal-batchStart,
+        albumTotal:batchTotal};
+      photoOrdinal++;
+    }
     try{await sendSingleMsg(caption,fi);}
     catch(e){if(!wsUp){toast(`Нет связи. Файл будет отправлен при подключении`,'warn');}else{toast(`Ошибка отправки ${fi.name}`,'err');}}
   }
