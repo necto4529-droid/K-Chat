@@ -1,5 +1,5 @@
 ﻿/* ================================================================
-   K-Chat Service Worker — v29
+   K-Chat Service Worker — v28
    Стратегия:
      • index.html и код (js/css) — Network-First с таймаутом 3с и
        фолбэком в кеш. Так обновления приложения подхватываются сразу,
@@ -7,7 +7,7 @@
      • картинки/шрифты — Cache-First.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v89';
+const CACHE_NAME = 'kchat-v87';
 
 const STATIC_ASSETS = [
   './',
