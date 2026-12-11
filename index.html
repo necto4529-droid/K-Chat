@@ -7,7 +7,7 @@
   <script src="https://cdn.jsdelivr.net/npm/argon2-browser@1.18.0/dist/argon2-bundled.min.js"></script>
   <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=4.0.5">
+  <link rel="stylesheet" href="style.css?v=4.1.0">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#101319">
   <meta name="mobile-web-app-capable" content="yes">
@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=4.5.24" defer></script>
+  <script src="script.js?v=4.6.0" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -47,6 +47,10 @@
       <div class="fab-menu-item">
         <div class="fab-menu-btn new-chat" onclick="onNewChat()"><svg class="lucide-icon lucide lucide-user-round" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg></div>
         <span class="fab-menu-label">Новый чат</span>
+      </div>
+      <div class="fab-menu-item">
+        <div class="fab-menu-btn new-group" onclick="onNewGroup()">👥</div>
+        <span class="fab-menu-label">Новая группа</span>
       </div>
     </div>
     <div class="fab-main" id="fabMain" onclick="toggleFab()"><span class="fab-icon">＋</span></div>
@@ -82,7 +86,8 @@
 <div class="screen" id="scr-chat">
   <div class="chat-header">
     <div class="back-btn" onclick="leaveChat()">←</div>
-    <div class="chat-peer-info">
+    <div class="chat-header-avatar" id="chatHeaderAvatar" onclick="openActiveGroupProfile()">👤</div>
+    <div class="chat-peer-info" onclick="openActiveGroupProfile()">
       <div class="chat-peer-name" id="peerName">—</div>
       <div class="chat-peer-status offline" id="peerStatus">Не в сети</div>
     </div>
@@ -243,6 +248,24 @@
     <button class="btn" onclick="saveContact()">Сохранить</button>
     <button class="btn btn-ghost" onclick="closeAddContact()" style="margin-top:0">Отмена</button>
   </div>
+</div>
+
+<div class="modal-overlay" id="groupCreateModal" onclick="closeGroupModalOverlay(event)">
+  <div class="modal"><div class="modal-handle"></div><div class="modal-title">Новая группа</div>
+    <div><div class="section-label">Название группы</div><input class="input" id="groupNameInput" maxlength="80" placeholder="Например, Команда" autocomplete="off"></div>
+    <div class="group-modal-hint">Группа создаётся без участников. После создания можно открыть профиль и добавить людей по invite link.</div>
+    <button class="btn" onclick="createGroupFromModal()">Создать и открыть чат</button><button class="btn btn-ghost" onclick="closeGroupModal()">Отмена</button>
+  </div>
+</div>
+<div class="modal-overlay" id="groupProfileModal" onclick="closeGroupProfileOverlay(event)">
+  <div class="modal"><div class="modal-handle"></div><div class="modal-title" id="groupProfileTitle">Группа</div>
+    <div id="groupMembersList" class="group-members-list"></div>
+    <div id="groupInviteControls"><div class="section-label">Добавить участника</div><input class="input" id="groupInviteMemberId" placeholder="ID участника bc-…" autocomplete="off"><button class="btn" onclick="createGroupInvite()">Создать invite link</button><div id="groupInviteResult" class="group-invite-result"></div></div>
+    <button class="btn btn-ghost" onclick="closeGroupProfile()">Закрыть</button>
+  </div>
+</div>
+<div class="modal-overlay" id="groupJoinModal" onclick="closeGroupJoinOverlay(event)">
+  <div class="modal"><div class="modal-handle"></div><div class="modal-title">Приглашение в группу</div><div id="groupJoinPreview" class="group-join-preview"></div><button class="btn" onclick="joinGroupFromInvite()">Вступить в группу</button><button class="btn btn-ghost" onclick="closeGroupJoin()">Отмена</button></div>
 </div>
 
 <div class="modal-overlay" id="keyModalOverlay">
