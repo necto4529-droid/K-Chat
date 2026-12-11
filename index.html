@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=4.6.1" defer></script>
+  <script src="js/script.js?v=4.6.2" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -253,14 +253,19 @@
 <div class="modal-overlay" id="groupCreateModal" onclick="closeGroupModalOverlay(event)">
   <div class="modal"><div class="modal-handle"></div><div class="modal-title">Новая группа</div>
     <div><div class="section-label">Название группы</div><input class="input" id="groupNameInput" maxlength="80" placeholder="Например, Команда" autocomplete="off"></div>
-    <div class="group-modal-hint">Группа создаётся без участников. После создания можно открыть профиль и добавить людей по invite link.</div>
-    <button class="btn" onclick="createGroupFromModal()">Создать и открыть чат</button><button class="btn btn-ghost" onclick="closeGroupModal()">Отмена</button>
+    <div class="group-modal-hint">После создания в профиле группы появится одна ссылка-приглашение — одинаковая для всех участников.</div>
+    <button class="btn" onclick="createGroupFromModal()">Создать и открыть чат</button>
+    <div class="section-label" style="margin-top:14px">Или вступить по ссылке</div>
+    <input class="input" id="groupJoinLinkInput" placeholder="Вставьте ссылку-приглашение" autocomplete="off">
+    <button class="btn btn-ghost" onclick="joinGroupByPastedLink()">Вступить по ссылке</button>
+    <button class="btn btn-ghost" onclick="closeGroupModal()">Отмена</button>
   </div>
 </div>
 <div class="modal-overlay" id="groupProfileModal" onclick="closeGroupProfileOverlay(event)">
   <div class="modal"><div class="modal-handle"></div><div class="modal-title" id="groupProfileTitle">Группа</div>
     <div id="groupMembersList" class="group-members-list"></div>
-    <div id="groupInviteControls"><div class="section-label">Добавить участника</div><input class="input" id="groupInviteMemberId" placeholder="ID участника bc-…" autocomplete="off"><button class="btn" onclick="createGroupInvite()">Создать invite link</button><div id="groupInviteResult" class="group-invite-result"></div></div>
+    <div id="groupInviteControls"><div class="section-label">Ссылка-приглашение</div><input class="input" id="groupLinkInput" readonly placeholder="Получаем ссылку…"><button class="btn" onclick="copyGroupLink()">Скопировать / поделиться</button><button class="btn btn-ghost" id="groupLinkResetBtn" onclick="resetGroupLink()">Сбросить ссылку</button><div class="group-modal-hint">Одна ссылка на всю группу. Ключ шифрования находится внутри ссылки — делитесь ей только с теми, кому доверяете.</div></div>
+    <button class="btn btn-ghost" id="groupLeaveBtn" onclick="leaveGroup()" style="display:none">Покинуть группу</button>
     <button class="btn btn-ghost" onclick="closeGroupProfile()">Закрыть</button>
   </div>
 </div>
