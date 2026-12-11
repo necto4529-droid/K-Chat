@@ -6916,7 +6916,7 @@ function _decorateGroupSender(el,m){
   const row=el.classList&&el.classList.contains('msg-row')?el:el.querySelector('.msg-row');
   if(row)row.dataset.sender=m.senderId||'';
   const bubble=el.querySelector('.bubble');
-  if(!bubble||/transparent/.test(bubble.style.cssText||''))return;
+  if(!bubble||bubble.querySelector('.grp-sender'))return;
   const n=document.createElement('div');
   n.className='grp-sender';n.textContent=_senderName(m.senderId);n.style.color=_senderColor(m.senderId);
   bubble.insertBefore(n,bubble.firstChild);
@@ -11366,9 +11366,15 @@ async function _groupMarkSent(groupId,msgId,ok){
   const m=msgs.find(x=>x.id===msgId);
   if(!m||!m.groupPending)return;
   if(ok){
-    await upsertMsg(groupId,{...m,groupPending:false,_pending:false,sendState:'accepted'});
+    const updated={...m,groupPending:false,_pending:false,uploading:false,sendState:'accepted'};
+    await upsertMsg(groupId,updated);
+    // ACK приходит после загрузки чанков, поэтому старая строка всё ещё
+    // может показывать upload-spinner. Перестраиваем её сразу из свежей записи.
     const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
-    if(row&&!m.delivered)_applyTicks(row,'single');
+    if(row){
+      (row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));
+      if(!updated.delivered)_applyTicks(document.querySelector(`.msg-row[data-msgid="${msgId}"]`),'single');
+    }
   }
 }
 async function _groupMarkDelivered(groupId,msgId){
