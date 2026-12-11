@@ -2276,14 +2276,14 @@ async function _finalizeUploadedFile(fileId,pid,isPhoto=false){
 
 const _dlWindows=new Map(); // fileId -> {chunks, resolve, timer}
 
-function _openDownloadWindow(fileId,fromIndex){
+function _openDownloadWindow(fileId,fromIndex,groupId){
   return new Promise(resolve=>{
     const w={chunks:[],resolve};
     w.timer=setTimeout(()=>{
       if(_dlWindows.get(fileId)===w){_dlWindows.delete(fileId);resolve({timeout:true,chunks:w.chunks});}
     },20000);
     _dlWindows.set(fileId,w);
-    try{wsSend({type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW});}
+    try{wsSend(groupId?{type:'group-fetch-file',groupId,fileId,fromIndex,limit:DL_WINDOW}:{type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW});}
     catch(e){clearTimeout(w.timer);_dlWindows.delete(fileId);resolve({timeout:true,chunks:[]});}
   });
 }
@@ -2318,7 +2318,7 @@ async function _driveDownload(ft){
     while(ft.state==='downloading'){
       if(!wsUp){ft.state='paused';break;}
       if(ft.total&&ft.next>=ft.total){await _finalizeDownload(ft);return;}
-      const res=await _openDownloadWindow(ft.fileId,ft.next);
+      const res=await _openDownloadWindow(ft.fileId,ft.next,ft.groupId);
       if(ft.state!=='downloading')break;
       if(!res||res.timeout){
         ft.waitTries=(ft.waitTries||0)+1;
@@ -2398,7 +2398,7 @@ async function _finalizeDownload(ft){
   let probe=null;
   if((ft.mime||'').startsWith('video/'))probe=await probeVideoBlob(blob);
 
-  const msgs=await loadMsgs(ft.senderId);
+  const msgs=await loadMsgs(ft.groupId||ft.senderId);
   const idx=msgs.findIndex(m=>m.id===ft.fileId);
   if(idx===-1){ft.state='done';fileTransfers.delete(ft.fileId);return;}
   const old=msgs[idx];
@@ -2422,15 +2422,16 @@ async function _finalizeDownload(ft){
       poster:probe&&probe.poster||undefined,duration:probe&&probe.d||undefined
     },text:old.text||old.fileAvailable?.caption||''};
   }
-  await withChatLock(ft.senderId,async()=>{
-    const list=await loadMsgs(ft.senderId);
+  const historyId=ft.groupId||ft.senderId;
+  await withChatLock(historyId,async()=>{
+    const list=await loadMsgs(historyId);
     const j=list.findIndex(m=>m.id===ft.fileId);
-    if(j!==-1){list[j]={...list[j],...upd};await saveMsgs(ft.senderId,list);}
+    if(j!==-1){list[j]={...list[j],...upd};await saveMsgs(historyId,list);}
   });
-  await updateChat(ft.senderId,{lastMsg:ft.photo?'Фото':(ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл'))),lastMsgTime:Date.now()});
+  await updateChat(ft.groupId?_groupPid(ft.groupId):ft.senderId,{lastMsg:ft.photo?'Фото':(ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл'))),lastMsgTime:Date.now()});
 
-  if(activePid===ft.senderId){
-    const updated=(await loadMsgs(ft.senderId)).find(m=>m.id===ft.fileId);
+  if(activePid===(ft.groupId?_groupPid(ft.groupId):ft.senderId)){
+    const updated=(await loadMsgs(historyId)).find(m=>m.id===ft.fileId);
     if(updated){
       const row=document.querySelector(`.msg-row[data-msgid="${ft.fileId}"]`);
       if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));
@@ -2439,7 +2440,7 @@ async function _finalizeDownload(ft){
   }
 
   // Сообщаем серверу, что файл сохранён — только теперь его можно удалять.
-  try{wsSend({type:'ack-file',fileId:ft.fileId});}catch(e){}
+  try{wsSend(ft.groupId?{type:'group-ack-file',groupId:ft.groupId,fileId:ft.fileId}:{type:'ack-file',fileId:ft.fileId});}catch(e){}
   try{
     if(wsUp&&ft.senderId!==MY_ID){
       const key=await getKey(ft.senderId);
@@ -2460,10 +2461,13 @@ async function startDownload(fileId,senderId,opts){
   if(!wsUp){toast('Нет соединения — попробуйте позже','warn');return;}
   const existing=fileTransfers.get(fileId);
   if(existing&&existing.state==='downloading')return;
-  const key=await getKey(senderId);
+  const groupId=senderId.startsWith('group:')?senderId.slice(6):null;
+  const group=groupId?await _groupByPid(senderId):null;
+  const key=group?await _groupKeyObj(group):await getKey(senderId);
   if(!key){toast('Нет ключа шифрования — введите пароль','err');return;}
 
-  const msgs=await loadMsgs(senderId);
+  const historyId=groupId||senderId;
+  const msgs=await loadMsgs(historyId);
   const m=msgs.find(x=>x.id===fileId)||{};
   const photo=!!(opts&&opts.photo)||!!m._photoPending;
   const voice=!photo&&(!!(opts&&opts.voice)||!!m._voicePending);
@@ -2479,7 +2483,7 @@ async function startDownload(fileId,senderId,opts){
   }
 
   const ft={
-    fileId,senderId,key,next,total,state:'downloading',
+    fileId,senderId,groupId,key,next,total,state:'downloading',
     mime:(opts&&opts.mime)||m.videoMime||(m.fileAvailable&&m.fileAvailable.mimeType)||'application/octet-stream',
     name:(m.fileAvailable&&m.fileAvailable.name)||'Файл',
     duration:m.voiceDuration||0,vnote,voice,photo,waveform:m._voiceWaveform||[],waitTries:0
@@ -3112,6 +3116,22 @@ async function onWS(msg){
       }
       break;
     }
+    case 'group-file-available':{
+      const gid=msg.groupId,gg=gid?await _groupByPid(_groupPid(gid)):null;
+      if(gg&&msg.fileId){const items=await loadMsgs(gid),mm=items.find(x=>x.id===msg.fileId||x.groupFileId===msg.fileId);if(mm){mm.fileAvailable={...(mm.fileAvailable||{}),name:msg.name||mm.name||'Файл',size:msg.size||mm.size||0,mimeType:msg.mimeType||mm.mime||'application/octet-stream',totalChunks:msg.totalChunks||mm.fileAvailable?.totalChunks||0,chunksReady:msg.chunksReady||0,senderId:'group:'+gid,groupId:gid};await saveMsgs(gid,items);if(activePid===_groupPid(gid)){const row=document.querySelector(`.msg-row[data-msgid="${mm.id}"]`);if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(mm));}}}
+      break;
+    }
+    case 'group-file-status':{const w=storeAckWaiters.get('gs_'+msg.fileId)||storeAckWaiters.get('gs2_'+msg.fileId);if(w)w.resolve(msg);break;}
+    case 'group-store-file-header-ack':{const w=storeAckWaiters.get('gh_'+msg.fileId);if(w)w.resolve(msg);break;}
+    case 'group-store-chunks-ack':{for(const [k,w] of storeAckWaiters){if(k.startsWith('gc_'+msg.fileId+'_'))w.resolve(msg);}break;}
+    case 'group-file-data-header':handleFileDataHeader(msg);break;
+    case 'group-file-data-chunk':handleFileDataChunk(msg);break;
+    case 'group-file-data-end':handleFileDataEnd(msg);break;
+    case 'group-file-chunk':handleFileDataChunk(msg);break;
+    case 'group-file-end':handleFileDataEnd(msg);break;
+    case 'group-file-complete':{const w=storeAckWaiters.get('gcomplete_'+msg.fileId);if(w)w.resolve(msg);break;}
+    case 'group-file-complete-rejected':{const w=storeAckWaiters.get('gcomplete_'+msg.fileId);if(w)w.resolve(null);break;}
+    case 'group-file-chunks':for(const c of (msg.chunks||[]))handleFileDataChunk({...msg,...c});if(msg.done||msg.end)handleFileDataEnd(msg);break;
     case 'file-delivered':{
       const {fileId:fdFileId, recipientId:fdRecipient} = msg;
       // Определяем peerId: сначала из нашего Map, потом из поля recipientId от сервера
@@ -3126,7 +3146,7 @@ async function onWS(msg){
       if(eventId) wsSend({type:'ack-event',eventId});
       break;
     }
-    case 'group-created':case 'group-joined':case 'group-members':case 'group-list':case 'group-link':
+    case 'group-created':case 'group-joined':case 'group-members':case 'group-updated':case 'group-list':case 'group-link':
     case 'group-member-removed':case 'group-left':case 'group-invite-preview':case 'group-error':
     case 'msg-accepted-group':case 'group-msg-rejected':case 'incoming-group-msg':case 'group-msg-delivered':
     case 'group-join-requested':case 'group-join-approved':case 'group-join-rejected':{
@@ -5586,9 +5606,31 @@ window.handleFileSelect=async e=>{
 
 // ── SEND ──
 // ── SEND ──
+async function _groupStoreBlob(g,id,blob,meta){
+  if(!blob)return null;if(!wsUp)return false;const key=await _groupKeyObj(g),chunkSize=getAdaptiveChunkSize(),total=Math.max(1,Math.ceil(blob.size/chunkSize));
+  const hw=_waitStoreAck('gh_'+id,7000);wsSend({type:'group-store-file-header',groupId:g.groupId,fileId:id,name:meta.name||'Файл',mimeType:meta.mime||blob.type||'application/octet-stream',size:blob.size,totalChunks:total,ts:Date.now()});if(!(await hw))return false;
+  let st=_waitStoreAck('gs_'+id,5000);wsSend({type:'group-file-status',groupId:g.groupId,fileId:id});let status=await st;let have=new Set(status?.receivedChunks||[]);
+  for(let i=0;i<total;i++){if(have.has(i))continue;const enc=await encData(await blob.slice(i*chunkSize,(i+1)*chunkSize).arrayBuffer(),key);const aw=_waitStoreAck('gc_'+id+'_'+i,7000);wsSend({type:'group-store-chunks',groupId:g.groupId,fileId:id,chunks:[{index:i,data:arrayBufferToBase64(enc)}]});await aw;}
+  st=_waitStoreAck('gs2_'+id,5000);wsSend({type:'group-file-status',groupId:g.groupId,fileId:id});status=await st;
+  if(!status||!status.receivedChunks||status.receivedChunks.length<total)return false;
+  const cw=_waitStoreAck('gcomplete_'+id,7000);wsSend({type:'group-store-file-complete',groupId:g.groupId,fileId:id});return !!(await cw);
+}
+async function _sendGroupMessage(text,fileInfo){
+  const g=await _groupByPid(activePid);if(!g||!_groupMember(g,MY_ID)){toast('Вы не участник группы','err');return null;}
+  const id=uid(),ts=Date.now(),kind=fileInfo?(fileInfo.isVideoNote?'videoNote':(fileInfo.isMedia||fileInfo.isPhoto)?'media':fileInfo.isVoice?'voice':'file'):'text';
+  const m={id,text:text||'',type:'sent',time:new Date(ts).toISOString(),senderId:MY_ID,groupId:g.groupId,groupEpoch:g.groupEpoch,reactions:{},edited:false,delivered:false,_pending:true,sendState:'queued',groupPending:true,kind};
+  if(fileInfo){m.caption=text||'';m.name=fileInfo.name||'';m.mime=fileInfo.type||'';m.size=fileInfo.size||fileInfo.blob?.size||0;m.duration=fileInfo.durSec||fileInfo.duration||0;m.waveform=fileInfo.waveform||[];m.albumId=fileInfo.albumId||null;m.albumIndex=Number.isFinite(fileInfo.albumIndex)?fileInfo.albumIndex:null;m.albumTotal=Number.isFinite(fileInfo.albumTotal)?fileInfo.albumTotal:null;m.fileId=id;if(fileInfo.isMedia||fileInfo.isPhoto)m.media={type:fileInfo.type,data:fileInfo.data};else if(fileInfo.isVideoNote)m.videoNote=true;else if(fileInfo.isVoice)m.voice={waveform:m.waveform};}
+  if(fileInfo?.blob)await _storeBlobSafe(id,fileInfo.blob);else if(fileInfo?.data&&fileInfo.data.startsWith('data:')){try{await _storeBlobSafe(id,new Blob([base64ToArrayBuffer(fileInfo.data.split(',')[1])],{type:fileInfo.type}));}catch(e){}}
+  await upsertMsg(g.groupId,m);await updateChat(_groupPid(g.groupId),{lastMsg:fileInfo?(kind==='media'?'Фото':kind==='voice'?'Голосовое':kind==='videoNote'?'Видео-кружок':m.name||'Файл'):m.text.slice(0,28),lastMsgTime:ts});appendOrReloadMsg(_groupPid(g.groupId),m);
+  _groupQueueMessage(g,m,fileInfo).catch(e=>{console.warn('[groups] queue',e);toast('Группа: сообщение будет повторено','warn');});return id;
+}
+async function _groupQueueMessage(g,m,fi){let fileId=null;const blob=fi?.blob||await _blobFromId(m.id);if(blob){fileId=m.id;m.totalChunks=Math.max(1,Math.ceil(blob.size/getAdaptiveChunkSize()));const ok=await _groupStoreBlob(g,fileId,blob,{name:m.name,mime:m.mime});if(!ok){_groupInflight.delete(m.id);return;}m.fileId=fileId;}
+  const key=await _groupKeyObj(g),env={type:'group-msg',id:m.id,msgId:m.id,groupId:g.groupId,groupEpoch:g.groupEpoch,senderId:MY_ID,ts:_messageTimeMs(m),text:m.text||'',kind:m.kind||'text',caption:m.caption||'',name:m.name||'',mime:m.mime||'',size:m.size||0,duration:m.duration||0,waveform:m.waveform||[],albumId:m.albumId||null,albumIndex:m.albumIndex,albumTotal:m.albumTotal,totalChunks:m.totalChunks||0,fileId:fileId||m.fileId||null};
+  if(!wsUp){toast('Нет связи — сообщение группы в очереди','warn');return;}_groupInflight.set(m.id,Date.now());wsSend({type:'group-send-msg',groupId:g.groupId,msgId:m.id,fileId:fileId||null,payload:payloadToB64(await encData(ENC.encode(JSON.stringify(env)),key))});
+}
 async function sendSingleMsg(text,fileInfo=null,existingId=null,forcePid=null){
   _isScrollingUp=false;
-  if(!forcePid && activePid && (await _groupByPid(activePid))){ return sendGroupText(text); }
+  if(!forcePid && activePid && (await _groupByPid(activePid))){ return _sendGroupMessage(text,fileInfo); }
 
   if(!forcePid&&activePid===MY_ID){
     const msgId=existingId||uid(),ts=Date.now();
@@ -8439,6 +8481,7 @@ function _stopRecordingInternal(){return new Promise(resolve=>{clearInterval(rec
 function generateWaveform(){const arr=[];for(let i=0;i<WF_BARS;i++)arr.push(Math.max(0.08,Math.min(1,Math.random()*0.9+0.08)));return arr;}
 
 async function sendVoiceMessage(dataURL,duration,waveform){
+  if(activePid&&await _groupByPid(activePid)){const b=new Blob([base64ToArrayBuffer(dataURL.replace(/^data:[^,]+,/,''))],{type:'audio/webm'});return _sendGroupMessage('',{blob:b,name:'voice.webm',type:'audio/webm',size:b.size,durSec:duration,waveform,isVoice:true});}
   if(activePid===MY_ID){
     const msgId=uid(),ts=Date.now();
     // Сохраняем голосовое в blobs
@@ -11128,6 +11171,8 @@ function _saveGroups(){
 }
 async function _groupByPid(pid){const id=String(pid||'').replace(/^group:/,'');return (await _groups()).find(g=>g.groupId===id)||null;}
 function _groupMember(g,id){return Array.isArray(g?.groupMembers)&&g.groupMembers.includes(String(id).toLowerCase());}
+function _groupRole(g,id){const key=String(id||'').toLowerCase();if(key===String(g?.groupOwner||'').toLowerCase())return 'owner';const r=g?.groupRoles||{};return String(r[key]||r[id]||'member').toLowerCase();}
+function _groupCanAdmin(g,id=MY_ID){const r=_groupRole(g,id);return r==='owner'||r==='admin';}
 async function _groupPut(g){
   const all=await _groups();
   const i=all.findIndex(x=>x.groupId===g.groupId);
@@ -11144,7 +11189,7 @@ async function _groupEnsureChat(g){
     c={peerId:pid,lastMsg:null,lastMsgTime:g.createdAt||Date.now(),unread:0};
     chats.push(c);
   }
-  Object.assign(c,{peerName:g.groupName,avatar:'👥',nameSource:'manual',avatarSource:'manual',isGroup:true,groupId:g.groupId,groupOwner:g.groupOwner,groupMembers:g.groupMembers});
+  Object.assign(c,{peerName:g.groupName,avatar:g.groupAvatar||g.avatar||'👥',nameSource:'manual',avatarSource:'manual',isGroup:true,groupId:g.groupId,groupOwner:g.groupOwner,groupMembers:g.groupMembers,groupRoles:g.groupRoles||{}});
   await saveChats(chats);
   return c;
 }
@@ -11152,8 +11197,9 @@ function _groupApplyServer(g,sg,members){
   if(sg){
     if(sg.title)g.groupName=sg.title;
     if(sg.ownerId)g.groupOwner=sg.ownerId;
+    if(sg.avatar||sg.groupAvatar){g.groupAvatar=sg.avatar||sg.groupAvatar;g.avatar=g.groupAvatar;}
   }
-  if(Array.isArray(members)&&members.length)g.groupMembers=[...new Set(members.map(x=>String(x).toLowerCase()))];
+  if(Array.isArray(members)&&members.length){g.groupRoles=g.groupRoles||{};g.groupMembers=[...new Set(members.map(x=>{const id=String(x?.id||x?.userId||x).toLowerCase();const role=String(x?.role||x?.groupRole||'member').toLowerCase();if(x&&typeof x==='object')g.groupRoles[id]=role;return id;}))];}
 }
 function _groupLink(g){
   if(!g||!g.inviteToken||!g.groupKey)return '';
@@ -11170,11 +11216,14 @@ async function _groupKeyObj(g){
   return crypto.subtle.importKey('raw',base64ToArrayBuffer(g.groupKey),{name:'AES-GCM'},false,['encrypt','decrypt']);
 }
 
+function _resizeGroupAvatar(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onerror=reject;r.onload=()=>{const im=new Image();im.onerror=reject;im.onload=()=>{const max=256,s=Math.min(1,max/im.width,max/im.height),c=document.createElement('canvas');c.width=Math.max(1,Math.round(im.width*s));c.height=Math.max(1,Math.round(im.height*s));c.getContext('2d').drawImage(im,0,0,c.width,c.height);resolve(c.toDataURL('image/jpeg',.78));};im.src=r.result;};r.readAsDataURL(file);});}
+async function handleGroupAvatarSelect(e){const f=e.target.files?.[0];e.target.value='';if(!f)return;try{const g=await _groupByPid(activePid);if(!g||!_groupCanAdmin(g)){toast('Нужны права администратора','err');return;}const data=await _resizeGroupAvatar(f);g.groupAvatar=data;g.avatar=data;await _groupPut(g);await _groupEnsureChat(g);renderGroupProfile(g);updateChatHeaderForGroup(g);renderChatList().catch(()=>{});if(wsUp)wsSend({type:'group-update',groupId:g.groupId,avatar:data});else toast('Аватар сохранён и будет отправлен при подключении','warn');}catch(err){console.warn('[groups] avatar',err);toast('Не удалось обработать аватар','err');}}
+
 // ── Создание ──
 async function createGroupFromModal(){
   const name=($('groupNameInput')?.value||'').trim().slice(0,80);
   if(!name){toast('Введите название','err');return;}
-  const g={groupId:_gid(),groupEpoch:1,groupName:name,groupMembers:[MY_ID],groupOwner:MY_ID,groupKeyVersion:1,
+  const g={groupId:_gid(),groupEpoch:1,groupName:name,groupMembers:[MY_ID],groupRoles:{[MY_ID]:'owner'},groupOwner:MY_ID,groupKeyVersion:1,groupAvatar:'',avatar:'👥',
     groupKey:arrayBufferToBase64(crypto.getRandomValues(new Uint8Array(32))),createdAt:Date.now(),serverSynced:false,inviteToken:''};
   await _groupPut(g);
   await _groupEnsureChat(g);
@@ -11185,7 +11234,7 @@ async function createGroupFromModal(){
 }
 function _groupSyncCreate(g){
   if(!wsUp||g.groupOwner!==MY_ID)return;
-  wsSend({type:'group-create',groupId:g.groupId,title:g.groupName,avatar:'',members:[]});
+  wsSend({type:'group-create',groupId:g.groupId,title:g.groupName,avatar:g.groupAvatar||'',members:[]});
 }
 // Вызывается после каждого успешного подключения к серверу.
 async function _groupOnRegistered(){
@@ -11225,10 +11274,7 @@ async function _groupFlushPending(onlyGroupId){
       const last=_groupInflight.get(m.id)||0;
       if(Date.now()-last<8000)continue;
       _groupInflight.set(m.id,Date.now());
-      try{
-        const payload=payloadToB64(await encData(ENC.encode(JSON.stringify({type:'group-msg',id:m.id,msgId:m.id,text:m.text,ts:_messageTimeMs(m),groupId:g.groupId,groupEpoch:g.groupEpoch,senderId:MY_ID,groupKeyVersion:g.groupKeyVersion})),key));
-        wsSend({type:'group-send-msg',groupId:g.groupId,msgId:m.id,payload});
-      }catch(e){console.warn('[groups] encrypt failed',e);}
+      try{await _groupQueueMessage(g,m,null);}catch(e){console.warn('[groups] encrypt failed',e);}
     }
   }
 }
@@ -11262,11 +11308,18 @@ async function _groupReceive(msg,eventId){
   if(wsUp)wsSend({type:'group-delivered',groupId:g.groupId,msgId:id,to:from});
   if((await loadMsgs(g.groupId)).some(x=>x.id===id))return;
   const ts=Number(env.ts)||Date.now();
-  const m={id,text:String(env.text||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,delivered:true};
+  const m={id,text:String(env.text||env.caption||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,delivered:true,kind:env.kind||'text',caption:env.caption||'',name:env.name||'',mime:env.mime||'',size:env.size||0,duration:env.duration||0,waveform:env.waveform||[],albumId:env.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:null,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:null};
+  if(env.kind==='media'&&!env.fileId&&env.media)m.media=env.media;
+  if(env.kind==='media'&&env.fileId)m._photoPending=true;
+  if(env.kind==='voice'){m.voice={waveform:m.waveform};m._voicePending=!!env.fileId;}
+  if(env.kind==='videoNote'){m.videoNote=true;m._vnPending=!!env.fileId;m.videoMime=m.mime||'video/webm';}
+  if(env.kind==='file'&&env.fileId)m.fileAvailable={name:m.name||'Файл',size:m.size,mimeType:m.mime,totalChunks:env.totalChunks||0,senderId:from,groupId:g.groupId,chunksReady:0};
+  if(env.fileId)m.groupFileId=env.fileId;
   await upsertMsg(g.groupId,m);
   const pid=_groupPid(g.groupId);
   const visible=activePid===pid&&currentScreen==='scr-chat';
   if(visible)appendOrReloadMsg(pid,m);
+  if(env.fileId&&wsUp)wsSend({type:'group-file-status',groupId:g.groupId,fileId:env.fileId});
   const c=(await loadChats()).find(x=>x.peerId===pid);
   await updateChat(pid,{lastMsg:m.text.slice(0,28),lastMsgTime:Date.now(),unread:visible?0:((c&&c.unread)||0)+1});
 }
@@ -11304,6 +11357,8 @@ async function _onGroupServerMsg(msg,eventId){
         const g=gOf(msg.groupId);
         if(g){_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();if(activePid===_groupPid(g.groupId)){const pn=$('peerName');if(pn)pn.textContent=g.groupName;updateBar();}renderChatList().catch(()=>{});}
         break;}
+      case 'group-updated':{
+        const g=gOf(msg.groupId);if(g){_groupApplyServer(g,msg.group,msg.members);if(msg.avatar||msg.groupAvatar){g.groupAvatar=msg.avatar||msg.groupAvatar;g.avatar=g.groupAvatar;}await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();updateChatHeaderForGroup(g);renderChatList().catch(()=>{});}break;}
       case 'group-list':{
         for(const it of (msg.groups||[])){
           const g=gOf(it.group?.groupId);
@@ -11376,15 +11431,17 @@ function closeGroupProfile(){$('groupProfileModal')?.classList.remove('open');}
 function closeGroupProfileOverlay(e){if(e.target.id==='groupProfileModal')closeGroupProfile();}
 function renderGroupProfile(g){
   $('groupProfileTitle').textContent=g.groupName;
-  const owner=String(g.groupOwner).toLowerCase()===MY_ID;
+  const owner=String(g.groupOwner).toLowerCase()===MY_ID,canAdmin=_groupCanAdmin(g);
   const isMember=_groupMember(g,MY_ID);
+  const av=$('groupAvatarPreview');if(av)av.innerHTML=g.groupAvatar||g.avatar||'👥';
+  const picker=document.querySelector('.group-avatar-picker');if(picker)picker.style.display=canAdmin?'flex':'none';
   const link=_groupLink(g);
   const inp=$('groupLinkInput');
   if(inp)inp.value=link||(g.serverSynced===false?'Группа ещё регистрируется на сервере…':'Получаем ссылку…');
   const box=$('groupInviteControls');if(box)box.style.display=isMember?'block':'none';
   const rb=$('groupLinkResetBtn');if(rb)rb.style.display=owner?'block':'none';
   const lb=$('groupLeaveBtn');if(lb)lb.style.display=(isMember&&!owner)?'block':'none';
-  $('groupMembersList').innerHTML=(g.groupMembers||[]).map(id=>`<div class="group-member-row"><div class="member-main"><div>${esc(id)}${String(id).toLowerCase()===String(g.groupOwner).toLowerCase()?'<span class="member-owner">owner</span>':''}</div><div class="member-id">${String(id).toLowerCase()===MY_ID?'Вы':''}</div></div>${owner&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`).join('')||'<div class="group-modal-hint">Участников пока нет</div>';
+  $('groupMembersList').innerHTML=(g.groupMembers||[]).map(id=>{const role=_groupRole(g,id);return `<div class="group-member-row"><div class="member-main"><div>${esc(id)}<span class="member-owner">${role==='owner'?'Администратор':role==='admin'?'Администратор':''}</span></div><div class="member-id">${String(id).toLowerCase()===MY_ID?'Вы':''}</div></div>${canAdmin&&role!=='owner'&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`;}).join('')||'<div class="group-modal-hint">Участников пока нет</div>';
 }
 async function copyGroupLink(){
   const g=await _groupByPid(activePid);const link=_groupLink(g);
@@ -11400,7 +11457,7 @@ async function resetGroupLink(){
 }
 async function removeGroupMember(id){
   const g=await _groupByPid(activePid);
-  if(!g||g.groupOwner!==MY_ID||!_groupMember(g,id))return;
+  if(!g||!_groupCanAdmin(g)||_groupRole(g,id)==='owner'||!_groupMember(g,id))return;
   if(!wsUp){toast('Нет соединения с сервером','err');return;}
   wsSend({type:'group-member-remove',groupId:g.groupId,userId:id});
 }
@@ -11460,7 +11517,7 @@ function closeGroupModalOverlay(e){if(e.target.id==='groupCreateModal')closeGrou
 Object.assign(window,{
   onNewGroup,createGroupFromModal,closeGroupModal,closeGroupModalOverlay,
   openActiveGroupProfile,closeGroupProfile,closeGroupProfileOverlay,
-  copyGroupLink,resetGroupLink,removeGroupMember,leaveGroup,
+  copyGroupLink,resetGroupLink,removeGroupMember,leaveGroup,handleGroupAvatarSelect,
   joinGroupFromInvite,joinGroupByPastedLink,closeGroupJoin,closeGroupJoinOverlay
 });
 
