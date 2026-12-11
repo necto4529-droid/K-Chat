@@ -5659,6 +5659,15 @@ async function _sendGroupMessage(text,fileInfo){
   const m={id,text:text||'',type:'sent',time:new Date(ts).toISOString(),senderId:MY_ID,groupId:g.groupId,groupEpoch:g.groupEpoch,reactions:{},edited:false,delivered:false,_pending:true,sendState:'queued',groupPending:true,kind};
   if(fileInfo){m.caption=text||'';m.name=fileInfo.name||'';m.mime=fileInfo.type||'';m.size=fileInfo.size||fileInfo.blob?.size||0;m.duration=fileInfo.durSec||fileInfo.duration||0;m.waveform=fileInfo.waveform||[];m.albumId=fileInfo.albumId||null;m.albumIndex=Number.isFinite(fileInfo.albumIndex)?fileInfo.albumIndex:null;m.albumTotal=Number.isFinite(fileInfo.albumTotal)?fileInfo.albumTotal:null;m.fileId=id;if(fileInfo.isMedia||fileInfo.isPhoto)m.media={type:fileInfo.type,data:fileInfo.data};else if(fileInfo.isVideoNote)m.videoNote=true;else if(fileInfo.isVoice)m.voice={waveform:m.waveform};}
   if(fileInfo?.blob)await _storeBlobSafe(id,fileInfo.blob);else if(fileInfo?.data&&fileInfo.data.startsWith('data:')){try{await _storeBlobSafe(id,new Blob([base64ToArrayBuffer(fileInfo.data.split(',')[1])],{type:fileInfo.type}));}catch(e){}}
+  // Групповые вложения хранятся локально до отправки чанков. Без этих
+  // ссылок рендер видел только пустое сообщение: голосовое не имело blobId,
+  // видео — videoBlobId, а фото/файл — локального blob-представления.
+  if(fileInfo?.blob){
+    if(kind==='voice')m.voice={waveform:m.waveform,blobId:id};
+    else if(kind==='videoNote'){m.videoNote=true;m.videoBlobId=id;m.videoMime=m.mime||fileInfo.type||'video/webm';}
+    else if(kind==='media')m.media={type:m.mime||fileInfo.type||'image/jpeg',data:fileInfo.data||'',blobId:id};
+    else m.file={name:m.name||'Файл',type:m.mime||fileInfo.type||'application/octet-stream',size:m.size||fileInfo.blob.size,blobId:id};
+  }
   await upsertMsg(g.groupId,m);await updateChat(_groupPid(g.groupId),{lastMsg:fileInfo?(kind==='media'?'Фото':kind==='voice'?'Голосовое':kind==='videoNote'?'Видео-кружок':m.name||'Файл'):m.text.slice(0,28),lastMsgTime:ts});appendOrReloadMsg(_groupPid(g.groupId),m);
   _groupQueueMessage(g,m,fileInfo).catch(e=>{console.warn('[groups] queue',e);toast('Группа: сообщение будет повторено','warn');});return id;
 }
@@ -8675,8 +8684,19 @@ function _vnCreateRecorder(){
   if(_vnMime)opts.mimeType=_vnMime;
   opts.videoBitsPerSecond=_vnVideoBr;
   opts.audioBitsPerSecond=_vnAudioBr;
-  opts.bitrateMode = 'constant'; // Стабилизируем битрейт
-  const rec=new MediaRecorder(_vnStream,opts);
+  let rec;
+  try{rec=new MediaRecorder(_vnStream,opts);}
+  catch(first){
+    // Некоторые Android WebView отвергают bitrateMode/битрейты даже при
+    // поддержанном mime. Повторяем с минимальными стандартными параметрами.
+    try{rec=new MediaRecorder(_vnStream,_vnMime?{mimeType:_vnMime}:{ });}
+    catch(second){
+      // Canvas captureStream бывает нестабилен на старых WebView — пишем
+      // исходную камеру, чтобы не получить пустой/чёрный файл.
+      if(_vnCamStream&&_vnCamStream!==_vnStream)rec=new MediaRecorder(_vnCamStream,_vnMime?{mimeType:_vnMime}:{ });
+      else throw second;
+    }
+  }
   rec.ondataavailable=e=>{if(e.data&&e.data.size>0)_vnChunks.push(e.data);};
   const _vnTimeslice = p.vnTs;
   rec.start(_vnTimeslice);
@@ -11261,10 +11281,16 @@ function _groupApplyServer(g,sg,members){
 function _groupLink(g){
   if(!g||!g.inviteToken||!g.groupKey)return '';
   const base=location.href.split('#')[0].split('?')[0];
-  return `${base}#join/${g.inviteToken}.${_b64u(g.groupKey)}`;
+  // Query-параметр не теряется Android WebView и приложениями-посредниками,
+  // в отличие от fragment (#...). Fragment оставляем в качестве совместимого
+  // формата для уже выданных ссылок.
+  return `${base}?join=${encodeURIComponent(`${g.inviteToken}.${_b64u(g.groupKey)}`)}`;
 }
 function _parseInvite(text){
-  const m=String(text||'').match(/join[\/:=]([A-Za-z0-9_-]{32,256})(?:[.:]([A-Za-z0-9_-]{40,}))?/i);
+  let raw=String(text||'').trim();
+  try{if(/^https?:\/\//i.test(raw))raw=new URL(raw).searchParams.get('join')||new URL(raw).hash||raw;}catch(_e){}
+  try{raw=decodeURIComponent(raw);}catch(_e){}
+  const m=raw.match(/(?:join[\/:=])?([A-Za-z0-9_-]{32,256})(?:[.:]([A-Za-z0-9_-]{40,}))?/i);
   if(!m)return null;
   return {token:m[1],key:m[2]?_unb64u(m[2]):''};
 }
@@ -11571,8 +11597,10 @@ async function joinGroupByPastedLink(){
   window.addEventListener('hashchange',check);
   document.addEventListener('click',e=>{
     const a=e.target.closest?.('a');
-    const t=(a?.href||'').match(/join[\/:=][A-Za-z0-9_.-]{32,}/i);
-    if(t){e.preventDefault();showGroupInvite(t[0]);}
+    const href=a?.href||'';
+    if(/(?:[?#&]join=|#join[\/:=]|\/join[\/:=])/i.test(href)){
+      e.preventDefault();showGroupInvite(href);
+    }
   });
 })();
 function onNewGroup(){closeFab();$('groupNameInput').value='';const j=$('groupJoinLinkInput');if(j)j.value='';$('groupCreateModal').classList.add('open');setTimeout(()=>$('groupNameInput').focus(),150);}
