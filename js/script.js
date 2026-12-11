@@ -7533,7 +7533,7 @@ function _buildDisplayItems(msgs){
   const items=[],byAlbum=new Map();
   for(const m of (Array.isArray(msgs)?msgs:[])){
     if(!m)continue;
-    if(m.albumId&&m.media){
+    if(m.albumId&&(m.media||m.fileAvailable)){
       let it=byAlbum.get(m.albumId);
       if(!it){it={album:true,albumId:m.albumId,msgs:[]};byAlbum.set(m.albumId,it);items.push(it);}
       it.msgs.push(m);
@@ -7581,7 +7581,7 @@ function buildMessageBlocks(messages,silent=false){
 function buildAlbumRow(messages,silent=false){
   const seenIndexes=new Set();
   const group=[...messages].filter(m=>{
-    if(!m||!m.media)return false;
+    if(!m||(!m.media&&!m.fileAvailable))return false;
     if(!Number.isFinite(m.albumIndex))return true;
     if(seenIndexes.has(m.albumIndex))return false;
     seenIndexes.add(m.albumIndex);return true;
@@ -7592,7 +7592,18 @@ function buildAlbumRow(messages,silent=false){
   const baseBubble=baseRow?.querySelector('.bubble');
   if(!baseBubble)return base;
   const roots=[];
-  const takePhotoRoot=(outer)=>{
+  const takePhotoRoot=(outer,item)=>{
+    // Пока фото ещё не скачано, оставляем его download-card внутри общей
+    // сетки альбома. После скачивания тот же элемент автоматически заменится
+    // на настоящее изображение, не распадаясь на отдельное сообщение.
+    if(item?.fileAvailable&&!item.media){
+      const pending=buildFileAvailableCard(item);
+      pending.classList.add('album-pending-tile');
+      pending.style.width='100%';pending.style.minWidth='0';pending.style.maxWidth='none';
+      pending.style.height='126px';pending.style.minHeight='0';pending.style.borderRadius='0';
+      pending.style.padding='8px';pending.style.boxSizing='border-box';
+      return pending;
+    }
     const bubble=outer.querySelector('.bubble');
     const root=bubble?.querySelector('.media-bubble,.media-with-caption');
     if(!root)return null;
@@ -7602,16 +7613,16 @@ function buildAlbumRow(messages,silent=false){
     if(meta)meta.remove();
     return photo;
   };
-  const firstRoot=takePhotoRoot(base);
+  const firstRoot=takePhotoRoot(base,first);
   if(firstRoot)roots.push(firstRoot);
   for(const item of group.slice(1)){
     const detached=buildRow(item,silent);
-    const photo=takePhotoRoot(detached);
+    const photo=takePhotoRoot(detached,item);
     if(photo)roots.push(photo);
   }
   if(roots.length<2)return base;
   // Оставляем у единственного сообщения только одну медиагруппу.
-  baseBubble.querySelectorAll('.media-bubble,.media-with-caption,.bubble-text').forEach(el=>el.remove());
+  baseBubble.querySelectorAll('.media-bubble,.media-with-caption,.tg-file-wrap,.file-card,.bubble-text').forEach(el=>el.remove());
   const grid=document.createElement('div');
   grid.className=`album-grid ${first.type==='sent'?'sent':'recv'}`;
   roots.forEach(photo=>grid.appendChild(photo));
@@ -7637,6 +7648,7 @@ function buildAlbumRow(messages,silent=false){
   }
   baseRow.dataset.albumId=first.albumId;
   baseRow.dataset.msgids=group.map(x=>x.id).join(',');
+  baseRow.dataset.albumState=group.map(x=>x.media?'m':x.fileAvailable?'f':'?').join('');
   baseRow.dataset.msgtime=String(Math.min(...group.map(x=>_messageTimeMs(x))));
   return base;
 }
@@ -7645,7 +7657,12 @@ function scheduleAlbumRender(pid){
   clearTimeout(_albumRenderTimers.get(pid));
   _albumRenderTimers.set(pid,setTimeout(()=>{
     _albumRenderTimers.delete(pid);
-    if(activePid===pid)loadChatHistory(pid,true).catch(()=>{});
+    if(activePid===pid){
+      // Не очищаем messagesArea: при отправке альбома это вызывало
+      // краткое исчезновение всей истории и гонки с параллельными upsert.
+      $('messagesArea')?.querySelector('.empty-chat')?.remove();
+      loadChatHistory(pid,false).catch(()=>{});
+    }
   },90));
 }
 async function loadChatHistory(pid,reset=false){
@@ -7694,7 +7711,11 @@ async function loadChatHistory(pid,reset=false){
           const row=area.querySelector(`.msg-row[data-album-id="${it.albumId}"]`);
           if(row){
             const cur=(row.dataset.msgids||row.dataset.msgid||'').split(',').filter(Boolean);
-            if(cur.length!==it.ids.length||cur.some((x,k)=>x!==it.ids[k])){
+            // Перестраиваем также при переходе fileAvailable → media:
+            // скачанное фото должно заменить download-card внутри того же
+            // альбома сразу, без выхода и повторного входа в чат.
+            const stateKey=it.msgs.map(x=>x.media?'m':x.fileAvailable?'f':'?').join('');
+            if(cur.length!==it.ids.length||cur.some((x,k)=>x!==it.ids[k])||row.dataset.albumState!==stateKey){
               const node=buildAlbumRow(it.msgs,true);
               const outer=row.closest('.msg-row-outer')||row;
               const nodeOuter=(node.classList&&node.classList.contains('msg-row-outer'))?node:(node.querySelector&&node.querySelector('.msg-row-outer'))||node;
