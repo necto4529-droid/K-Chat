@@ -5639,17 +5639,26 @@ async function _groupStoreBlob(g,m,id,blob){
   let chunkSize=m.chunkSize;
   const fits=c=>Math.max(1,Math.ceil(blob.size/c))===status.totalChunks;
   if(status.exists&&!(chunkSize&&fits(chunkSize)))chunkSize=[256,128,64,8].map(k=>k*1024).find(fits);
-  if(!chunkSize)chunkSize=Math.min(getAdaptiveChunkSize(),128*1024);
+  if(!chunkSize)chunkSize=getAdaptiveChunkSize();
   const total=Math.max(1,Math.ceil(blob.size/chunkSize));
   m.chunkSize=chunkSize;m.totalChunks=total;
   await upsertMsg(g.groupId,{id:m.id,chunkSize,totalChunks:total});
   const header=await _groupRequest('gh_'+id,{type:'group-store-file-header',...base,msgId:m.id,name:m.name||'Файл',mimeType:m.mime||blob.type||'application/octet-stream',size:blob.size,totalChunks:total,caption:m.caption||'',kind:m.kind||'file',ts:_messageTimeMs(m)});
   if(!header)return false;
   const key=await _groupKeyObj(g),have=new Set(status.receivedChunks||[]);
-  for(let i=0;i<total;i++){
-    if(have.has(i))continue;
-    const enc=await encData(await blob.slice(i*chunkSize,(i+1)*chunkSize).arrayBuffer(),key);
-    if(!(await _groupRequest('gc_'+id+'_'+i,{type:'group-store-chunks',...base,chunks:[{index:i,data:arrayBufferToBase64(enc)}]})))return false;
+  // Один ACK на пачку, а не на каждый чанк. Сервер принимает до 8 чанков
+  // за запрос; размер пачки ограничиваем по типу сети, чтобы не превысить
+  // лимит WebSocket/proxy после AES-GCM и Base64.
+  const netType=_netQuality&&_netQuality.type||'4g';
+  const batchSize=netType==='edge'||netType==='2g'?1:netType==='3g'?2:3;
+  for(let start=0;start<total;start+=batchSize){
+    const chunks=[];
+    for(let i=start;i<Math.min(total,start+batchSize);i++){
+      if(have.has(i))continue;
+      const enc=await encData(await blob.slice(i*chunkSize,(i+1)*chunkSize).arrayBuffer(),key);
+      chunks.push({index:i,data:arrayBufferToBase64(enc)});
+    }
+    if(chunks.length&&!await _groupRequest('gc_'+id+'_'+start,{type:'group-store-chunks',...base,chunks}))return false;
   }
   return !!(await _groupRequest('gcomplete_'+id,{type:'group-store-file-complete',...base},30000));
 }
@@ -5671,9 +5680,17 @@ async function _sendGroupMessage(text,fileInfo){
   await upsertMsg(g.groupId,m);await updateChat(_groupPid(g.groupId),{lastMsg:fileInfo?(kind==='media'?'Фото':kind==='voice'?'Голосовое':kind==='videoNote'?'Видео-кружок':m.name||'Файл'):m.text.slice(0,28),lastMsgTime:ts});appendOrReloadMsg(_groupPid(g.groupId),m);
   _groupQueueMessage(g,m,fileInfo).catch(e=>{console.warn('[groups] queue',e);toast('Группа: сообщение будет повторено','warn');});return id;
 }
-// Один файл — одна загрузка; файлы идут по очереди, чтобы не забить канал.
+// Несколько файлов группы могут загружаться параллельно. Полная очередь по
+// одному файлу делала альбом из 6–10 фото искусственно медленным.
 const _groupUploading=new Set();
-let _groupUploadChain=Promise.resolve();
+const _groupUploadWaiters=[];
+let _groupUploadActive=0;
+async function _withGroupUploadSlot(fn){
+  if(_groupUploadActive>=3)await new Promise(resolve=>_groupUploadWaiters.push(resolve));
+  _groupUploadActive++;
+  try{return await fn();}
+  finally{_groupUploadActive--;_groupUploadWaiters.shift()?.();}
+}
 async function _groupQueueMessage(g,m,fi){
   if(_groupUploading.has(m.id))return;
   _groupUploading.add(m.id);
@@ -5681,9 +5698,8 @@ async function _groupQueueMessage(g,m,fi){
     const blob=fi?.blob||await _blobFromId(m.id);
     let fileId=null;
     if(blob){
-      const job=_groupUploadChain.then(()=>_groupStoreBlob(g,m,m.id,blob));
-      _groupUploadChain=job.catch(()=>{});
-      if(!(await job)){_groupInflight.delete(m.id);return;}
+      const uploaded=await _withGroupUploadSlot(()=>_groupStoreBlob(g,m,m.id,blob));
+      if(!uploaded){_groupInflight.delete(m.id);return;}
       fileId=m.fileId=m.id;
     }else if(m.kind&&m.kind!=='text'){console.warn('[groups] no local file for',m.id);return;}
     const key=await _groupKeyObj(g),env={type:'group-msg',id:m.id,msgId:m.id,groupId:g.groupId,groupEpoch:g.groupEpoch,senderId:MY_ID,ts:_messageTimeMs(m),text:m.text||'',kind:m.kind||'text',caption:m.caption||'',name:m.name||'',mime:m.mime||'',size:m.size||0,duration:m.duration||0,waveform:m.waveform||[],albumId:m.albumId||null,albumIndex:m.albumIndex,albumTotal:m.albumTotal,totalChunks:m.totalChunks||0,fileId:fileId};
