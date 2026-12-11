@@ -470,7 +470,7 @@ function _vib(style='impactLight'){
 }
 const DB_NAME='KChatMessages',STORE_NAME='messages';
 // IDB version 5: добавлено identity-хранилище для автоматического ECDH
-const DB_VERSION=5;
+const DB_VERSION=6;
 let db=null;
 let _dbOpenPromise=null;
 
@@ -3125,6 +3125,41 @@ async function onWS(msg){
       if(eventId) wsSend({type:'ack-event',eventId});
       break;
     }
+    case 'group-invite-preview':{
+      if(msg.token && msg.group){const g=msg.group;_pendingGroupInvite={token:msg.token,groupId:g.group_id||g.groupId,groupName:g.title||g.groupName||'Группа',owner:g.owner_id||g.owner};$('groupJoinPreview').innerHTML=`<b>${esc(_pendingGroupInvite.groupName)}</b><br>Владелец: <code>${esc(_pendingGroupInvite.owner||'')}</code><br><span class="group-modal-hint">Ссылка действительна до ${msg.expiresAt?new Date(msg.expiresAt).toLocaleString():'отзыва'}</span>`;}
+      if(eventId)_ackEventNow(eventId); break;
+    }
+    case 'group-invite-created':{
+      const it=_pendingInviteTarget;
+      if(it && msg.groupId===it.groupId && msg.token){
+        const link=`https://k-chat.ru/join/${msg.token}`;
+        $('groupInviteResult').innerHTML=`Ссылка для <b>${esc(it.memberId)}</b><br><span>${esc(link)}</span><br><button class="btn btn-ghost" onclick="copyToClipboard('${link}').then(()=>toast('Ссылка скопирована'))">Скопировать ссылку</button>`;
+        await _groupDirectSend(it.memberId,{type:'group-control',control:'invite',groupId:it.groupId,senderId:MY_ID,inviteToken:msg.token});
+        _pendingInviteTarget=null;
+      }
+      if(eventId)_ackEventNow(eventId);
+      break;
+    }
+    case 'group-member-joined':{
+      const gj=(await _groups()).find(x=>x.groupId===msg.groupId);
+      if(gj && gj.groupOwner===MY_ID && msg.userId && !_groupMember(gj,msg.userId)){
+        gj.groupMembers=[...(gj.groupMembers||[]),String(msg.userId).toLowerCase()];gj.groupEpoch=(gj.groupEpoch||1)+1;await _groupPut(gj);await _groupBroadcastControl(gj,'key',gj.groupMembers);
+      }
+      if(eventId)_ackEventNow(eventId);
+      break;
+    }
+    case 'incoming-group-msg':{
+      const gg=(await _groups()).find(x=>x.groupId===msg.groupId);
+      if(!gg || !_groupMember(gg,MY_ID)){if(eventId)_ackEventNow(eventId);break;}
+      try{
+        const key=await crypto.subtle.importKey('raw',base64ToArrayBuffer(gg.groupKey),{name:'AES-GCM'},false,['encrypt','decrypt']);
+        const pt=DEC.decode(await decData(base64ToArrayBuffer(msg.payload),key));
+        const env=JSON.parse(pt); env.type='group-msg'; env.groupId=msg.groupId; env.msgId=msg.msgId||env.msgId; env.eventId=eventId;
+        await handleGroupEnvelope((msg.from||'').toLowerCase(),env);
+        if(eventId)_ackEventNow(eventId);
+      }catch(e){console.warn('group decrypt fail',e);}
+      break;
+    }
     case 'incoming-msg':{
       const from=(msg.from||'').toLowerCase();
       // После расшифровки подтверждаем только приём durable-события.
@@ -3174,6 +3209,7 @@ async function onWS(msg){
 async function decryptAndStore(from,payload,key){try{const buf=typeof payload==='string'?base64ToArrayBuffer(payload):new Uint8Array(payload).buffer;const pt=DEC.decode(await decData(buf,key));await handleEnvelope(from,JSON.parse(pt));}catch(e){console.warn('decrypt fail',e);}}
 
 async function handleEnvelope(from,env){
+  if(env && (env.type==='group-control'||env.type==='group-msg')){ await handleGroupEnvelope(from,env); return; }
   if(env.profile)await applyRemoteProfile(from,env.profile,env.type!=='profile-update');
   if(env.type==='profile-update'){
     return;
@@ -3708,7 +3744,6 @@ window.toggleFab=()=>{fabOpen=!fabOpen;$('fabMenu').classList.toggle('open',fabO
 function closeFab(){fabOpen=false;$('fabMenu').classList.remove('open');$('fabMain').classList.remove('open');}
 document.addEventListener('click',e=>{if(fabOpen&&!$('fabWrap').contains(e.target))closeFab();});
 window.onNewChat=()=>{closeFab();_openChatAfterSave=true;openAddContact();};
-// Группы в клиенте не реализованы — вкладка и пункт меню убраны из UI.
 // ── THROTTLE — ограничиваем частоту scroll-событий в power-save ──────────────
 function _throttle(fn, ms){
   let last=0, raf=null;
@@ -4902,7 +4937,7 @@ async function renderChatList(){
       ?'<span class="chat-badge">'+c.unread+'</span>'
       :(c.marked?'<span class="chat-badge dot"></span>':'');
     let _hh=0;const _hs=String(c.peerId||c.peerName||'');for(let i=0;i<_hs.length;i++)_hh=(_hh*31+_hs.charCodeAt(i))>>>0;
-    item.innerHTML='<div class="chat-avatar" style="--av:'+(_hh%360)+'">'+avatarMarkup(c.avatar||'👤')+'<span class="presence-dot'+(on?' online':'')+'"></span></div>'
+    item.innerHTML='<div class="chat-avatar '+(c.isGroup?'is-group':'')+'" style="--av:'+(_hh%360)+'">'+avatarMarkup(c.avatar||'👥')+'<span class="presence-dot'+(on?' online':'')+'"></span></div>'
       +'<div class="chat-info"><div class="chat-name-row"><span class="chat-name">'+nameHtml+'</span>'+pinBadge+blockBadge+'</div>'
       +'<div class="chat-last-msg">'+lastHtml+'</div></div>'
       +'<div class="chat-meta"><span class="chat-time">'+fmtTime(c.lastMsgTime)+'</span>'+badge+'</div>';
@@ -5216,6 +5251,7 @@ window.openChatById=async function(pid){
   const chat=(await loadChats()).find(c=>c.peerId===pid)||{};
   if(token!==_openingToken)return;
   $('peerName').textContent=chat.peerName||pid;
+  const _ha=$('chatHeaderAvatar');if(_ha){_ha.classList.toggle('is-group',!!chat.isGroup);_ha.innerHTML=avatarMarkup(chat.avatar|| (chat.isGroup?'👥':'👤'));}
   if (wsUp) {
     $('sendBtn').disabled=false;
     if (online[pid]) {
@@ -5244,7 +5280,7 @@ window.openChatById=async function(pid){
   }
 
   // Рендер истории в ещё скрытый экран (последние 30 сообщений).
-  await loadChatHistory(pid,true);
+  await loadChatHistory(chat.isGroup?chat.groupId:pid,true);
   if(token!==_openingToken)return;
 
   // Теперь переход: контент уже готов, главный поток свободен.
@@ -5570,6 +5606,7 @@ window.handleFileSelect=async e=>{
 // ── SEND ──
 async function sendSingleMsg(text,fileInfo=null,existingId=null){
   _isScrollingUp=false;
+  if(activePid && (await _groupByPid(activePid))){ return sendGroupText(text); }
 
   if(activePid===MY_ID){
     const msgId=existingId||uid(),ts=Date.now();
@@ -7555,7 +7592,8 @@ async function loadOlderMessages(){
   const area=$('messagesArea');if(!area)return;
   _loadingOlder=true;
   try{
-    const all=await loadMsgs(activePid);
+    const activeChat=(await loadChats()).find(c=>c.peerId===activePid);
+    const all=await loadMsgs(activeChat?.isGroup?activeChat.groupId:activePid);
     if(_historyOldestTime===null){
       _historyNoMore=true;return;
     }
@@ -11039,5 +11077,39 @@ setTimeout(function(){ bioInit(); }, 600);
     },1500);
   }catch(e){}
 })();
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// GROUPS v1 — client fan-out over existing encrypted direct send-msg
+// ═══════════════════════════════════════════════════════════════════════════
+const GROUP_META_KEY='bc_groups_v1', GROUP_EVENT_KEY='bc_group_events_v1';
+let _pendingGroupInvite=null, _pendingInviteTarget=null;
+const _gid=()=>`g_${Date.now()}_${Math.random().toString(36).slice(2,10)}`;
+const _groupPid=id=>`group:${id}`;
+async function _groups(){return (await _metaGet(GROUP_META_KEY))||[];}
+async function _saveGroups(v){await _metaPut(GROUP_META_KEY,v);}
+async function _groupByPid(pid){const id=String(pid||'').replace(/^group:/,'');return (await _groups()).find(g=>g.groupId===id)||null;}
+function _groupMember(g,id){return Array.isArray(g?.groupMembers)&&g.groupMembers.includes(String(id).toLowerCase());}
+function _groupEventSeen(id){const a=lsGet(GROUP_EVENT_KEY,[]);return a.includes(id);}
+function _groupMarkEvent(id){if(!id)return;const a=lsGet(GROUP_EVENT_KEY,[]);if(!a.includes(id)){a.push(id);lsSet(GROUP_EVENT_KEY,a.slice(-1500));}}
+async function _groupPut(g){const all=await _groups(),i=all.findIndex(x=>x.groupId===g.groupId);if(i<0)all.push(g);else all[i]={...all[i],...g};await _saveGroups(all);return g;}
+function _groupRawKey(g){return g.groupKey||'';}
+async function _groupDirectSend(pid,env){if(!pid||pid===MY_ID)return false;const key=await getKey(pid);if(!key)return false;const enc=await encData(ENC.encode(JSON.stringify(env)),key);wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});return true;}
+async function _groupBroadcastControl(g,control,memberIds){const ids=[...new Set((memberIds||g.groupMembers||[]).map(x=>String(x).toLowerCase()).filter(x=>x&&x!==MY_ID))];for(const id of ids){const encryptedGroupKeyForRecipient=await (async()=>{try{return payloadToB64(await encData(ENC.encode(_groupRawKey(g)),await getKey(id)));}catch(e){return null;}})();await _groupDirectSend(id,{type:'group-control',control,groupId:g.groupId,groupEpoch:g.groupEpoch||1,senderId:MY_ID,memberId:control==='member-remove'?(memberIds||[])[0]:undefined,encryptedGroupKeyForRecipient,group:g});}}
+async function createGroupFromModal(){const name=($('groupNameInput')?.value||'').trim().slice(0,80);if(!name){toast('Введите название','err');return}const g={groupId:_gid(),groupEpoch:1,groupName:name,groupMembers:[MY_ID],groupOwner:MY_ID,groupKeyVersion:1,groupKey:arrayBufferToBase64(crypto.getRandomValues(new Uint8Array(32))),createdAt:Date.now(),lastMsg:null,lastMsgTime:null};await _groupPut(g);await getOrCreateChat(_groupPid(g.groupId),name,'👥');let chats=await loadChats(),c=chats.find(x=>x.peerId===_groupPid(g.groupId));if(c){Object.assign(c,{isGroup:true,groupId:g.groupId,groupMembers:g.groupMembers,groupOwner:g.groupOwner,groupKeyVersion:g.groupKeyVersion,avatar:'👥',peerName:name});await saveChats(chats)}closeGroupModal();await renderChatList();await openChatById(_groupPid(g.groupId));await _groupBroadcastControl(g,'create',[]);if(wsUp)wsSend({type:'group-create',groupId:g.groupId,title:g.groupName,avatar:'👥',members:[]});}
+function onNewGroup(){closeFab();$('groupNameInput').value='';$('groupCreateModal').classList.add('open');setTimeout(()=>$('groupNameInput').focus(),150)}
+function closeGroupModal(){ $('groupCreateModal')?.classList.remove('open'); } function closeGroupModalOverlay(e){if(e.target.id==='groupCreateModal')closeGroupModal();}
+async function openActiveGroupProfile(){const g=await _groupByPid(activePid);if(!g)return;renderGroupProfile(g);$('groupProfileModal').classList.add('open')}
+function closeGroupProfile(){ $('groupProfileModal')?.classList.remove('open'); } function closeGroupProfileOverlay(e){if(e.target.id==='groupProfileModal')closeGroupProfile();}
+function renderGroupProfile(g){$('groupProfileTitle').textContent=g.groupName;const owner=String(g.groupOwner).toLowerCase()===MY_ID; $('groupInviteControls').style.display=owner?'block':'none';$('groupMembersList').innerHTML=(g.groupMembers||[]).map(id=>`<div class="group-member-row"><div class="member-main"><div>${esc(id)}${String(id).toLowerCase()===String(g.groupOwner).toLowerCase()?'<span class="member-owner">owner</span>':''}</div><div class="member-id">${String(id).toLowerCase()===MY_ID?'Вы':''}</div></div>${owner&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`).join('')||'<div class="group-modal-hint">Участников пока нет</div>';}
+async function createGroupInvite(){const g=await _groupByPid(activePid),id=($('groupInviteMemberId')?.value||'').trim().toLowerCase();if(!g||g.groupOwner!==MY_ID){toast('Только owner может приглашать','err');return}if(!/^bc-[a-z0-9-]+$/.test(id)||id===MY_ID){toast('Введите корректный ID','err');return}if(_groupMember(g,id)){toast('Участник уже в группе','warn');return}_pendingInviteTarget={groupId:g.groupId,memberId:id};$('groupInviteResult').textContent='Создаём серверную ссылку…';if(wsUp)wsSend({type:'group-invite-create',groupId:g.groupId,expiresInMs:7*24*60*60*1000,usageLimit:1});else toast('Нет соединения с сервером','err');}
+async function removeGroupMember(id){const g=await _groupByPid(activePid);if(!g||g.groupOwner!==MY_ID||!_groupMember(g,id))return;g.groupMembers=g.groupMembers.filter(x=>x!==id);g.groupEpoch++;await _groupPut(g);await _groupBroadcastControl(g,'member-remove',[id,...g.groupMembers]);renderGroupProfile(g);toast('Участник удалён')}
+function _decodeGroupToken(token){try{return JSON.parse(decodeURIComponent(escape(atob(token.replace(/-/g,'+').replace(/_/g,'/')))))}catch(e){try{return JSON.parse(atob(token))}catch(_){return null}}}
+function showGroupInvite(token){const x=_decodeGroupToken(token);if(x?.groupId){_pendingGroupInvite={...x,token};$('groupJoinPreview').innerHTML=`<b>${esc(x.groupName||'Группа')}</b><br>Вас приглашает owner <code>${esc(x.owner||'')}</code>`;$('groupJoinModal').classList.add('open');return}_pendingGroupInvite={token};$('groupJoinPreview').textContent='Проверяем приглашение…';$('groupJoinModal').classList.add('open');if(wsUp)wsSend({type:'group-invite-preview',token});}
+function closeGroupJoin(){ $('groupJoinModal')?.classList.remove('open');_pendingGroupInvite=null } function closeGroupJoinOverlay(e){if(e.target.id==='groupJoinModal')closeGroupJoin()}
+async function joinGroupFromInvite(){const x=_pendingGroupInvite;if(!x||!x.token){toast('Приглашение не проверено','err');return}if(!wsUp){toast('Нет соединения с сервером','err');return}if(x.groupId){let g={groupId:x.groupId,groupEpoch:x.groupEpoch||1,groupName:x.groupName||'Группа',groupMembers:[...new Set([x.owner,MY_ID])],groupOwner:x.owner,groupKeyVersion:1,groupKey:'',createdAt:Date.now()};await _groupPut(g);await getOrCreateChat(_groupPid(g.groupId),g.groupName,'👥')}wsSend({type:'group-join',token:x.token});closeGroupJoin();if(x.groupId){await renderChatList();await openChatById(_groupPid(x.groupId));}}
+async function sendGroupText(text){const g=await _groupByPid(activePid);if(!g||!_groupMember(g,MY_ID)){toast('Вы не участник группы','err');return null}if(!wsUp){toast('Нет соединения с сервером','err');return null}const id=uid(),ts=Date.now(),m={id,text:text||'',type:'sent',time:new Date(ts).toISOString(),senderId:MY_ID,groupId:g.groupId,groupEpoch:g.groupEpoch,reactions:{},edited:false,delivered:true};await upsertMsg(g.groupId,m);await updateChat(_groupPid(g.groupId),{lastMsg:m.text.slice(0,28),lastMsgTime:ts});appendOrReloadMsg(_groupPid(g.groupId),m);try{const raw=base64ToArrayBuffer(g.groupKey);const key=await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt','decrypt']);const payload=payloadToB64(await encData(ENC.encode(JSON.stringify({type:'group-msg',id,msgId:id,text:m.text,ts,groupId:g.groupId,groupEpoch:g.groupEpoch,senderId:MY_ID,groupKeyVersion:g.groupKeyVersion})),key));wsSend({type:'group-send-msg',groupId:g.groupId,msgId:id,payload});return id}catch(e){toast('Не удалось зашифровать сообщение группы','err');return null}}
+async function handleGroupEnvelope(from,env){if(!env.groupId||!env.senderId)return;const eventKey=env.eventId||env.id||env.msgId||`${env.groupId}:${env.control||env.type}:${env.senderId}:${env.groupEpoch||0}:${env.memberId||''}`;if(_groupEventSeen(eventKey))return;_groupMarkEvent(eventKey);let g=(await _groups()).find(x=>x.groupId===env.groupId);if(env.type==='group-control'){const control=env.control;if(control==='invite'&&env.inviteToken){showGroupInvite(env.inviteToken);return}if(control==='create'&&env.group){g=env.group;await _groupPut(g)}if(!g&&env.group)g=env.group;if(!g)return;if(env.encryptedGroupKeyForRecipient){try{const k=await getKey(from);if(k){const raw=await decData(base64ToArrayBuffer(env.encryptedGroupKeyForRecipient),k);g.groupKey=DEC.decode(raw);await _groupPut(g)}}catch(e){}}if(control==='join'&&g.groupOwner===MY_ID&&env.memberId){if(!_groupMember(g,env.memberId)){g.groupMembers=[...g.groupMembers,env.memberId];g.groupEpoch++;await _groupPut(g);await _groupBroadcastControl(g,'key',g.groupMembers)}}else if(control==='member-remove'&&g.groupOwner===env.senderId){g.groupMembers=(g.groupMembers||[]).filter(x=>x!==env.memberId);await _groupPut(g)}else if(control==='key'&&env.group){g={...g,...env.group};await _groupPut(g)}return}if(env.type==='group-msg'){if(!g||!_groupMember(g,MY_ID)||!_groupMember(g,env.senderId))return;const m={id:env.id||env.msgId,text:env.text||'',type:'recv',time:new Date(env.ts||Date.now()).toISOString(),senderId:env.senderId,groupId:env.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,delivered:true};if((await loadMsgs(env.groupId)).some(x=>x.id===m.id))return;await upsertMsg(env.groupId,m);await updateChat(_groupPid(env.groupId),{lastMsg:m.text.slice(0,28),lastMsgTime:Date.now()});if(activePid===_groupPid(env.groupId)&&currentScreen==='scr-chat')appendOrReloadMsg(_groupPid(env.groupId),m);else{const c=(await loadChats()).find(x=>x.peerId===_groupPid(env.groupId));if(c)await updateChat(_groupPid(env.groupId),{unread:(c.unread||0)+1})}}}
+(function initGroupLinks(){try{const u=new URL(location.href),m=(u.hash.match(/(?:join[/:=])([^&/?#]+)/i)||u.searchParams.get('join'));if(m)showGroupInvite(m[1]||m)}catch(e){}document.addEventListener('click',e=>{const a=e.target.closest?.('a');const t=(a?.href||e.target.textContent||'').match(/(?:https:\/\/k-chat\.ru\/join\/|kchat:\/\/join\/)([A-Za-z0-9_-]+)/i);if(t){e.preventDefault();showGroupInvite(t[1])}});})();
 
 })();
