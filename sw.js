@@ -13,8 +13,8 @@ const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './style.css','./style.css?v=4.1.0',
-  './script.js','./script.js?v=4.6.0',
+  './css/style.css','./css/style.css?v=4.1.0',
+  './js/script.js','./js/script.js?v=4.6.0',
   './stickers.js',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
