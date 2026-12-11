@@ -7,7 +7,7 @@
   <script src="https://cdn.jsdelivr.net/npm/argon2-browser@1.18.0/dist/argon2-bundled.min.js"></script>
   <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=4.1.1">
+  <link rel="stylesheet" href="css/style.css?v=4.1.2">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#101319">
   <meta name="mobile-web-app-capable" content="yes">
@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=4.6.4" defer></script>
+  <script src="js/script.js?v=4.6.5" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -263,6 +263,10 @@
 </div>
 <div class="modal-overlay" id="groupProfileModal" onclick="closeGroupProfileOverlay(event)">
   <div class="modal"><div class="modal-handle"></div><div class="modal-title" id="groupProfileTitle">Группа</div>
+    <div class="group-avatar-editor">
+      <label class="group-avatar-picker" for="groupAvatarInput"><span id="groupAvatarPreview">👥</span><small>Изменить аватар</small></label>
+      <input type="file" id="groupAvatarInput" accept="image/*" style="display:none" onchange="handleGroupAvatarSelect(event)">
+    </div>
     <div id="groupMembersList" class="group-members-list"></div>
     <div id="groupInviteControls"><div class="section-label">Ссылка-приглашение</div><input class="input" id="groupLinkInput" readonly placeholder="Получаем ссылку…"><button class="btn" onclick="copyGroupLink()">Скопировать / поделиться</button><button class="btn btn-ghost" id="groupLinkResetBtn" onclick="resetGroupLink()">Сбросить ссылку</button><div class="group-modal-hint">Одна ссылка на всю группу. Ключ шифрования находится внутри ссылки — делитесь ей только с теми, кому доверяете.</div></div>
     <button class="btn btn-ghost" id="groupLeaveBtn" onclick="leaveGroup()" style="display:none">Покинуть группу</button>
