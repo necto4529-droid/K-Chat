@@ -3127,6 +3127,9 @@ async function onWS(msg){
           await saveMsgs(gid,items);fixed=mm;
         });
         if(fixed&&activePid===_groupPid(gid)){const row=document.querySelector(`.msg-row[data-msgid="${fixed.id}"]`);if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(fixed));}
+        if(fixed&&(fixed.kind==='media'||String(msg.mimeType||'').startsWith('image/'))){
+          setTimeout(()=>startDownload(msg.fileId,`group:${gid}`,{photo:true}).catch(()=>{}),0);
+        }
       }
       break;
     }
@@ -3156,7 +3159,7 @@ async function onWS(msg){
       if(eventId) wsSend({type:'ack-event',eventId});
       break;
     }
-    case 'group-created':case 'group-joined':case 'group-members':case 'group-updated':case 'group-list':case 'group-link':
+    case 'group-created':case 'group-joined':case 'group-members':case 'group-updated':case 'group-list':case 'group-link':case 'group-key-request':
     case 'group-member-removed':case 'group-left':case 'group-invite-preview':case 'group-error':
     case 'msg-accepted-group':case 'group-msg-rejected':case 'incoming-group-msg':case 'group-msg-delivered':
     case 'group-join-requested':case 'group-join-approved':case 'group-join-rejected':{
@@ -3165,6 +3168,14 @@ async function onWS(msg){
     }
     case 'incoming-msg':{
       const from=(msg.from||'').toLowerCase();
+      // Группы используют тот же durable incoming-msg, но расшифровываются
+      // текущим group epoch-ключом и сохраняются в истории группы.
+      if(msg.groupScope==='group' || msg.groupId){
+        if(eventId){
+          try{await _groupReceive(msg,eventId);wsSend({type:'ack-event',eventId});if(eventId>lsGet('bc_last_event_id',0))lsSet('bc_last_event_id',eventId);}catch(e){console.warn('[groups] decrypt fail',e);}
+        }else{try{await _groupReceive(msg,null);}catch(e){console.warn('[groups] decrypt fail',e);}}
+        break;
+      }
       // После расшифровки подтверждаем только приём durable-события.
       // Read-receipt отправляется отдельно при открытии самого чата.
       if(isContactBlocked(from)){
@@ -3212,6 +3223,16 @@ async function onWS(msg){
 async function decryptAndStore(from,payload,key){try{const buf=typeof payload==='string'?base64ToArrayBuffer(payload):new Uint8Array(payload).buffer;const pt=DEC.decode(await decData(buf,key));await handleEnvelope(from,JSON.parse(pt));}catch(e){console.warn('decrypt fail',e);}}
 
 async function handleEnvelope(from,env){
+  if(env?.type==='group-key'){
+    const g=await _groupByPid(_groupPid(env.groupId));
+    if(g&&env.groupKey){
+      g.groupKey=String(env.groupKey);g.groupEpoch=Number(env.groupEpoch)||g.groupEpoch||1;
+      g.groupKeyVersion=Number(env.groupKeyVersion)||g.groupKeyVersion||1;
+      await _groupPut(g);await _groupEnsureChat(g);await _groupFlushPending(g.groupId);
+      if(activePid===_groupPid(g.groupId))updateSendBtn();
+    }
+    return;
+  }
   if(env && (env.type==='group-control'||env.type==='group-msg')){ await handleGroupEnvelope(from,env); return; }
   if(env.profile)await applyRemoteProfile(from,env.profile,env.type!=='profile-update');
   if(env.type==='profile-update'){
@@ -11316,12 +11337,14 @@ function _groupApplyServer(g,sg,members){
   if(Array.isArray(members)&&members.length){g.groupRoles=g.groupRoles||{};g.groupMembers=[...new Set(members.map(x=>{const id=String(x?.id||x?.userId||x).toLowerCase();const role=String(x?.role||x?.groupRole||'member').toLowerCase();if(x&&typeof x==='object')g.groupRoles[id]=role;return id;}))];}
 }
 function _groupLink(g){
-  if(!g||!g.inviteToken||!g.groupKey)return '';
+  if(!g||!g.inviteToken)return '';
   const base=location.href.split('#')[0].split('?')[0];
   // Query-параметр не теряется Android WebView и приложениями-посредниками,
   // в отличие от fragment (#...). Fragment оставляем в качестве совместимого
   // формата для уже выданных ссылок.
-  return `${base}?join=${encodeURIComponent(`${g.inviteToken}.${_b64u(g.groupKey)}`)}`;
+  // Ключ больше не кладём в ссылку. Он передаётся новому участнику
+  // автоматически по уже существующему личному E2EE-каналу.
+  return `${base}?join=${encodeURIComponent(g.inviteToken)}`;
 }
 function _parseInvite(text){
   let raw=String(text||'').trim();
@@ -11360,7 +11383,10 @@ function _groupSyncCreate(g){
 async function _groupOnRegistered(){
   try{
     const all=await _groups();
-    for(const g of all){if(g.groupOwner===MY_ID&&!g.serverSynced)_groupSyncCreate(g);}
+    for(const g of all){
+      if(g.groupOwner===MY_ID&&!g.serverSynced)_groupSyncCreate(g);
+      else if(!g.groupKey&&_groupMember(g,MY_ID)&&wsUp)wsSend({type:'group-key-request',groupId:g.groupId});
+    }
     if(wsUp)wsSend({type:'group-list'});
     if(_pendingGroupInvite&&!_pendingGroupInvite.previewed&&wsUp){_pendingGroupInvite.previewed=true;wsSend({type:'group-invite-preview',token:_pendingGroupInvite.token});}
     _groupFlushPending();
@@ -11455,6 +11481,12 @@ async function _groupReceive(msg,eventId){
   const pid=_groupPid(g.groupId);
   const visible=activePid===pid&&currentScreen==='scr-chat';
   if(visible)appendOrReloadMsg(pid,m);
+  // Фото — единственный тип группового вложения с автоскачиванием. Оно
+  // запускается после сохранения сообщения, поэтому albumId/albumIndex уже
+  // доступны рендереру и фотографии не распадаются на отдельные сообщения.
+  if(env.kind==='media'&&env.fileId){
+    setTimeout(()=>startDownload(env.fileId,`group:${g.groupId}`,{photo:true}).catch(()=>{}),0);
+  }
   const c=(await loadChats()).find(x=>x.peerId===pid);
   await updateChat(pid,{lastMsg:m.text.slice(0,28),lastMsgTime:Date.now(),unread:visible?0:((c&&c.unread)||0)+1});
 }
@@ -11465,6 +11497,19 @@ async function _onGroupServerMsg(msg,eventId){
     const all=await _groups();
     const gOf=id=>all.find(x=>x.groupId===id);
     switch(msg.type){
+      case 'group-key-request':{
+        const g=gOf(msg.groupId);
+        if(g&&g.groupOwner===MY_ID&&g.groupKey&&msg.userId&&wsUp){
+          try{
+            const pairKey=await getKey(String(msg.userId).toLowerCase());
+            if(pairKey){
+              const payload=await encData(ENC.encode(JSON.stringify({type:'group-key',groupId:g.groupId,groupKey:g.groupKey,groupEpoch:g.groupEpoch||1,groupKeyVersion:g.groupKeyVersion||1,ts:Date.now()})),pairKey);
+              wsSend({type:'send-msg',target:String(msg.userId).toLowerCase(),msgId:uid(),payload:payloadToB64(payload),silentPush:true});
+            }
+          }catch(e){console.warn('[groups] key exchange failed',e);}
+        }
+        break;
+      }
       case 'group-created':{
         const g=gOf(msg.group?.groupId);
         if(g){g.serverSynced=true;if(msg.inviteToken)g.inviteToken=msg.inviteToken;_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();_groupFlushPending(g.groupId);
@@ -11476,13 +11521,13 @@ async function _onGroupServerMsg(msg,eventId){
         let g=gOf(id);
         const pj=_pendingJoin&&_pendingJoin.token?_pendingJoin:null;
         if(!g){
-          if(!pj||!pj.key){toast('Не удалось вступить: в ссылке нет ключа','err');break;}
-          g={groupId:id,groupEpoch:1,groupName:sg.title||'Группа',groupMembers:[MY_ID],groupOwner:sg.ownerId||'',groupKeyVersion:1,groupKey:pj.key,createdAt:Date.now(),serverSynced:true,inviteToken:pj.token};
+          g={groupId:id,groupEpoch:1,groupName:sg.title||'Группа',groupMembers:[MY_ID],groupOwner:sg.ownerId||'',groupKeyVersion:1,groupKey:pj?.key||'',createdAt:Date.now(),serverSynced:true,inviteToken:pj?.token||''};
         }else if(pj&&pj.key&&!g.groupKey){g.groupKey=pj.key;g.inviteToken=pj.token;}
         g.serverSynced=true;
         _groupApplyServer(g,sg,msg.members);
         await _groupPut(g);await _groupEnsureChat(g);
         _pendingJoin=null;closeGroupJoin();
+        if(!g.groupKey)wsSend({type:'group-key-request',groupId:g.groupId});
         await renderChatList();
         await openChatById(_groupPid(g.groupId));
         toast(msg.already?'Вы уже в этой группе':'Вы вступили в группу ✓');
@@ -11617,7 +11662,6 @@ function closeGroupJoinOverlay(e){if(e.target.id==='groupJoinModal')closeGroupJo
 async function joinGroupFromInvite(){
   const x=_pendingGroupInvite;
   if(!x||!x.token){toast('Приглашение не проверено','err');return;}
-  if(!x.key){toast('В ссылке нет ключа группы — попросите актуальную ссылку','err');return;}
   if(!wsUp){toast('Нет соединения с сервером','err');return;}
   _pendingJoin={token:x.token,key:x.key};
   wsSend({type:'group-join',token:x.token});
