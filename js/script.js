@@ -3128,7 +3128,7 @@ async function onWS(msg){
     }
     case 'group-created':case 'group-joined':case 'group-members':case 'group-list':case 'group-link':
     case 'group-member-removed':case 'group-left':case 'group-invite-preview':case 'group-error':
-    case 'msg-accepted-group':case 'group-msg-rejected':case 'incoming-group-msg':
+    case 'msg-accepted-group':case 'group-msg-rejected':case 'incoming-group-msg':case 'group-msg-delivered':
     case 'group-join-requested':case 'group-join-approved':case 'group-join-rejected':{
       await _onGroupServerMsg(msg,eventId);
       break;
@@ -3618,6 +3618,15 @@ function updateBar(){
   // Подключены — сбрасываем заголовок на главном экране (возвращаем K-Chat)
   _stopConnDots();
   if(!activePid)return;
+  if(String(activePid).startsWith('group:')){
+    _groupByPid(activePid).then(g=>{
+      if(!g||activePid!==_groupPid(g.groupId))return;
+      const n=(g.groupMembers||[]).length;
+      const w=(n%10===1&&n%100!==11)?'участник':((n%10>=2&&n%10<=4&&(n%100<10||n%100>=20))?'участника':'участников');
+      setPeerStatus('offline',`${n} ${w}`);
+    });
+    return;
+  }
   // Если контакт заблокирован нами
   if(isContactBlocked(activePid)){setPeerStatus('blocked','Контакт заблокирован');return;}
   // Если нас заблокировал собеседник
@@ -5577,11 +5586,11 @@ window.handleFileSelect=async e=>{
 
 // ── SEND ──
 // ── SEND ──
-async function sendSingleMsg(text,fileInfo=null,existingId=null){
+async function sendSingleMsg(text,fileInfo=null,existingId=null,forcePid=null){
   _isScrollingUp=false;
-  if(activePid && (await _groupByPid(activePid))){ return sendGroupText(text); }
+  if(!forcePid && activePid && (await _groupByPid(activePid))){ return sendGroupText(text); }
 
-  if(activePid===MY_ID){
+  if(!forcePid&&activePid===MY_ID){
     const msgId=existingId||uid(),ts=Date.now();
     const m={id:msgId,text,type:'sent',time:new Date(ts).toISOString(),reactions:{},edited:false,replyTo:replyTo||null,delivered:true,forwarded:false};
     if(fileInfo&&fileInfo.isMedia){m.media={type:fileInfo.type,data:fileInfo.data};m.caption=text;}
@@ -5625,7 +5634,7 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null){
   }
 
   const msgId=existingId||uid(),ts=Date.now();
-  const targetPid=activePid;
+  const targetPid=forcePid||activePid;
 
   // Ключ нужен до постановки в очередь — иначе сообщение нечем зашифровать.
   try{await ensureKey(targetPid);}catch(e){return msgId;}
@@ -6786,7 +6795,44 @@ function initSwipeToReply(outer, row, msgId) {
   }, { passive: true });
 }
 
+const _SENDER_COLORS=['#ff7a7a','#ffb34d','#c58bff','#6fd36f','#4dd0e1','#6aa8ff','#ff8fc7','#d4e157'];
+function _senderColor(id){let h=0;for(const ch of String(id))h=(h*31+ch.charCodeAt(0))>>>0;return _SENDER_COLORS[h%_SENDER_COLORS.length];}
+function _senderName(id){
+  const c=loadContacts().find(x=>x.id===id);
+  if(c&&c.name)return c.name;
+  const ch=(_chatsCache||[]).find(x=>x.peerId===id);
+  return (ch&&ch.peerName&&ch.peerName!==id)?ch.peerName:id;
+}
+// Имя автора над входящим сообщением группы (как в Telegram).
+function _decorateGroupSender(el,m){
+  const row=el.classList&&el.classList.contains('msg-row')?el:el.querySelector('.msg-row');
+  if(row)row.dataset.sender=m.senderId||'';
+  const bubble=el.querySelector('.bubble');
+  if(!bubble||/transparent/.test(bubble.style.cssText||''))return;
+  const n=document.createElement('div');
+  n.className='grp-sender';n.textContent=_senderName(m.senderId);n.style.color=_senderColor(m.senderId);
+  bubble.insertBefore(n,bubble.firstChild);
+}
 function buildRow(m,silent=false){
+  const el=_buildRowBase(m,silent);
+  try{if(m&&m.groupId&&m.type==='recv'&&m.senderId)_decorateGroupSender(el,m);}catch(e){}
+  return el;
+}
+// Имя показываем только у первого сообщения подряд от одного автора.
+function _groupNameRuns(){
+  const area=$('messagesArea');if(!area)return;
+  let prev=null;
+  for(const ch of area.children){
+    const row=ch.classList.contains('msg-row')?ch:ch.querySelector&&ch.querySelector('.msg-row');
+    if(!row){prev=null;continue;}
+    const sid=row.dataset.sender||(row.classList.contains('sent')?'__me':null);
+    const nm=row.querySelector('.grp-sender');
+    if(nm)nm.style.display=(sid&&sid===prev)?'none':'';
+    prev=sid;
+  }
+}
+(function(){let t=0;const area=document.getElementById('messagesArea');if(!area)return;new MutationObserver(()=>{clearTimeout(t);t=setTimeout(_groupNameRuns,0);}).observe(area,{childList:true});})();
+function _buildRowBase(m,silent=false){
   // Системные сообщения (автоудаление и др.) — центрированные, не пузырь
   if(m.type==='system'){
     const el=buildSysMsg(m.text||'');
@@ -11157,7 +11203,7 @@ async function sendGroupText(text){
   const g=await _groupByPid(activePid);
   if(!g||!_groupMember(g,MY_ID)){toast('Вы не участник группы','err');return null;}
   const id=uid(),ts=Date.now();
-  const m={id,text:text||'',type:'sent',time:new Date(ts).toISOString(),senderId:MY_ID,groupId:g.groupId,groupEpoch:g.groupEpoch,reactions:{},edited:false,delivered:true,groupPending:true};
+  const m={id,text:text||'',type:'sent',time:new Date(ts).toISOString(),senderId:MY_ID,groupId:g.groupId,groupEpoch:g.groupEpoch,reactions:{},edited:false,delivered:false,_pending:true,sendState:'queued',groupPending:true};
   // Сначала сохраняем локально — сообщение не пропадёт даже без связи.
   await upsertMsg(g.groupId,m);
   await updateChat(_groupPid(g.groupId),{lastMsg:m.text.slice(0,28),lastMsgTime:ts});
@@ -11191,7 +11237,18 @@ async function _groupMarkSent(groupId,msgId,ok){
   const msgs=await loadMsgs(groupId);
   const m=msgs.find(x=>x.id===msgId);
   if(!m||!m.groupPending)return;
-  if(ok)await upsertMsg(groupId,{...m,groupPending:false,delivered:true});
+  if(ok){
+    await upsertMsg(groupId,{...m,groupPending:false,_pending:false,sendState:'accepted'});
+    const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
+    if(row&&!m.delivered)_applyTicks(row,'single');
+  }
+}
+async function _groupMarkDelivered(groupId,msgId){
+  const m=(await loadMsgs(groupId)).find(x=>x.id===msgId);
+  if(!m||m.delivered)return;
+  await upsertMsg(groupId,{...m,delivered:true,_pending:false,groupPending:false});
+  const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
+  if(row)_applyTicks(row,'double');
 }
 async function _groupReceive(msg,eventId){
   const g=(await _groups()).find(x=>x.groupId===msg.groupId);
@@ -11201,6 +11258,8 @@ async function _groupReceive(msg,eventId){
   const from=String(msg.from||env.senderId||'').toLowerCase();
   const id=msg.msgId||env.id||env.msgId;
   if(!id||from===MY_ID)return;
+  // Квитанция «доставлено» отправителю — по ней у него появится вторая галочка.
+  if(wsUp)wsSend({type:'group-delivered',groupId:g.groupId,msgId:id,to:from});
   if((await loadMsgs(g.groupId)).some(x=>x.id===id))return;
   const ts=Number(env.ts)||Date.now();
   const m={id,text:String(env.text||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,delivered:true};
@@ -11220,7 +11279,9 @@ async function _onGroupServerMsg(msg,eventId){
     switch(msg.type){
       case 'group-created':{
         const g=gOf(msg.group?.groupId);
-        if(g){g.serverSynced=true;if(msg.inviteToken)g.inviteToken=msg.inviteToken;_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();_groupFlushPending(g.groupId);}
+        if(g){g.serverSynced=true;if(msg.inviteToken)g.inviteToken=msg.inviteToken;_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();_groupFlushPending(g.groupId);
+          // Сразу показываем ссылку-приглашение только что созданной группы.
+          if(g.inviteToken&&!g.linkShown&&activePid===_groupPid(g.groupId)){g.linkShown=true;await _groupPut(g);openActiveGroupProfile();}}
         break;}
       case 'group-joined':{
         const sg=msg.group||{};const id=msg.groupId||sg.groupId;
@@ -11241,7 +11302,7 @@ async function _onGroupServerMsg(msg,eventId){
         break;}
       case 'group-members':{
         const g=gOf(msg.groupId);
-        if(g){_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();if(activePid===_groupPid(g.groupId))updateChatHeaderForGroup(g);renderChatList().catch(()=>{});}
+        if(g){_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();if(activePid===_groupPid(g.groupId)){const pn=$('peerName');if(pn)pn.textContent=g.groupName;updateBar();}renderChatList().catch(()=>{});}
         break;}
       case 'group-list':{
         for(const it of (msg.groups||[])){
@@ -11290,6 +11351,9 @@ async function _onGroupServerMsg(msg,eventId){
         break;}
       case 'incoming-group-msg':{
         await _groupReceive(msg,eventId);
+        break;}
+      case 'group-msg-delivered':{
+        await _groupMarkDelivered(msg.groupId,msg.msgId);
         break;}
     }
   }catch(e){console.warn('[groups] server msg failed',msg&&msg.type,e);}
