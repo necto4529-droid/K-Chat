@@ -5406,16 +5406,19 @@ window.openChatById=async function(pid){
   _sendActiveChatState();
   initPinnedBar(pid);
   initAutoDelBtn(pid);
-  ensureWS();warmKey(pid);
+  ensureWS();
+  if(chat.isGroup||String(pid).startsWith('group:')) _groupFlushPending(chat.groupId).catch(()=>{});
+  else warmKey(pid);
 
   // Второстепенное — после завершения перехода.
   updateChat(pid,{unread:0,marked:false}).catch(()=>{});
-  if(wsUp){updateSendBtn();wsSend({type:'query-presence',target:pid});}
+  if(wsUp){updateSendBtn();if(!chat.isGroup&&!String(pid).startsWith('group:'))wsSend({type:'query-presence',target:pid});}
   _flushPendingAcks(pid);
   setTimeout(()=>{
     if(activePid!==pid)return;
     const a=$('messagesArea');if(a)a.scrollTop=a.scrollHeight;
-    if(pid!==MY_ID)_sendChatReadReceipt(pid).catch(()=>{});
+    if(pid!==MY_ID&&!chat.isGroup&&!String(pid).startsWith('group:'))_sendChatReadReceipt(pid).catch(()=>{});
+    if(chat.isGroup||String(pid).startsWith('group:'))return;
     getKey(pid).then(async key=>{
       if(!key)return;
       await drainPending(pid,key);
