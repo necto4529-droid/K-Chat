@@ -832,7 +832,7 @@ try{
 }catch(e){}
 function getMyProfile(){
   const p=lsGet(PROFILE_KEY,{name:'',avatar:'👤',version:1});
-  return {name:String(p?.name||'').trim().slice(0,80),avatar:String(p?.avatar||'👤'),version:Number(p?.version||1)};
+  return {name:String(p?.name||'').trim().slice(0,80),avatar:String(p?.avatar||'👤'),about:String(p?.about||'').slice(0,140),version:Number(p?.version||1)};
 }
 function avatarMarkup(value,extraClass=''){
   const v=String(value||'👤');
@@ -843,7 +843,7 @@ function avatarMarkup(value,extraClass=''){
 }
 function _validRemoteProfile(p){
   return !!p && typeof p==='object' && (typeof p.name==='string'||typeof p.avatar==='string') &&
-    String(p.name||'').length<=80 && String(p.avatar||'').length<=180000;
+    String(p.name||'').length<=80 && String(p.avatar||'').length<=180000 && String(p.about||'').length<=140;
 }
 const REMOTE_PROFILE_PREFIX='bc_remote_profile_v1_';
 const _remoteProfileKey=pid=>REMOTE_PROFILE_PREFIX+encodeURIComponent(String(pid||'').toLowerCase());
@@ -915,7 +915,7 @@ async function applyRemoteProfile(pid,p,createChat=true){
 }
 function _profileForEnvelope(){
   const p=getMyProfile();
-  return {name:p.name,avatar:p.avatar,version:p.version};
+  return {name:p.name,avatar:p.avatar,about:p.about,version:p.version};
 }
 async function sendProfileUpdate(pid){
   if(!pid||pid===MY_ID||!wsUp)return false;
@@ -3005,6 +3005,7 @@ const online={};
 function _sendPresenceSubscriptions(){
   try{
     const ids=loadContacts().map(c=>c&&c.id).filter(id=>id&&id!==MY_ID);
+    for(const g of _groupsCache||[])for(const id of g.groupMembers||[])if(id!==MY_ID&&!ids.includes(id))ids.push(id);
     if(activePid&&activePid!==MY_ID&&!ids.includes(activePid))ids.push(activePid);
     if(wsUp)wsSend({type:'presence-subscribe',ids:ids.slice(0,500)});
   }catch(e){}
@@ -3104,8 +3105,8 @@ async function onWS(msg){
       if(msg.publicKey)setTimeout(()=>_drainOutbox().catch(()=>{}),0);
       break;
     }
-    case 'presence':setOnline(msg.peerId.toLowerCase(),!!msg.online,true,msg.lastSeen,msg.now);break;
-    case 'presence-reply':setOnline((msg.target||'').toLowerCase(),!!msg.online,false,msg.lastSeen,msg.now);break;
+    case 'presence':setOnline(msg.peerId.toLowerCase(),!!msg.online,true,msg.lastSeen,msg.now);renderGroupProfileIfOpen();break;
+    case 'presence-reply':setOnline((msg.target||'').toLowerCase(),!!msg.online,false,msg.lastSeen,msg.now);renderGroupProfileIfOpen();break;
     case 'file-available':{
       if(msg.groupId){
         const groupFileOk=await _handleGroupFileAvailable(msg);
@@ -4131,6 +4132,7 @@ function openProfileModal(){
         <input id="profileAvatarInput" type="file" accept="image/*" hidden>
         <div class="profile-hint">Аватар сжимается до 480×480 и хранится на устройствах</div>
         <label class="section-label" for="profileNameInput">Имя</label><input class="input" id="profileNameInput" maxlength="80" placeholder="Как вас будут видеть собеседники" autocomplete="name">
+        <label class="section-label" for="profileAboutInput">Описание</label><textarea class="input" id="profileAboutInput" maxlength="140" rows="3" placeholder="Расскажите о себе"></textarea>
         <div class="profile-id-card"><div><div class="section-label">Мой ID</div><code id="profileMyId"></code></div><button class="settings-copy-pill" id="profileCopyId">Копировать</button></div>
         <button class="btn" id="profileSaveBtn">Сохранить профиль</button>
       </div></div>`;
@@ -4143,7 +4145,7 @@ function openProfileModal(){
       const p=getMyProfile(),name=$('profileNameInput').value.trim();
       const img=$('profileAvatarPreview').dataset.avatar||p.avatar||'👤';
       if(!name){toast('Введите имя','err');return;}
-      const next={name,avatar:img,version:(p.version||0)+1};lsSet(PROFILE_KEY,next);
+      const next={name,avatar:img,about:$('profileAboutInput').value.trim(),version:(p.version||0)+1};lsSet(PROFILE_KEY,next);
       const chats=await loadChats();for(const c of chats)lsSet(`bc_profile_sent_${c.peerId}`,false);
       _refreshProfileSettingsCard();renderChatList();modal.classList.remove('open');toast('Профиль сохранён ✓');
       // Синхронизируем не только существующие чаты, но и контакты без истории.
@@ -4161,7 +4163,7 @@ function openProfileModal(){
     };
   }
   const p=getMyProfile();$('profileNameInput').value=p.name||'';$('profileMyId').textContent=MY_ID;
-  $('profileAvatarPreview').innerHTML=avatarMarkup(p.avatar||'👤');$('profileAvatarPreview').dataset.avatar=/^data:image\//.test(p.avatar||'')?p.avatar:'';
+  $('profileAboutInput').value=p.about;$('profileAvatarPreview').innerHTML=avatarMarkup(p.avatar||'👤');$('profileAvatarPreview').dataset.avatar=/^data:image\//.test(p.avatar||'')?p.avatar:'';
   modal.classList.add('open');
 }
 window.openProfileModal=openProfileModal;
@@ -4325,7 +4327,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v4.0.0</span>
+          <span>v4.7.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -4979,6 +4981,7 @@ async function showChatCtx(pid,tx,ty){
   add('<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M10 11v6\" /> <path d=\"M14 11v6\" /> <path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\" /> <path d=\"M3 6h18\" /> <path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\" /> </svg>','Удалить',()=>{
     closeAll();
     if(pid===MY_ID){toast('Чат "Избранное" нельзя удалить','warn');return;}
+    if(chat.isGroup){_groupByPid(pid).then(g=>g&&_showGroupDeleteChoices(g));return;}
     showConfirm({
       icon:'<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M10 11v6\" /> <path d=\"M14 11v6\" /> <path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\" /> <path d=\"M3 6h18\" /> <path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\" /> </svg>',
       title:'Удалить чат?',
@@ -5060,7 +5063,7 @@ async function renderChatList(){
       ?'<span class="chat-badge">'+c.unread+'</span>'
       :(c.marked?'<span class="chat-badge dot"></span>':'');
     let _hh=0;const _hs=String(c.peerId||c.peerName||'');for(let i=0;i<_hs.length;i++)_hh=(_hh*31+_hs.charCodeAt(i))>>>0;
-    item.innerHTML='<div class="chat-avatar '+(c.isGroup?'is-group':'')+'" style="--av:'+(_hh%360)+'">'+avatarMarkup(c.avatar||'👥')+'<span class="presence-dot'+(on?' online':'')+'"></span></div>'
+    item.innerHTML='<div class="chat-avatar '+(c.isGroup?'is-group':'')+'" style="--av:'+(_hh%360)+'">'+avatarMarkup(c.avatar||'👥')+(c.isGroup?'':'<span class="presence-dot'+(on?' online':'')+'"></span>')+'</div>'
       +'<div class="chat-info"><div class="chat-name-row"><span class="chat-name">'+nameHtml+'</span>'+pinBadge+blockBadge+'</div>'
       +'<div class="chat-last-msg">'+lastHtml+'</div></div>'
       +'<div class="chat-meta"><span class="chat-time">'+fmtTime(c.lastMsgTime)+'</span>'+badge+'</div>';
@@ -5817,6 +5820,7 @@ async function _groupQueueMessage(g,m,fi){
       fileId=m.fileId=m.id;
     }else if(m.kind&&m.kind!=='text'){console.warn('[groups] no local file for',m.id);return;}
     const key=await _groupKeyObj(g),env={type:'group-msg',id:m.id,msgId:m.id,groupId:g.groupId,groupEpoch:g.groupEpoch,senderId:MY_ID,ts:_messageTimeMs(m),text:m.text||'',kind:m.kind||'text',caption:m.caption||'',name:m.name||'',mime:m.mime||'',size:m.size||0,duration:m.duration||0,waveform:m.waveform||[],albumId:m.albumId||null,albumIndex:m.albumIndex,albumTotal:m.albumTotal,totalChunks:m.totalChunks||0,fileId:fileId};
+    if(!fileId||m.videoNote||m.isVideoNote||/voice|note|sticker/i.test(m.kind||''))env.profile=_profileForEnvelope();
     if(!wsUp){toast('Нет связи — сообщение группы в очереди','warn');return;}
     _groupInflight.set(m.id,Date.now());
     wsSend({type:'group-send-msg',groupId:g.groupId,msgId:m.id,fileId,payload:payloadToB64(await encData(ENC.encode(JSON.stringify(env)),key))});
@@ -7035,11 +7039,21 @@ function initSwipeToReply(outer, row, msgId) {
 
 const _SENDER_COLORS=['#ff7a7a','#ffb34d','#c58bff','#6fd36f','#4dd0e1','#6aa8ff','#ff8fc7','#d4e157'];
 function _senderColor(id){let h=0;for(const ch of String(id))h=(h*31+ch.charCodeAt(0))>>>0;return _SENDER_COLORS[h%_SENDER_COLORS.length];}
+function _refreshGroupNames(id){
+  document.querySelectorAll('#messagesArea .msg-row').forEach(row=>{const n=row.dataset.sender===id&&row.querySelector('.grp-sender');if(n)n.textContent=_senderName(id);});
+  renderGroupProfileIfOpen();
+}
+function _memberProfile(id){
+  if(id===MY_ID)return getMyProfile();
+  const c=loadContacts().find(x=>x.id===id)||{},p=lsGet(_remoteProfileKey(id),{})||{};
+  return {name:_senderName(id),avatar:c.avatar&&c.avatar!=='👤'?c.avatar:(p.avatar||'👤'),about:p.about||''};
+}
 function _senderName(id){
   const c=loadContacts().find(x=>x.id===id);
   if(c&&c.name)return c.name;
   const ch=(_chatsCache||[]).find(x=>x.peerId===id);
-  return (ch&&ch.peerName&&ch.peerName!==id)?ch.peerName:id;
+  if(ch&&ch.peerName&&ch.peerName!==id)return ch.peerName;
+  return lsGet(_remoteProfileKey(id),{})?.name||id;
 }
 // Имя автора над входящим сообщением группы (как в Telegram).
 function _decorateGroupSender(el,m){
@@ -11600,6 +11614,7 @@ async function _groupReceive(msg,eventId){
   const from=String(msg.from||env.senderId||'').toLowerCase();
   const id=msg.msgId||env.id||env.msgId;
   if(!id||from===MY_ID)return;
+  if(_validRemoteProfile(env.profile)){lsSet(_remoteProfileKey(from),env.profile);await applyRemoteProfile(from,env.profile,false);_refreshGroupNames(from);}
   // Квитанция «доставлено» отправителю — по ней у него появится вторая галочка.
   if(wsUp)wsSend({type:'group-delivered',groupId:g.groupId,msgId:id,to:from});
   const existing=(await loadMsgs(g.groupId)).find(x=>x.id===id);
@@ -11771,7 +11786,7 @@ function renderGroupProfileIfOpen(){
 }
 async function openActiveGroupProfile(){
   const g=await _groupByPid(activePid);if(!g)return;
-  renderGroupProfile(g);
+  renderGroupProfile(g);_sendPresenceSubscriptions();
   $('groupProfileModal').classList.add('open');
   if(wsUp&&!g.inviteToken&&_groupMember(g,MY_ID))wsSend({type:'group-link-get',groupId:g.groupId});
 }
@@ -11781,7 +11796,7 @@ function renderGroupProfile(g){
   $('groupProfileTitle').textContent=g.groupName;
   const owner=String(g.groupOwner).toLowerCase()===MY_ID,canAdmin=_groupCanAdmin(g);
   const isMember=_groupMember(g,MY_ID);
-  const av=$('groupAvatarPreview');if(av)av.innerHTML=g.groupAvatar||g.avatar||'👥';
+  const av=$('groupAvatarPreview');if(av)av.innerHTML=avatarMarkup(g.groupAvatar||g.avatar||'👥');
   const picker=document.querySelector('.group-avatar-picker');if(picker)picker.style.display=canAdmin?'flex':'none';
   const link=_groupLink(g);
   const inp=$('groupLinkInput');
@@ -11789,7 +11804,11 @@ function renderGroupProfile(g){
   const box=$('groupInviteControls');if(box)box.style.display=isMember?'block':'none';
   const rb=$('groupLinkResetBtn');if(rb)rb.style.display=owner?'block':'none';
   const lb=$('groupLeaveBtn');if(lb)lb.style.display=(isMember&&!owner)?'block':'none';
-  $('groupMembersList').innerHTML=(g.groupMembers||[]).map(id=>{const role=_groupRole(g,id);return `<div class="group-member-row"><div class="member-main"><div>${esc(id)}<span class="member-owner">${role==='owner'?'Администратор':role==='admin'?'Администратор':''}</span></div><div class="member-id">${String(id).toLowerCase()===MY_ID?'Вы':''}</div></div>${canAdmin&&role!=='owner'&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`;}).join('')||'<div class="group-modal-hint">Участников пока нет</div>';
+  const row=id=>{const p=_memberProfile(id),role=_groupRole(g,id),on=id===MY_ID||!!online[id];
+    return `<div class="group-member-row"><div class="gm-av">${avatarMarkup(p.avatar)}</div><div class="member-main"><div class="gm-name">${esc(p.name||id)}${id===MY_ID?' (вы)':''}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}${p.about?' · '+esc(p.about):''}</div></div>${role!=='member'?'<span class="member-owner">админ</span>':''}${canAdmin&&role!=='owner'&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`;};
+  const all=g.groupMembers||[],on=all.filter(id=>id===MY_ID||online[id]),off=all.filter(id=>!on.includes(id));
+  const sec=(t,l)=>l.length?`<div class="gm-card"><div class="section-label">${t} — ${l.length}</div>${l.map(row).join('')}</div>`:'';
+  $('groupMembersList').innerHTML=sec('В сети',on)+sec('Не в сети',off)||'<div class="group-modal-hint">Участников пока нет</div>';
 }
 async function copyGroupLink(){
   const g=await _groupByPid(activePid);const link=_groupLink(g);
