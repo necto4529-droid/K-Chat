@@ -2038,3 +2038,24 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 .gm-name,.gm-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gm-sub{font-size:13px;color:var(--muted)}.gm-sub.on{color:var(--g)}
 #groupInviteControls .btn{margin-top:8px}
+
+/* Профили */
+#groupProfileTitle,.up-name{text-align:center;font-size:21px;font-weight:700}
+#groupAbout,.up-about{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+#groupAbout{text-align:center;margin:4px 12px}
+[hidden]#groupEditBox,[hidden]#groupEditBtn,[hidden]#groupAbout{display:none}
+#groupEditBox .input{width:100%;margin-bottom:8px}
+.gl-row{display:flex;gap:8px;align-items:center}
+.gl-row .input{flex:1;min-width:0;margin:0;font-size:13px;text-overflow:ellipsis}
+.gl-copy,.gl-reset{background:none;border:0;color:var(--g);font:inherit;font-size:13px;font-weight:600;cursor:pointer;padding:6px}
+#groupEditBtn{display:block;margin:0 auto}
+#groupEditBtn[hidden]{display:none}
+.gm-card .group-member-row{cursor:pointer}
+#userProfileModal{z-index:10000}
+.up-sheet{text-align:center;max-height:90vh;overflow-y:auto}
+.up-av{width:112px;height:112px;margin:0 auto 10px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:52px}
+.up-av img{width:100%;height:100%;object-fit:cover}
+.up-sheet .gm-card{display:block;width:100%;text-align:left;border:0;color:inherit;font:inherit}
+.up-id{cursor:pointer}.up-id code{display:block;color:var(--g);font-size:16px}
+.uid-link{color:var(--g);text-decoration:underline;cursor:pointer}
+.sent .uid-link{color:inherit}
