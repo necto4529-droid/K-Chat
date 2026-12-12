@@ -2283,7 +2283,7 @@ function _openDownloadWindow(fileId,fromIndex,groupId){
       if(_dlWindows.get(fileId)===w){_dlWindows.delete(fileId);resolve({timeout:true,chunks:w.chunks});}
     },20000);
     _dlWindows.set(fileId,w);
-    try{wsSend({type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW,...(groupId?{groupId}:{})});}
+    try{wsSend(groupId?{type:'group-fetch-file',groupId,fileId,fromIndex,limit:DL_WINDOW}:{type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW});}
     catch(e){clearTimeout(w.timer);_dlWindows.delete(fileId);resolve({timeout:true,chunks:[]});}
   });
 }
@@ -7779,18 +7779,6 @@ async function loadChatHistory(pid,reset=false){
               const nodeOuter=(node.classList&&node.classList.contains('msg-row-outer'))?node:(node.querySelector&&node.querySelector('.msg-row-outer'))||node;
               outer.replaceWith(nodeOuter);
             }
-          }else{
-            // Первый элемент альбома мог быть временно отрисован как обычная
-            // строка, пока вторая фотография ещё не пришла. Заменяем все уже
-            // видимые строки альбома одним блоком прямо сейчас.
-            const memberRows=it.ids.map(id=>area.querySelector(`.msg-row[data-msgid="${id}"],.sys-msg[data-msgid="${id}"]`)).filter(Boolean);
-            if(memberRows.length>=1){
-              const firstOuter=memberRows[0].closest('.msg-row-outer')||memberRows[0];
-              const node=buildAlbumRow(it.msgs,true);
-              const nodeOuter=(node.classList&&node.classList.contains('msg-row-outer'))?node:(node.querySelector&&node.querySelector('.msg-row-outer'))||node;
-              firstOuter.replaceWith(nodeOuter);
-              for(const extra of memberRows.slice(1)){const extraOuter=extra.closest('.msg-row-outer')||extra;if(extraOuter!==nodeOuter)extraOuter.remove();}
-            }
           }
         }
         continue;
@@ -7867,7 +7855,7 @@ function appendOrReloadMsg(pid,m){
   const area=$('messagesArea');
   // Второй и последующие элементы альбома требуют перестройки блока,
   // чтобы уже показанные фотографии объединились без дублей в DOM.
-  if(m.albumId&&(m.media||m.fileAvailable)){scheduleAlbumRender(pid);return;}
+  if(m.albumId&&m.media){scheduleAlbumRender(pid);return;}
   const ec=area.querySelector('.empty-chat');if(ec)ec.remove();
   // ── Дедупликация DOM: если строка уже есть — заменяем, не добавляем новую ──
   const existingRow=area.querySelector(`.msg-row[data-msgid="${m.id}"],.sys-msg[data-msgid="${m.id}"]`);
@@ -11338,7 +11326,6 @@ const GROUP_META_KEY='bc_groups_v1';
 let _groupsCache=null,_groupsSaveChain=Promise.resolve();
 let _pendingGroupInvite=null,_pendingJoin=null;
 const _groupInflight=new Map();
-const _groupKeyRequestAt=new Map();
 const _gid=()=>'g-'+[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
 const _groupPid=id=>'group:'+id;
 const _b64u=s=>String(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -11435,21 +11422,11 @@ async function _groupOnRegistered(){
     const all=await _groups();
     for(const g of all){
       if(g.groupOwner===MY_ID&&!g.serverSynced)_groupSyncCreate(g);
-      else if(!g.groupKey&&_groupMember(g,MY_ID)&&wsUp){
-        const last=_groupKeyRequestAt.get(g.groupId)||0;
-        if(Date.now()-last>10000){
-          _groupKeyRequestAt.set(g.groupId,Date.now());
-          wsSend({type:'group-key-request',groupId:g.groupId});
-          wsAudit('group_key_request_sent',{groupId:g.groupId,reason:'registered'});
-        }
-      }
+      else if(!g.groupKey&&_groupMember(g,MY_ID)&&wsUp)wsSend({type:'group-key-request',groupId:g.groupId});
     }
     if(wsUp)wsSend({type:'group-list'});
     if(_pendingGroupInvite&&!_pendingGroupInvite.previewed&&wsUp){_pendingGroupInvite.previewed=true;wsSend({type:'group-invite-preview',token:_pendingGroupInvite.token});}
     _groupFlushPending();
-    // group-list and the key exchange are durable events and may arrive after
-    // registered. Run another pass after both have had time to update IDB.
-    setTimeout(()=>{if(wsUp)_groupFlushPending().catch(()=>{});},1200);
   }catch(e){console.warn('[groups] onRegistered',e);}
 }
 
@@ -11471,20 +11448,7 @@ async function _groupFlushPending(onlyGroupId){
   const all=await _groups();
   for(const g of all){
     if(onlyGroupId&&g.groupId!==onlyGroupId)continue;
-    if(!_groupMember(g,MY_ID))continue;
-    if(!g.groupKey){
-      if(g.groupOwner!==MY_ID){
-        const last=_groupKeyRequestAt.get(g.groupId)||0;
-        if(Date.now()-last>10000){
-          _groupKeyRequestAt.set(g.groupId,Date.now());
-          wsSend({type:'group-key-request',groupId:g.groupId});
-          wsAudit('group_key_request_sent',{groupId:g.groupId,reason:'pending_flush'});
-        }
-      }else{
-        console.warn('[groups] owner has no group key',g.groupId);
-      }
-      continue;
-    }
+    if(!g.groupKey||!_groupMember(g,MY_ID))continue;
     if(g.groupOwner===MY_ID&&!g.serverSynced){_groupSyncCreate(g);continue;}
     const msgs=(await loadMsgs(g.groupId)).filter(m=>m.type==='sent'&&m.groupPending);
     if(!msgs.length)continue;
@@ -11632,9 +11596,6 @@ async function _onGroupServerMsg(msg,eventId){
           await _groupPut(g);await _groupEnsureChat(g);
         }
         renderChatList().catch(()=>{});
-        // A reconnect can deliver group-list after registered. Do not wait
-        // for the 15-second timer before sending locally queued messages.
-        _groupFlushPending().catch(()=>{});
         break;}
       case 'group-link':{
         const g=gOf(msg.groupId);
