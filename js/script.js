@@ -634,6 +634,7 @@ function _normalizeMessageHistory(list){
 // История сообщений хранится ТОЛЬКО в IndexedDB. Раньше здесь был
 // открытый текстовый бэкап в localStorage — убран по требованиям безопасности.
 async function loadMsgs(peerId){
+  peerId=String(peerId).replace(/^group:/,'');
   let idbResult=null,idbOk=false;
   // Попытка 1: IDB (основное хранилище)
   try{ idbResult=await _idbGet(peerId); idbOk=true; }catch(e){ db=null;_dbOpenPromise=null; }
@@ -659,6 +660,7 @@ async function loadMsgs(peerId){
 }
 
 async function saveMsgs(peerId,messages){
+  peerId=String(peerId).replace(/^group:/,'');
   // Сохраняем канонический порядок, чтобы любой следующий рендер
   // начинался с хронологически отсортированной истории.
   const ordered=_normalizeMessageHistory(messages);
@@ -997,7 +999,7 @@ async function warmAllChatKeys(){
   }
 }
 const chatLocks=new Map();
-async function withChatLock(pid,fn){while(chatLocks.get(pid))await chatLocks.get(pid);let resolveLock;const lockPromise=new Promise(res=>{resolveLock=res;});chatLocks.set(pid,lockPromise);try{return await fn();}finally{chatLocks.delete(pid);resolveLock();}}
+async function withChatLock(pid,fn){pid=String(pid).replace(/^group:/,'');while(chatLocks.get(pid))await chatLocks.get(pid);let resolveLock;const lockPromise=new Promise(res=>{resolveLock=res;});chatLocks.set(pid,lockPromise);try{return await fn();}finally{chatLocks.delete(pid);resolveLock();}}
 async function upsertMsg(pid,m){return withChatLock(pid,async()=>{let a=await loadMsgs(pid);const i=a.findIndex(x=>x.id===m.id);if(i!==-1)a[i]={...a[i],...m};else{a.push(m);if(a.length>500)a=a.slice(-500);}await saveMsgs(pid,_normalizeMessageHistory(a));});}
 
 // ── CRYPTO ──
@@ -4328,7 +4330,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v4.9.0</span>
+          <span>v5.0.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -5783,7 +5785,7 @@ async function _groupStoreBlob(g,m,id,blob){
 async function _sendGroupMessage(text,fileInfo){
   const g=await _groupByPid(activePid);if(!g||!_groupMember(g,MY_ID)){toast('Вы не участник группы','err');return null;}
   const id=uid(),ts=Date.now(),kind=fileInfo?(fileInfo.isVideoNote?'videoNote':(fileInfo.isMedia||fileInfo.isPhoto)?'media':fileInfo.isVoice?'voice':'file'):'text';
-  const m={id,text:text||'',type:'sent',time:new Date(ts).toISOString(),senderId:MY_ID,groupId:g.groupId,groupEpoch:g.groupEpoch,reactions:{},edited:false,delivered:false,_pending:true,sendState:'queued',groupPending:true,kind};
+  const m={id,text:text||'',type:'sent',time:new Date(ts).toISOString(),senderId:MY_ID,groupId:g.groupId,groupEpoch:g.groupEpoch,reactions:{},edited:false,delivered:false,_pending:true,sendState:'queued',groupPending:true,kind,replyTo:fileInfo?.replyTo||replyTo||null};
   if(fileInfo){m.caption=text||'';m.name=fileInfo.name||'';m.mime=fileInfo.type||'';m.size=fileInfo.size||fileInfo.blob?.size||0;m.duration=fileInfo.durSec||fileInfo.duration||0;m.waveform=fileInfo.waveform||[];m.albumId=fileInfo.albumId||null;m.albumIndex=Number.isFinite(fileInfo.albumIndex)?fileInfo.albumIndex:null;m.albumTotal=Number.isFinite(fileInfo.albumTotal)?fileInfo.albumTotal:null;m.fileId=id;if(fileInfo.isMedia||fileInfo.isPhoto)m.media={type:fileInfo.type,data:fileInfo.data};else if(fileInfo.isVideoNote)m.videoNote=true;else if(fileInfo.isVoice)m.voice={waveform:m.waveform};}
   if(fileInfo?.blob)await _storeBlobSafe(id,fileInfo.blob);else if(fileInfo?.data&&fileInfo.data.startsWith('data:')){try{await _storeBlobSafe(id,new Blob([base64ToArrayBuffer(fileInfo.data.split(',')[1])],{type:fileInfo.type}));}catch(e){}}
   // Групповые вложения хранятся локально до отправки чанков. Без этих
@@ -5820,7 +5822,7 @@ async function _groupQueueMessage(g,m,fi){
       if(!uploaded){_groupInflight.delete(m.id);return;}
       fileId=m.fileId=m.id;
     }else if(m.kind&&m.kind!=='text'){console.warn('[groups] no local file for',m.id);return;}
-    const key=await _groupKeyObj(g),env={type:'group-msg',id:m.id,msgId:m.id,groupId:g.groupId,groupEpoch:g.groupEpoch,senderId:MY_ID,ts:_messageTimeMs(m),text:m.text||'',kind:m.kind||'text',caption:m.caption||'',name:m.name||'',mime:m.mime||'',size:m.size||0,duration:m.duration||0,waveform:m.waveform||[],albumId:m.albumId||null,albumIndex:m.albumIndex,albumTotal:m.albumTotal,totalChunks:m.totalChunks||0,fileId:fileId};
+    const key=await _groupKeyObj(g),env={type:'group-msg',id:m.id,msgId:m.id,groupId:g.groupId,groupEpoch:g.groupEpoch,senderId:MY_ID,ts:_messageTimeMs(m),text:m.text||'',kind:m.kind||'text',caption:m.caption||'',name:m.name||'',mime:m.mime||'',size:m.size||0,duration:m.duration||0,waveform:m.waveform||[],albumId:m.albumId||null,albumIndex:m.albumIndex,albumTotal:m.albumTotal,totalChunks:m.totalChunks||0,fileId:fileId,replyTo:m.replyTo||null};
     if(!fileId||m.videoNote||m.isVideoNote||/voice|note|sticker/i.test(m.kind||''))env.profile=_profileForEnvelope();
     if(!wsUp){toast('Нет связи — сообщение группы в очереди','warn');return;}
     _groupInflight.set(m.id,Date.now());
@@ -6072,14 +6074,24 @@ async function commitEdit(newText){await withChatLock(activePid,async()=>{const 
 async function handleInEdit(from,msgId,newText,ts){await withChatLock(from,async()=>{const msgs=await loadMsgs(from);const m=msgs.find(m=>m.id===msgId);if(!m)return;m.text=newText;m.edited=true;m.editedTs=ts||Date.now();await saveMsgs(from,msgs);});if(activePid===from){const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);if(row){const bt=row.querySelector('.bubble-text');if(bt){bt.innerHTML=formatText(newText);if(!bt.querySelector('.msg-edited')){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';bt.appendChild(ed);}}}}}
 
 // ── DELETE ──
+async function _askDelete(msgId,done){
+  const m=(await loadMsgs(activePid)).find(x=>x.id===msgId);if(!m)return;
+  const g=await _groupByPid(activePid);
+  const canAll=g?(m.type==='sent'||_groupCanAdmin(g)):activePid!==MY_ID;
+  const o=document.createElement('div');o.className='modal-overlay open del-dialog';
+  o.innerHTML=`<div class="modal"><div class="modal-title">Удалить сообщение?</div>${canAll?'<button class="btn del-all" data-f="1">Удалить у всех</button>':''}<button class="btn btn-ghost" data-f="0">Удалить у меня</button><button class="btn btn-ghost" data-f="">Отмена</button></div>`;
+  o.onclick=e=>{const f=e.target.dataset.f;if(e.target!==o&&f===undefined)return;
+    if(f==='1'&&(g||activePid!==MY_ID)&&!wsUp){toast('Нет связи с сервером','err');return;}
+    o.remove();if(f)done(f==='1');};
+  document.body.appendChild(o);
+}
+async function _groupDeleteForAll(g,ids){
+  const key=await _groupKeyObj(g),id='del_'+uid();
+  const env={type:'group-msg',kind:'delete',id,msgId:id,groupId:g.groupId,senderId:MY_ID,ts:Date.now(),deleteIds:ids};
+  wsSend({type:'group-send-msg',groupId:g.groupId,msgId:id,fileId:null,payload:payloadToB64(await encData(ENC.encode(JSON.stringify(env)),key))});
+}
 function deleteMsg(msgId){
-  showConfirm({
-    icon:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg>',
-    title:'Удалить сообщение?',
-    text:'Сообщение будет удалено без возможности восстановления.',
-    yesLabel:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg> Удалить',
-    noLabel:'Отмена',
-    onYes: async ()=>{
+  _askDelete(msgId,async forAll=>{
       let deletedIds=[],deletedAlbumId=null;
       let remaining=[];
       await withChatLock(activePid,async()=>{
@@ -6101,12 +6113,13 @@ function deleteMsg(msgId){
       _removeMsgRows(deletedIds.length?deletedIds:[msgId],deletedAlbumId);
       const last=remaining[remaining.length-1];
       await updateChat(activePid,{lastMsg:last?.text||(last?.voice?'Голосовое':last?.media?'Фото':last?.file?`${last.file.name}`:''),lastMsgTime:last?.time?new Date(last.time).getTime():null});
-      if(activePid!==MY_ID&&deletedIds.length){
+      const g=await _groupByPid(activePid);
+      if(g){if(forAll&&deletedIds.length)await _groupDeleteForAll(g,deletedIds);return;}
+      if(forAll&&activePid!==MY_ID&&deletedIds.length){
         const key=keyCache[activePid];
         if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'delete',msgId,albumId:deletedAlbumId,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});}
       }
-    }
-  });
+    });
 }
 async function handleInDelete(from,msgId){
   let albumId=null,doomedIds=[];
@@ -7063,7 +7076,7 @@ function _decorateGroupSender(el,m){
   const bubble=el.querySelector('.bubble');
   if(!bubble||bubble.querySelector('.grp-sender'))return;
   const n=document.createElement('div');
-  n.className='grp-sender';n.textContent=_senderName(m.senderId);n.style.color=_senderColor(m.senderId);
+  n.className='grp-sender'+(m.media||m.videoNote||m.albumId?' on-media':'');n.textContent=_senderName(m.senderId);n.style.color=_senderColor(m.senderId);
   bubble.insertBefore(n,bubble.firstChild);
 }
 function buildRow(m,silent=false){
@@ -11620,7 +11633,13 @@ async function _groupReceive(msg,eventId){
   if(_validRemoteProfile(env.profile)){lsSet(_remoteProfileKey(from),env.profile);await applyRemoteProfile(from,env.profile,false);_refreshGroupNames(from);}
   // Квитанция «доставлено» отправителю — по ней у него появится вторая галочка.
   if(wsUp)wsSend({type:'group-delivered',groupId:g.groupId,msgId:id,to:from});
+  if(env.kind==='delete'){
+    const list=await loadMsgs(g.groupId),ids=(env.deleteIds||[]).filter(x=>list.some(m=>m.id===x&&(m.senderId===from||_groupCanAdmin(g,from))));
+    for(const x of ids){await handleInDelete(g.groupId,x);if(activePid===_groupPid(g.groupId))_removeMsgRows([x],null);}
+    return;
+  }
   const existing=(await loadMsgs(g.groupId)).find(x=>x.id===id);
+  if(existing&&env.replyTo)existing.replyTo=env.replyTo;
   if(existing){
     // file-available может быть раньше group-msg. Не выбрасываем env:
     // дополняем placeholder всеми E2EE-метаданными, включая album-поля.
@@ -11634,7 +11653,7 @@ async function _groupReceive(msg,eventId){
     return;
   }
   const ts=Number(env.ts)||Date.now();
-  const m={id,text:String(env.text||env.caption||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,delivered:true,kind:env.kind||'text',caption:env.caption||'',name:env.name||'',mime:env.mime||'',size:env.size||0,duration:env.duration||0,waveform:env.waveform||[],albumId:env.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:null,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:null};
+  const m={id,text:String(env.text||env.caption||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,replyTo:env.replyTo||null,delivered:true,kind:env.kind||'text',caption:env.caption||'',name:env.name||'',mime:env.mime||'',size:env.size||0,duration:env.duration||0,waveform:env.waveform||[],albumId:env.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:null,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:null};
   if(env.kind==='media'&&!env.fileId&&env.media)m.media=env.media;
   if(env.fileId){m.groupFileId=env.fileId;_groupAttachFile(m,g.groupId,{name:m.name,size:m.size,mime:m.mime,totalChunks:env.totalChunks});}
   await upsertMsg(g.groupId,m);
@@ -11834,7 +11853,7 @@ function renderGroupProfile(g){
   $('groupAbout').textContent=g.groupAbout||'';$('groupAbout').hidden=!g.groupAbout;
   $('groupEditBtn').hidden=!canAdmin;
   if($('groupEditBox').hidden){$('groupEditName').value=g.groupName;$('groupEditAbout').value=g.groupAbout||'';}
-  const picker=document.querySelector('.group-avatar-picker');if(picker)picker.style.display=canAdmin?'flex':'none';
+  const picker=document.querySelector('.group-avatar-picker');if(picker){picker.style.display='flex';picker.style.pointerEvents=canAdmin?'':'none';const t=picker.querySelector('small');if(t)t.hidden=!canAdmin;}
   const link=_groupLink(g);
   const inp=$('groupLinkInput');
   if(inp)inp.value=link||(g.serverSynced===false?'Группа ещё регистрируется на сервере…':'Получаем ссылку…');
@@ -11842,7 +11861,7 @@ function renderGroupProfile(g){
   const rb=$('groupLinkResetBtn');if(rb)rb.style.display=owner?'block':'none';
   const lb=$('groupLeaveBtn');if(lb)lb.style.display=(isMember&&!owner)?'block':'none';
   const row=id=>{const p=_memberProfile(id),role=_groupRole(g,id),on=id===MY_ID||!!online[id];
-    return `<div class="group-member-row" onclick="if(!event.target.closest('button'))openUserProfile('${esc(id)}')"><div class="gm-av">${avatarMarkup(p.avatar)}</div><div class="member-main"><div class="gm-name">${esc(p.name||id)}${id===MY_ID?' (вы)':''}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}${p.about?' · '+esc(p.about):''}</div></div>${role!=='member'?'<span class="member-owner">админ</span>':''}${canAdmin&&role!=='owner'&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`;};
+    return `<div class="group-member-row" onclick="if(!event.target.closest('button'))openUserProfile('${esc(id)}')"><div class="gm-av">${avatarMarkup(p.avatar)}</div><div class="member-main"><div class="gm-name">${esc(p.name||id)}${id===MY_ID?' (вы)':''}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div></div>${role!=='member'?'<span class="member-owner">админ</span>':''}${canAdmin&&role!=='owner'&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`;};
   const all=g.groupMembers||[],on=all.filter(id=>id===MY_ID||online[id]),off=all.filter(id=>!on.includes(id));
   const sec=(t,l)=>l.length?`<div class="gm-card"><div class="section-label">${t} — ${l.length}</div>${l.map(row).join('')}</div>`:'';
   $('groupMembersList').innerHTML=sec('В сети',on)+sec('Не в сети',off)||'<div class="group-modal-hint">Участников пока нет</div>';
