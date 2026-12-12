@@ -2502,7 +2502,10 @@ async function startDownload(fileId,senderId,opts){
 
   const historyId=groupId||senderId;
   const msgs=await loadMsgs(historyId);
-  const m=msgs.find(x=>x.id===fileId)||{};
+  const m=msgs.find(x=>x.id===fileId||x.groupFileId===fileId)||{};
+  // Файл уже скачан (дубль события file-available + incoming-msg): повторная
+  // загрузка упиралась в уже удалённый на сервере файл и давала «не скачивается».
+  if(m.media||m.file||m.videoBlobId||m.voice?.blobId){if(fileTransfers.get(fileId)===startGuard)fileTransfers.delete(fileId);return;}
   const photo=!!(opts&&opts.photo)||!!m._photoPending;
   const voice=!photo&&(!!(opts&&opts.voice)||!!m._voicePending);
   const vnote=!photo&&!voice&&(!!(opts&&opts.vnote)||!!m.videoNote||!!m._vnPending);
@@ -7819,21 +7822,27 @@ async function loadChatHistory(pid,reset=false){
     for(const it of items){
       const have=it.ids.filter(id=>renderedIds.has(id));
       if(have.length){
-        // Альбом уже на экране. Если к нему добавились фото — перестраиваем его на месте.
         if(it.album){
-          const row=area.querySelector(`.msg-row[data-album-id="${it.albumId}"]`);
-          if(row){
-            const cur=(row.dataset.msgids||row.dataset.msgid||'').split(',').filter(Boolean);
-            // Перестраиваем также при переходе fileAvailable → media:
-            // скачанное фото должно заменить download-card внутри того же
-            // альбома сразу, без выхода и повторного входа в чат.
-            const stateKey=it.msgs.map(x=>x.media?'m':x.fileAvailable?'f':'?').join('');
-            if(cur.length!==it.ids.length||cur.some((x,k)=>x!==it.ids[k])||row.dataset.albumState!==stateKey){
-              const node=buildAlbumRow(it.msgs,true);
-              const outer=row.closest('.msg-row-outer')||row;
-              const nodeOuter=(node.classList&&node.classList.contains('msg-row-outer'))?node:(node.querySelector&&node.querySelector('.msg-row-outer'))||node;
-              outer.replaceWith(nodeOuter);
-            }
+          // Находим ВСЕ строки, относящиеся к этим сообщениям: фото могли быть
+          // нарисованы как отдельные строки, пока albumId ещё не пришёл.
+          const idSet=new Set(it.ids);
+          const rows=[...area.querySelectorAll('.msg-row[data-msgid]')].filter(r=>{
+            const own=[r.dataset.msgid,...(r.dataset.msgids?r.dataset.msgids.split(','):[])];
+            return own.some(x=>idSet.has(x));
+          });
+          const stateKey=it.msgs.map(x=>x.media?'m':x.fileAvailable?'f':'?').join('');
+          let stale=true;
+          if(rows.length===1){
+            const row=rows[0];
+            const cur=(row.dataset.msgids||'').split(',').filter(Boolean);
+            stale=!(row.dataset.albumId===it.albumId&&cur.length===it.ids.length&&cur.every((x,k)=>x===it.ids[k])&&row.dataset.albumState===stateKey);
+          }
+          if(stale&&rows.length){
+            const node=buildAlbumRow(it.msgs,true);
+            const nodeOuter=(node.classList&&node.classList.contains('msg-row-outer'))?node:(node.querySelector&&node.querySelector('.msg-row-outer'))||node;
+            const firstOuter=rows[0].closest('.msg-row-outer')||rows[0];
+            firstOuter.replaceWith(nodeOuter);
+            for(let k=1;k<rows.length;k++)(rows[k].closest('.msg-row-outer')||rows[k]).remove();
           }
         }
         continue;
@@ -11483,6 +11492,7 @@ async function _groupOnRegistered(){
       // Запрос ключа будет отправлен после group-list. До snapshot нельзя
       // делать вывод о членстве: именно эта гонка давала ложный not-member.
     }
+    _groupOpsFlush();
     if(wsUp)wsSend({type:'group-list'});
     // Flush вызывается после group-list, а не до него.
     if(_pendingGroupInvite&&!_pendingGroupInvite.previewed&&wsUp){_pendingGroupInvite.previewed=true;wsSend({type:'group-invite-preview',token:_pendingGroupInvite.token});}
@@ -11798,20 +11808,38 @@ async function removeGroupMember(id){
   if(!wsUp){toast('Нет соединения с сервером','err');return;}
   wsSend({type:'group-member-remove',groupId:g.groupId,userId:id});
 }
+
+// Выход/удаление группы выполняется локально сразу, а команда серверу
+// отправляется при первой возможности (очередь переживает перезапуск).
+function _groupOp(op){
+  const q=lsGet('bc_group_ops',[]);
+  if(!q.some(x=>x.type===op.type&&x.groupId===op.groupId))q.push(op);
+  lsSet('bc_group_ops',q);
+  _groupOpsFlush();
+}
+function _groupOpsFlush(){
+  if(!wsUp)return;
+  const q=lsGet('bc_group_ops',[]);
+  if(!q.length)return;
+  for(const op of q)wsSend(op);
+  lsSet('bc_group_ops',[]);
+}
 async function _groupCleanupLocal(groupId){
   const pid=_groupPid(groupId);
-  try{const msgs=await loadMsgs(pid);for(const m of msgs){for(const id of [m.media?.blobId,m.voice?.blobId,m.file?.blobId])if(id)deleteBlob(id);_groupInflight.delete(m.id);if(typeof _groupUploading!=='undefined')_groupUploading.delete(m.id);}}catch(_e){}
-  await clearMsgs(pid);await deleteChatData(pid);
+  // История группы хранится под groupId (а не 'group:<id>') — раньше чистился
+  // несуществующий ключ, и сообщения/файлы удалённой группы оставались.
+  try{const msgs=await loadMsgs(groupId);for(const m of msgs){for(const id of [m.media?.blobId,m.voice?.blobId,m.file?.blobId,m.videoBlobId])if(id)deleteBlob(id);_groupInflight.delete(m.id);if(typeof _groupUploading!=='undefined')_groupUploading.delete(m.id);}}catch(_e){}
+  try{for(const [fid,ft] of fileTransfers)if(ft&&ft.groupId===groupId)fileTransfers.delete(fid);}catch(_e){}
+  await clearMsgs(groupId);await clearMsgs(pid);await deleteChatData(pid);
   _groupsCache=(await _groups()).filter(x=>x.groupId!==groupId);await _saveGroups();
   await forgetKey(pid).catch(()=>{});closeGroupProfile();activePid='';goHome();
 }
-function _groupDeleteConfirm(g,all){showConfirm({title:all?'Удалить группу у всех?':'Удалить группу у себя?',text:all?'Группа, история и связанные данные будут безвозвратно удалены у всех участников. Это действие нельзя отменить.':'Вы выйдете из группы, а её история, ключ и файлы будут удалены с этого устройства.',yesLabel:all?'Удалить у всех':'Удалить у меня',noLabel:'Отмена',onYes:async()=>{if(!wsUp){toast('Нет соединения с сервером','err');return;}wsSend({type:all?'group-delete-for-all':'group-leave',groupId:g.groupId});}});}
+function _groupDeleteConfirm(g,all){showConfirm({title:all?'Удалить группу у всех?':'Удалить группу у себя?',text:all?'Группа, история и связанные данные будут безвозвратно удалены у всех участников. Это действие нельзя отменить.':'Вы выйдете из группы, а её история, ключ и файлы будут удалены с этого устройства.',yesLabel:all?'Удалить у всех':'Удалить у меня',noLabel:'Отмена',onYes:async()=>{if(all&&!wsUp){toast('Для удаления у всех нужно соединение с сервером','err');return;}_groupOp({type:all?'group-delete-for-all':'group-leave',groupId:g.groupId});await _groupCleanupLocal(g.groupId);}});}
 function _showGroupDeleteChoices(g){const overlay=$('confirmOverlay'),allBtn=$('confirmGroupAllBtn');$('confirmIcon').textContent='⚠';$('confirmTitle').textContent='Удалить группу';$('confirmText').textContent='Выберите, где удалить группу и её историю.';$('confirmYesBtn').textContent='Удалить у меня';$('confirmNoBtn').textContent='Отмена';if(allBtn){allBtn.textContent='Удалить у всех';allBtn.style.display=_groupCanAdmin(g)?'block':'none';}const close=()=>{overlay.classList.remove('open');if(allBtn)allBtn.style.display='none';};$('confirmYesBtn').onclick=()=>{close();_groupDeleteConfirm(g,false);};$('confirmNoBtn').onclick=()=>close();if(allBtn)allBtn.onclick=()=>{close();_groupDeleteConfirm(g,true);};overlay.onclick=e=>{if(e.target===overlay)close();};overlay.classList.add('open');}
 async function leaveGroup(){
   const g=await _groupByPid(activePid);if(!g)return;
   if(!confirm('Покинуть группу «'+g.groupName+'»?'))return;
-  if(!wsUp){toast('Нет соединения с сервером','err');return;}
-  wsSend({type:'group-leave',groupId:g.groupId});
+  _groupOp({type:'group-leave',groupId:g.groupId});await _groupCleanupLocal(g.groupId);
 }
 
 // ── Вступление по ссылке ──
