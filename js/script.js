@@ -12241,7 +12241,18 @@ const PM={audio:new Audio(),owner:null,tracks:[],idx:-1,loading:false,prog:0,url
 PM.audio.preload='auto';
 const _pmOrigPlay=HTMLMediaElement.prototype.play;
 // Голосовое, кружок или видео запускаются — музыка уступает.
-HTMLMediaElement.prototype.play=function(){if(this!==PM.audio&&!PM.audio.paused)PM.audio.pause();return _pmOrigPlay.apply(this,arguments);};
+HTMLMediaElement.prototype.play=function(){
+  if(!this.muted){
+    if(this!==PM.audio&&!PM.audio.paused)PM.audio.pause();
+    if(GP.a&&GP.a!==this&&!GP.a.paused)GP.a.pause();
+    if(this===PM.audio){GP.a=null;GP.key=null;}
+    else if(this.tagName==='AUDIO'&&(this._gp||GP.pending)){
+      this._gp=this._gp||GP.pending;GP.pending=null;GP.a=this;GP.key=this._gp.key;this.playbackRate=GP.rate;
+      if(!this._gpBound){this._gpBound=true;for(const ev of ['play','pause','ended','timeupdate'])this.addEventListener(ev,()=>gpUpdate());}
+    }
+  }
+  return _pmOrigPlay.apply(this,arguments);
+};
 PM.audio.addEventListener('play',()=>pmRefreshUI(true));
 PM.audio.addEventListener('pause',()=>pmRefreshUI(true));
 PM.audio.addEventListener('timeupdate',()=>pmTick());
@@ -12361,8 +12372,7 @@ function pmOpenEditor(){
   if(!m){
     m=document.createElement('div');m.id='pmEditorModal';m.className='modal-overlay page';
     m.innerHTML=`<div class="modal"><div class="profile-topbar"><button class="back-btn" id="pmEdBack">‹</button><div class="bar-title">Моя музыка</div></div>
-      <div class="pm-hero">${PM_I.note}</div>
-      <div class="pm-hint">Добавьте до ${PM_MAX_TRACKS} треков (до 15 МБ каждый). Их смогут послушать все, кто откроет ваш профиль — выражайте настроение музыкой.</div>
+            <div class="pm-hint">Добавьте до ${PM_MAX_TRACKS} треков (до 15 МБ каждый). Их услышат те, кто откроет ваш профиль.</div>
       <div id="pmEdNow"></div>
       <div class="pm-list pm-edit-list" id="pmEdList"></div>
       <button class="btn pm-add-btn" id="pmEdAdd">${PM_I.plus}<span>Добавить музыку</span></button>
@@ -12396,26 +12406,57 @@ function _pmRenderEditor(){
   });
 }
 // ── UI: плавающая плашка «сейчас играет» ──
-function _pmFloat(){
-  let f=$('pmFloat');
-  if(!f){
-    f=document.createElement('div');f.id='pmFloat';f.hidden=true;
-    f.innerHTML=`<button class="pmf-play" data-act="toggle"></button><div class="pmf-info" data-act="open"><div class="pmf-title"></div><div class="pmf-sub"></div></div><button class="pmf-x" data-act="stop">${PM_I.x}</button>`;
-    document.body.appendChild(f);
-    f.onclick=e=>{const a=e.target.closest('[data-act]')?.dataset.act;if(a==='toggle')pmToggle();else if(a==='stop')pmStop();else if(a==='open'&&PM.owner)openUserProfile(PM.owner);};
+// ── ЕДИНЫЙ ПЛЕЕР: строка под шапкой (голосовые, музыка из чатов и профиля) ──
+var GP={a:null,key:null,pending:null,rate:1};
+const _gpNodes=new Map();
+function _gpBars(){
+  let bars=[...document.querySelectorAll('.gp-bar')];
+  if(bars.length)return bars;
+  return ['chatList','messagesArea'].map(id=>{
+    const h=$(id);if(!h)return null;
+    const f=document.createElement('div');f.className='gp-bar';f.hidden=true;
+    f.innerHTML=`<button data-act="prev" aria-label="Назад">${PM_I.prev}</button><button data-act="toggle" aria-label="Пауза или продолжить"></button><button data-act="next" aria-label="Вперёд">${PM_I.next}</button><div class="gp-info" data-act="open"><div class="gp-title"></div><div class="gp-sub"></div></div><button data-act="rate" class="gp-rate"></button><button data-act="stop" aria-label="Закрыть">✕</button><i class="gp-line"></i>`;
+    f.onclick=e=>gpAct(e.target.closest('[data-act]')?.dataset.act);
+    h.parentNode.insertBefore(f,h);return f;
+  }).filter(Boolean);
+}
+function gpAct(act){
+  const a=GP.a;
+  if(!a){
+    if(act==='toggle')pmToggle();else if(act==='prev')pmPrev();else if(act==='next')pmNext();else if(act==='stop')pmStop();
+    else if(act==='open'&&PM.owner)openUserProfile(PM.owner);
+    return;
   }
-  return f;
+  if(act==='toggle'){if(a.paused)a.play().catch(()=>{});else a.pause();}
+  else if(act==='prev')a.currentTime=Math.max(0,a.currentTime-10);
+  else if(act==='next'){if(isFinite(a.duration))a.currentTime=Math.min(a.duration,a.currentTime+10);}
+  else if(act==='rate'){GP.rate=GP.rate===1?1.5:GP.rate===1.5?2:1;a.playbackRate=GP.rate;}
+  else if(act==='stop'){a.pause();GP.a=null;GP.key=null;}
+  else if(act==='open'&&a._gp.pid)openChatById(a._gp.pid);
+  gpUpdate();
 }
-function _pmFloatUpdate(){
-  const f=_pmFloat(),t=pmCur();
-  const profOpen=$('userProfileModal')?.classList.contains('open')||$('pmEditorModal')?.classList.contains('open');
-  f.hidden=!t||profOpen;
-  if(!t)return;
-  f.classList.toggle('playing',pmPlaying());
-  f.querySelector('.pmf-play').innerHTML=PM.loading?PM_I.spin:pmPlaying()?_pmEq:PM_I.play;
-  f.querySelector('.pmf-title').textContent=t.title||'Трек';
-  f.querySelector('.pmf-sub').textContent=t.artist||_pmOwnerName(PM.owner);
+function gpUpdate(){
+  const a=GP.a,t=a?null:pmCur();
+  for(const f of _gpBars()){
+    f.hidden=!a&&!t;if(f.hidden)continue;
+    const media=a||PM.audio,playing=a?!a.paused:pmPlaying();
+    f.querySelector('[data-act="toggle"]').innerHTML=!a&&PM.loading?PM_I.spin:playing?PM_I.pause:PM_I.play;
+    f.querySelector('.gp-title').textContent=a?a._gp.title:(t.title||'Трек');
+    f.querySelector('.gp-sub').textContent=a?`${_pmFmt(a.currentTime)}${isFinite(a.duration)?' / '+_pmFmt(a.duration):''}`:(t.artist||_pmOwnerName(PM.owner));
+    const rt=f.querySelector('.gp-rate');rt.hidden=!a;rt.textContent=GP.rate+'×';
+    f.querySelector('.gp-line').style.width=(isFinite(media.duration)&&media.duration?media.currentTime/media.duration*100:0)+'%';
+  }
 }
+function _pmFloatUpdate(){gpUpdate();}
+// Пузырь играющего сообщения переиспользуется после перерисовки чата.
+function _gpNode(key,title,build){
+  if(GP.a&&GP.key===key&&_gpNodes.has(key))return _gpNodes.get(key);
+  const el=build(),pid=activePid;
+  el.addEventListener('click',()=>{GP.pending={key,pid,title:title()};setTimeout(()=>{GP.pending=null;},4000);},true);
+  _gpNodes.set(key,el);return el;
+}
+buildVoiceBubble=(orig=>(m,isSent)=>_gpNode(m.id,()=>'Голосовое · '+(isSent?'Вы':m.senderId?_senderName(m.senderId):($('peerName')?.textContent||'')),()=>orig(m,isSent)))(buildVoiceBubble);
+buildAudioPlayer=(orig=>(file,isSent,meta)=>_gpNode(file.blobId||file.name,()=>file.name||'Музыка',()=>orig(file,isSent,meta)))(buildAudioPlayer);
 function pmTick(){
   if(PM.seeking)return;
   const d=PM.audio.duration,c=PM.audio.currentTime;
@@ -12430,11 +12471,12 @@ function pmRefreshUI(full){
   if(!full&&_pmRaf)return;
   const run=()=>{_pmRaf=0;
     if($('pmProfileMusic')&&_pmMounted)_pmRenderProfile();
+  
     _pmRenderEditor();_pmFloatUpdate();
   };
   if(full){cancelAnimationFrame(_pmRaf);_pmRaf=0;run();}else _pmRaf=requestAnimationFrame(run);
 }
-setInterval(()=>{if(PM.idx>=0)_pmFloatUpdate();},700);
+PM.audio.addEventListener('timeupdate',()=>gpUpdate());
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&PM.idx>=0)pmRefreshUI(true);});
 
 // HTML использует inline onclick — выставляем точки входа явно.
