@@ -3002,11 +3002,12 @@ const online={};
 
 // Подписка на presence только по своим контактам (+ открытый чат).
 // Сервер больше не рассылает список всех онлайн-пользователей.
-function _sendPresenceSubscriptions(){
+function _sendPresenceSubscriptions(extra=[]){
   try{
     const ids=loadContacts().map(c=>c&&c.id).filter(id=>id&&id!==MY_ID);
     for(const g of _groupsCache||[])for(const id of g.groupMembers||[])if(id!==MY_ID&&!ids.includes(id))ids.push(id);
     if(activePid&&activePid!==MY_ID&&!ids.includes(activePid))ids.push(activePid);
+    for(const id of extra)if(!ids.includes(id))ids.unshift(id);
     if(wsUp)wsSend({type:'presence-subscribe',ids:ids.slice(0,500)});
   }catch(e){}
 }
@@ -4327,7 +4328,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v4.7.0</span>
+          <span>v4.8.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -5453,7 +5454,7 @@ window.forgetPassword=()=>{
     }
   });
 };
-function formatText(text){if(!text)return'';let html=esc(text);html=html.replace(/\*([^*]+)\*/g,'<b>$1</b>');html=html.replace(/_([^_]+)_/g,'<i>$1</i>');html=html.replace(/~([^~]+)~/g,'<s>$1</s>');html=html.replace(/\|\|([^|]+)\|\|/g,'<span class="spoiler">$1</span>');html=html.replace(/(https?:\/\/[^\s<]+)/g,'<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');return html;}
+function formatText(text){if(!text)return'';let html=esc(text);html=html.replace(/(?<![\w\/=#.-])@?(bc-[a-z0-9]{2,4}-[a-z0-9]{2,4})(?![\w-])/gi,(m,id)=>`<span class="uid-link" data-uid="${id.toLowerCase()}">@${id}</span>`);html=html.replace(/\*([^*]+)\*/g,'<b>$1</b>');html=html.replace(/_([^_]+)_/g,'<i>$1</i>');html=html.replace(/~([^~]+)~/g,'<s>$1</s>');html=html.replace(/\|\|([^|]+)\|\|/g,'<span class="spoiler">$1</span>');html=html.replace(/(https?:\/\/[^\s<]+)/g,'<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');return html;}
 
 async function forwardToFavorites(msgId){const msgs=await loadMsgs(activePid);const m=msgs.find(m=>m.id===msgId);if(!m)return;const newMsg={id:uid(),text:m.text||'',type:'sent',time:new Date().toISOString(),reactions:{},edited:false,delivered:true,forwarded:true};if(m.media){newMsg.media=m.media;newMsg.caption=m.caption;}if(m.voice){newMsg.voice=m.voice;newMsg.voiceDuration=m.voiceDuration;newMsg.voiceListened=true;}if(m.file){newMsg.file=m.file;}await upsertMsg(MY_ID,newMsg);const lastPreview=m.file?`${m.file.name}`:m.voice?'Голосовое':m.media?'Фото':(m.text||'').slice(0,28);await updateChat(MY_ID,{lastMsg:lastPreview,lastMsgTime:Date.now()});if(activePid===MY_ID)appendOrReloadMsg(MY_ID,newMsg);toast('Переслано в Избранное');}
 
@@ -11448,6 +11449,7 @@ async function _groupEnsureChat(g){
 function _groupApplyServer(g,sg,members){
   if(sg){
     if(sg.title)g.groupName=sg.title;
+  if(typeof sg.about==='string')g.groupAbout=sg.about;
     if(sg.ownerId)g.groupOwner=sg.ownerId;
     if(sg.avatar||sg.groupAvatar){g.groupAvatar=sg.avatar||sg.groupAvatar;g.avatar=g.groupAvatar;}
   }
@@ -11784,8 +11786,35 @@ function handleGroupEnvelope(){return;} // старый протокол рас�
 function renderGroupProfileIfOpen(){
   if($('groupProfileModal')?.classList.contains('open'))_groupByPid(activePid).then(g=>g&&renderGroupProfile(g));
 }
+function openUserProfile(id){
+  id=String(id||'').toLowerCase();if(!id)return;
+  let m=$('userProfileModal');
+  if(!m){m=document.createElement('div');m.id='userProfileModal';m.className='modal-overlay';document.body.appendChild(m);m.onclick=e=>{if(e.target===m)m.classList.remove('open');};}
+  const p=_memberProfile(id),me=id===MY_ID,on=me||!!online[id],known=p.name&&p.name!==id;
+  m.innerHTML=`<div class="modal up-sheet"><div class="modal-handle"></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div>${p.about?`<div class="gm-card"><div class="section-label">Описание</div><div class="up-about">${esc(p.about)}</div></div>`:''}<button class="gm-card up-id" data-act="copy"><span class="section-label">ID · нажмите, чтобы скопировать</span><code>@${esc(id)}</code></button>${me?'':'<button class="btn" data-act="write">Написать</button>'}<button class="btn btn-ghost" data-act="close">Закрыть</button></div>`;
+  m.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
+    const a=b.dataset.act;
+    if(a==='copy'){copyToClipboard('@'+id).then(()=>toast('ID скопирован'));return;}
+    m.classList.remove('open');
+    if(a==='write'){closeGroupProfile();startChatWithContact(id);}
+  });
+  m.classList.add('open');
+  if(!me&&wsUp)_sendPresenceSubscriptions([id]);
+}
+document.addEventListener('click',e=>{const u=e.target.closest?.('.uid-link');if(!u)return;e.preventDefault();e.stopPropagation();openUserProfile(u.dataset.uid);},true);
+async function saveGroupInfo(){
+  const g=await _groupByPid(activePid);if(!g||!_groupCanAdmin(g))return;
+  const title=$('groupEditName').value.trim(),about=$('groupEditAbout').value.trim();
+  if(!title){toast('Введите название','err');return;}
+  if(!wsUp){toast('Нет связи с сервером','err');return;}
+  g.groupName=title;g.groupAbout=about;await _groupPut(g);await _groupEnsureChat(g);
+  wsSend({type:'group-update',groupId:g.groupId,title,about});
+  $('groupEditBox').hidden=true;renderGroupProfile(g);updateChatHeaderForGroup(g);renderChatList();
+}
+window.saveGroupInfo=saveGroupInfo;
 async function openActiveGroupProfile(){
-  const g=await _groupByPid(activePid);if(!g)return;
+  const g=await _groupByPid(activePid);if(!g){if(activePid&&activePid!==MY_ID)openUserProfile(activePid);return;}
+  $('groupEditBox').hidden=true;
   renderGroupProfile(g);_sendPresenceSubscriptions();
   $('groupProfileModal').classList.add('open');
   if(wsUp&&!g.inviteToken&&_groupMember(g,MY_ID))wsSend({type:'group-link-get',groupId:g.groupId});
@@ -11797,6 +11826,9 @@ function renderGroupProfile(g){
   const owner=String(g.groupOwner).toLowerCase()===MY_ID,canAdmin=_groupCanAdmin(g);
   const isMember=_groupMember(g,MY_ID);
   const av=$('groupAvatarPreview');if(av)av.innerHTML=avatarMarkup(g.groupAvatar||g.avatar||'👥');
+  $('groupAbout').textContent=g.groupAbout||'';$('groupAbout').hidden=!g.groupAbout;
+  $('groupEditBtn').hidden=!canAdmin;
+  if($('groupEditBox').hidden){$('groupEditName').value=g.groupName;$('groupEditAbout').value=g.groupAbout||'';}
   const picker=document.querySelector('.group-avatar-picker');if(picker)picker.style.display=canAdmin?'flex':'none';
   const link=_groupLink(g);
   const inp=$('groupLinkInput');
@@ -11805,7 +11837,7 @@ function renderGroupProfile(g){
   const rb=$('groupLinkResetBtn');if(rb)rb.style.display=owner?'block':'none';
   const lb=$('groupLeaveBtn');if(lb)lb.style.display=(isMember&&!owner)?'block':'none';
   const row=id=>{const p=_memberProfile(id),role=_groupRole(g,id),on=id===MY_ID||!!online[id];
-    return `<div class="group-member-row"><div class="gm-av">${avatarMarkup(p.avatar)}</div><div class="member-main"><div class="gm-name">${esc(p.name||id)}${id===MY_ID?' (вы)':''}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}${p.about?' · '+esc(p.about):''}</div></div>${role!=='member'?'<span class="member-owner">админ</span>':''}${canAdmin&&role!=='owner'&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`;};
+    return `<div class="group-member-row" onclick="if(!event.target.closest('button'))openUserProfile('${esc(id)}')"><div class="gm-av">${avatarMarkup(p.avatar)}</div><div class="member-main"><div class="gm-name">${esc(p.name||id)}${id===MY_ID?' (вы)':''}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}${p.about?' · '+esc(p.about):''}</div></div>${role!=='member'?'<span class="member-owner">админ</span>':''}${canAdmin&&role!=='owner'&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`;};
   const all=g.groupMembers||[],on=all.filter(id=>id===MY_ID||online[id]),off=all.filter(id=>!on.includes(id));
   const sec=(t,l)=>l.length?`<div class="gm-card"><div class="section-label">${t} — ${l.length}</div>${l.map(row).join('')}</div>`:'';
   $('groupMembersList').innerHTML=sec('В сети',on)+sec('Не в сети',off)||'<div class="group-modal-hint">Участников пока нет</div>';
@@ -11911,7 +11943,7 @@ function closeGroupModalOverlay(e){if(e.target.id==='groupCreateModal')closeGrou
 // HTML использует inline onclick — выставляем точки входа явно.
 Object.assign(window,{
   onNewGroup,createGroupFromModal,closeGroupModal,closeGroupModalOverlay,
-  openActiveGroupProfile,closeGroupProfile,closeGroupProfileOverlay,
+  openActiveGroupProfile,openUserProfile,closeGroupProfile,closeGroupProfileOverlay,
   copyGroupLink,resetGroupLink,removeGroupMember,leaveGroup,handleGroupAvatarSelect,
   joinGroupFromInvite,joinGroupByPastedLink,closeGroupJoin,closeGroupJoinOverlay
 });
