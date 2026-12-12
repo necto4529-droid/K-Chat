@@ -2482,11 +2482,19 @@ async function startDownload(fileId,senderId,opts){
   senderId=(senderId||'').toLowerCase();
   if(!wsUp){toast('Нет соединения — попробуйте позже','warn');return;}
   const existing=fileTransfers.get(fileId);
-  if(existing&&existing.state==='downloading')return;
+  // file-available и incoming-msg могут прийти почти одновременно. До
+  // первого await fileTransfers ещё не существовал, поэтому оба обработчика
+  // иногда запускали два окна с fromIndex=0. Резервируем fileId сразу.
+  if(existing&&['starting','downloading','assembling'].includes(existing.state))return;
   const groupId=senderId.startsWith('group:')?senderId.slice(6):null;
+  const startGuard={fileId,senderId,state:'starting',groupId};
+  fileTransfers.set(fileId,startGuard);
   const group=groupId?await _groupByPid(senderId):null;
   const key=group?await _groupKeyObj(group):await getKey(senderId);
-  if(!key){toast('Нет ключа шифрования — введите пароль','err');return;}
+  if(!key){
+    if(fileTransfers.get(fileId)===startGuard)fileTransfers.delete(fileId);
+    toast('Нет ключа шифрования — введите пароль','err');return;
+  }
 
   const historyId=groupId||senderId;
   const msgs=await loadMsgs(historyId);
