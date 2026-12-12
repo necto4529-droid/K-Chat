@@ -2059,3 +2059,18 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 .up-id{cursor:pointer}.up-id code{display:block;color:var(--g);font-size:16px}
 .uid-link{color:var(--g);text-decoration:underline;cursor:pointer}
 .sent .uid-link{color:inherit}
+
+/* Профили на весь экран */
+.modal-overlay.page{align-items:stretch;background:var(--bg)}
+.modal-overlay.page .modal{max-width:600px;height:100dvh;max-height:100dvh;border:0;border-radius:0;background:var(--bg);padding:env(safe-area-inset-top,0px) 14px calc(20px + var(--safe-b));overflow-y:auto;display:block;text-align:center}
+.page .profile-topbar{position:sticky;top:0;z-index:2;background:var(--bg);margin:0 -14px 16px;padding:10px 16px;text-align:left}
+.page .profile-topbar .back-btn{background:none;border:0;cursor:pointer}
+.page .bar-title{flex:1}
+.page #groupAvatarPreview,.page .up-av{width:120px;height:120px;background:var(--g-20)}
+.page .up-name{font-size:23px;margin-top:10px}
+.page .gm-card,.page #groupInviteControls,.page #groupAbout{display:block;width:100%;box-sizing:border-box;text-align:left;margin:12px 0;padding:14px;border:1px solid var(--border);border-radius:16px;background:rgba(127,127,127,.08)}
+.page #groupAbout[hidden],.page .gm-card[hidden]{display:none}
+.page .btn{width:100%;margin-top:12px}
+.gl-reset.danger{display:block;width:100%;color:var(--err);padding:14px}
+.gl-reset.danger[hidden]{display:none}
+#confirmOverlay{z-index:10001}
