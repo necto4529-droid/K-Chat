@@ -2283,7 +2283,7 @@ function _openDownloadWindow(fileId,fromIndex,groupId){
       if(_dlWindows.get(fileId)===w){_dlWindows.delete(fileId);resolve({timeout:true,chunks:w.chunks});}
     },20000);
     _dlWindows.set(fileId,w);
-    try{wsSend(groupId?{type:'group-fetch-file',groupId,fileId,fromIndex,limit:DL_WINDOW}:{type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW});}
+    try{wsSend({type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW,...(groupId?{groupId}:{})});}
     catch(e){clearTimeout(w.timer);_dlWindows.delete(fileId);resolve({timeout:true,chunks:[]});}
   });
 }
@@ -7779,6 +7779,18 @@ async function loadChatHistory(pid,reset=false){
               const nodeOuter=(node.classList&&node.classList.contains('msg-row-outer'))?node:(node.querySelector&&node.querySelector('.msg-row-outer'))||node;
               outer.replaceWith(nodeOuter);
             }
+          }else{
+            // Первый элемент альбома мог быть временно отрисован как обычная
+            // строка, пока вторая фотография ещё не пришла. Заменяем все уже
+            // видимые строки альбома одним блоком прямо сейчас.
+            const memberRows=it.ids.map(id=>area.querySelector(`.msg-row[data-msgid="${id}"],.sys-msg[data-msgid="${id}"]`)).filter(Boolean);
+            if(memberRows.length>=1){
+              const firstOuter=memberRows[0].closest('.msg-row-outer')||memberRows[0];
+              const node=buildAlbumRow(it.msgs,true);
+              const nodeOuter=(node.classList&&node.classList.contains('msg-row-outer'))?node:(node.querySelector&&node.querySelector('.msg-row-outer'))||node;
+              firstOuter.replaceWith(nodeOuter);
+              for(const extra of memberRows.slice(1)){const extraOuter=extra.closest('.msg-row-outer')||extra;if(extraOuter!==nodeOuter)extraOuter.remove();}
+            }
           }
         }
         continue;
@@ -7855,7 +7867,7 @@ function appendOrReloadMsg(pid,m){
   const area=$('messagesArea');
   // Второй и последующие элементы альбома требуют перестройки блока,
   // чтобы уже показанные фотографии объединились без дублей в DOM.
-  if(m.albumId&&m.media){scheduleAlbumRender(pid);return;}
+  if(m.albumId&&(m.media||m.fileAvailable)){scheduleAlbumRender(pid);return;}
   const ec=area.querySelector('.empty-chat');if(ec)ec.remove();
   // ── Дедупликация DOM: если строка уже есть — заменяем, не добавляем новую ──
   const existingRow=area.querySelector(`.msg-row[data-msgid="${m.id}"],.sys-msg[data-msgid="${m.id}"]`);
