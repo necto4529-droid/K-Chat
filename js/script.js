@@ -11338,6 +11338,7 @@ const GROUP_META_KEY='bc_groups_v1';
 let _groupsCache=null,_groupsSaveChain=Promise.resolve();
 let _pendingGroupInvite=null,_pendingJoin=null;
 const _groupInflight=new Map();
+const _groupKeyRequestAt=new Map();
 const _gid=()=>'g-'+[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
 const _groupPid=id=>'group:'+id;
 const _b64u=s=>String(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -11434,11 +11435,21 @@ async function _groupOnRegistered(){
     const all=await _groups();
     for(const g of all){
       if(g.groupOwner===MY_ID&&!g.serverSynced)_groupSyncCreate(g);
-      else if(!g.groupKey&&_groupMember(g,MY_ID)&&wsUp)wsSend({type:'group-key-request',groupId:g.groupId});
+      else if(!g.groupKey&&_groupMember(g,MY_ID)&&wsUp){
+        const last=_groupKeyRequestAt.get(g.groupId)||0;
+        if(Date.now()-last>10000){
+          _groupKeyRequestAt.set(g.groupId,Date.now());
+          wsSend({type:'group-key-request',groupId:g.groupId});
+          wsAudit('group_key_request_sent',{groupId:g.groupId,reason:'registered'});
+        }
+      }
     }
     if(wsUp)wsSend({type:'group-list'});
     if(_pendingGroupInvite&&!_pendingGroupInvite.previewed&&wsUp){_pendingGroupInvite.previewed=true;wsSend({type:'group-invite-preview',token:_pendingGroupInvite.token});}
     _groupFlushPending();
+    // group-list and the key exchange are durable events and may arrive after
+    // registered. Run another pass after both have had time to update IDB.
+    setTimeout(()=>{if(wsUp)_groupFlushPending().catch(()=>{});},1200);
   }catch(e){console.warn('[groups] onRegistered',e);}
 }
 
@@ -11460,7 +11471,20 @@ async function _groupFlushPending(onlyGroupId){
   const all=await _groups();
   for(const g of all){
     if(onlyGroupId&&g.groupId!==onlyGroupId)continue;
-    if(!g.groupKey||!_groupMember(g,MY_ID))continue;
+    if(!_groupMember(g,MY_ID))continue;
+    if(!g.groupKey){
+      if(g.groupOwner!==MY_ID){
+        const last=_groupKeyRequestAt.get(g.groupId)||0;
+        if(Date.now()-last>10000){
+          _groupKeyRequestAt.set(g.groupId,Date.now());
+          wsSend({type:'group-key-request',groupId:g.groupId});
+          wsAudit('group_key_request_sent',{groupId:g.groupId,reason:'pending_flush'});
+        }
+      }else{
+        console.warn('[groups] owner has no group key',g.groupId);
+      }
+      continue;
+    }
     if(g.groupOwner===MY_ID&&!g.serverSynced){_groupSyncCreate(g);continue;}
     const msgs=(await loadMsgs(g.groupId)).filter(m=>m.type==='sent'&&m.groupPending);
     if(!msgs.length)continue;
@@ -11608,6 +11632,9 @@ async function _onGroupServerMsg(msg,eventId){
           await _groupPut(g);await _groupEnsureChat(g);
         }
         renderChatList().catch(()=>{});
+        // A reconnect can deliver group-list after registered. Do not wait
+        // for the 15-second timer before sending locally queued messages.
+        _groupFlushPending().catch(()=>{});
         break;}
       case 'group-link':{
         const g=gOf(msg.groupId);
