@@ -5430,50 +5430,26 @@ function _callUI(status){
 }
 function _callRing(c){const beep=()=>{navigator.vibrate?.(400);try{const x=c.ctx||(c.ctx=new AudioContext()),o=x.createOscillator(),g=x.createGain();g.gain.value=.08;o.frequency.value=440;o.connect(g).connect(x.destination);o.start();o.stop(x.currentTime+.8);}catch(e){}};beep();c.ring=setInterval(beep,2500);}
 function _callQuiet(c){clearInterval(c.ring);navigator.vibrate?.(0);c.ctx?.close().catch(()=>{});c.ctx=null;}
-async function _callPeer(c){
-  c.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-  if(CALL!==c){c.stream.getTracks().forEach(t=>t.stop());throw new Error('ended');}
-  const pc=c.pc=new RTCPeerConnection({iceServers:CALL_ICE});
-  c.stream.getTracks().forEach(t=>pc.addTrack(t,c.stream));
-  pc.onicecandidate=e=>{if(e.candidate)_callSig(c,'ice',{c:e.candidate});};
-  pc.ontrack=e=>{try{e.receiver.jitterBufferTarget=100;}catch(_){} c.audio=c.audio||new Audio();c.audio.srcObject=e.streams[0];c.audio.play().catch(()=>{});};
-  pc.onconnectionstatechange=()=>{
-    if(CALL!==c)return;
-    const s=pc.connectionState;
-    if(s==='connected'){clearTimeout(c.relayT);c.relayT=null;clearTimeout(c.fail);clearTimeout(c.noAnswer);clearInterval(c.retry);c.fail=c.retry=null;c.since=c.since||Date.now();_callUI('Соединено');}
-    else if(s==='disconnected'||s==='failed'){
-      _callUI('Переподключение…');
-      _armRelay(c,12000);
-      const again=()=>{if(c.outgoing)_callOffer(c,true);else _callSig(c,'restart');};
-      again();clearInterval(c.retry);c.retry=setInterval(again,6000);
-    }
-  };
-  // Качество сети: считаем потери за интервал, а «слабую сеть» показываем только если плохо ~6 секунд подряд.
-  let prev=null,badN=0,goodN=0,weak=false,rate=0;
-  c.stats=setInterval(async()=>{
-    if(pc.connectionState!=='connected')return;
-    let lost=0,got=0,rtt=0,out=0;
-    (await pc.getStats()).forEach(r=>{
-      if(r.type==='inbound-rtp'&&r.kind==='audio'){lost=r.packetsLost||0;got=r.packetsReceived||0;}
-      else if(r.type==='remote-inbound-rtp')out=r.fractionLost||0;
-      else if(r.type==='candidate-pair'&&r.nominated&&r.state==='succeeded')rtt=r.currentRoundTripTime||0;
-    });
-    const dl=prev?Math.max(0,lost-prev.lost):0,dg=prev?got-prev.got:0;prev={lost,got};
-    const loss=dl+dg>=25?dl/(dl+dg):0,bad=loss>.08||out>.1||rtt>.6;
-    badN=bad?badN+1:0;goodN=bad?0:goodN+1;
-    if(badN>=3)weak=true;else if(goodN>=2)weak=false;
-    c.weak=weak;
-    if(badN>=5){_relayStart(c,true);return;} // прямая связь плохая 10 с подряд: идём через сервер
-    const snd=pc.getSenders()[0],p=snd?.getParameters(),want=weak?24000:48000;
-    if(want!==rate&&p?.encodings?.length){rate=want;p.encodings[0].maxBitrate=want;snd.setParameters(p).catch(()=>{rate=0;});}
-  },2000);
-  c.clock=setInterval(()=>{
-    if(!c.since||pc.connectionState!=='connected')return;
-    const t=Math.floor((Date.now()-c.since)/1000),el=document.querySelector('#callScreen .call-st');
-    c.status=`${Math.floor(t/60)}:${String(t%60).padStart(2,'0')}${c.weak?' · слабая сеть':''}`;if(el)el.textContent=c.status;
-  },1000);
-  _callWake();
+// Звонки идут только через наш сервер: голос зашифрован ключом чата.
+async function _callMic(c){
+  const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  if(CALL!==c){st.getTracks().forEach(t=>t.stop());throw new Error('ended');}
+  st.getAudioTracks().forEach(t=>t.enabled=!c.muted);c.stream=st;_callWake();
 }
+// Микрофон отобрали (обычный звонок, смена гарнитуры): берём заново.
+async function _callRemic(c){
+  if(c.remic)return;c.remic=true;
+  try{await _callMic(c);c.src?.disconnect();c.src=c.actx.createMediaStreamSource(c.stream);c.src.connect(c.cap);}catch(e){console.warn('call mic',e);}
+  c.remic=false;
+}
+// Сокет «открыт», но данные не идут (сменилась сеть): пересоздаём, не дожидаясь обычного таймаута.
+let _probing=false;
+function _callProbe(){
+  if(_probing||!wsUp||ws?.readyState!==WebSocket.OPEN)return;
+  _probing=true;const sock=ws,before=_lastPong;sock.send(encodeMessage({type:'ping'}));
+  setTimeout(()=>{_probing=false;if(CALL&&ws===sock&&_lastPong<=before){wsUp=false;sock.close();ensureWS();}},4000);
+}
+window.addEventListener('online',()=>{if(CALL)_callProbe();});
 // Не даём экрану погаснуть во время звонка: иначе телефон экономит Wi-Fi и звук рвётся.
 async function _callWake(){
   const c=CALL;if(!c||c.wake||document.visibilityState!=='visible')return;
@@ -5483,59 +5459,45 @@ async function _callWake(){
     c.wake=w;w.addEventListener('release',()=>{c.wake=null;});
   }catch(e){}
 }
-document.addEventListener('visibilitychange',_callWake);
-const _sdp=d=>({type:d.type,sdp:d.sdp.replace('useinbandfec=1','useinbandfec=1;maxaveragebitrate=48000')});
-async function _callOffer(c,restart){
-  const d=_sdp(await c.pc.createOffer({iceRestart:!!restart}));await c.pc.setLocalDescription(d);await _callSig(c,restart?'reoffer':'offer',{sdp:d,ts:Date.now()});
-}
-async function _callAnswer(c,sdp){
-  await c.pc.setRemoteDescription(sdp);for(const x of c.q.splice(0))await c.pc.addIceCandidate(x).catch(()=>{});
-  const d=_sdp(await c.pc.createAnswer());await c.pc.setLocalDescription(d);await _callSig(c,'answer',{sdp:d});_armRelay(c,10000);
-}
+document.addEventListener('visibilitychange',()=>{_callWake();if(CALL){CALL.actx?.resume().catch(()=>{});_callProbe();}});
 async function startCall(){
   const peer=activePid;if(CALL||!peer||peer===MY_ID||String(peer).startsWith('group:'))return;
   if(!wsUp){toast('Нет связи с сервером','err');return;}
   if(isContactBlocked(peer)){toast('Контакт заблокирован','warn');return;}
   if(!(await getKey(peer))){toast('Сначала обменяйтесь сообщениями','warn');return;}
-  const c=CALL={id:'call_'+uid(),peer,outgoing:true,q:[],status:'Вызов…',actx:new AudioContext()};_callUI();
+  const c=CALL={id:'call_'+uid(),peer,outgoing:true,status:'Вызов…',actx:new AudioContext()};_callUI();
   c.noAnswer=setTimeout(()=>{toast('Нет ответа');endCall(true);},45000);
-  try{await _callPeer(c);await _callOffer(c);}catch(e){console.warn('call',e);if(CALL===c){toast('Не удалось позвонить: проверьте доступ к микрофону','err');endCall(true);}}
+  try{await _callMic(c);await _callSig(c,'offer',{ts:Date.now()});}catch(e){console.warn('call',e);if(CALL===c){toast('Не удалось позвонить: проверьте доступ к микрофону','err');endCall(true);}}
 }
 async function acceptCall(){
   const c=CALL;if(!c||c.accepted)return;c.accepted=true;c.actx=new AudioContext();_callQuiet(c);clearTimeout(c.noAnswer);_callUI('Соединение…');
-  try{await _callPeer(c);await _callAnswer(c,c.offer);}catch(e){console.warn('call',e);if(CALL===c){toast('Нет доступа к микрофону','err');endCall(true);}}
+  try{await _callMic(c);await _callSig(c,'answer');await _relayStart(c);}catch(e){console.warn('call',e);if(CALL===c){toast('Нет доступа к микрофону','err');endCall(true);}}
 }
 function endCall(notify){
   const c=CALL;if(!c)return;CALL=null;_callDone.add(c.id);_callQuiet(c);
-  clearTimeout(c.fail);clearTimeout(c.noAnswer);clearInterval(c.retry);clearInterval(c.stats);clearInterval(c.clock);c.wake?.release().catch(()=>{});
-  c.stream?.getTracks().forEach(t=>t.stop());c.pc?.close();if(c.audio)c.audio.srcObject=null;
-  c.node?.disconnect();c.cap?.disconnect();c.actx?.close().catch(()=>{});clearTimeout(c.relayT);
+  clearTimeout(c.noAnswer);clearInterval(c.stats);c.wake?.release().catch(()=>{});
+  c.stream?.getTracks().forEach(t=>t.stop());c.cap?.disconnect();c.node?.disconnect();c.actx?.close().catch(()=>{});
   $('callScreen')?.remove();if(notify)_callSig(c,'end').catch(()=>{});
 }
 let _callChain=Promise.resolve();
 function onCallSignal(m){_callChain=_callChain.then(()=>_onCall(m)).catch(e=>console.warn('call signal',e));}
 async function _onCall(m){
-  const peer=m.from,key=await getKey(peer);if(!key||_callDone.has(m.callId)||isContactBlocked(peer))return;
+  const peer=m.from,key=await getKey(peer);if(!key||isContactBlocked(peer))return;
+  // Собеседник не получил наше «завершить» и всё ещё на линии — повторяем.
+  if(_callDone.has(m.callId)){if(m.kind==='answer')await _callSig({id:m.callId,peer},'end');return;}
   const d=JSON.parse(DEC.decode(await decData(base64ToArrayBuffer(m.payload),key)));
   if(m.kind==='offer'&&!CALL){
-    const c=CALL={id:m.callId,peer,q:[],offer:d.sdp,status:'Входящий звонок'};_callUI();_callRing(c);
+    const c=CALL={id:m.callId,peer,status:'Входящий звонок'};_callUI();_callRing(c);
     c.noAnswer=setTimeout(()=>endCall(false),45000);return;
   }
   const c=CALL;
   if(!c||c.id!==m.callId){
-    if(m.kind==='offer')await _callSig({id:m.callId,peer},'end',{busy:true});
+    if(m.kind==='offer'||m.kind==='answer')await _callSig({id:m.callId,peer},'end',{busy:m.kind==='offer'});
     else if(m.kind==='end')_callDone.add(m.callId);
     return;
   }
   if(peer!==c.peer)return;
-  if(m.kind==='relay'){await _relayStart(c,false);return;}
-  if(c.relay&&m.kind!=='end')return;
-  if(m.kind==='offer'){if(!c.pc)c.offer=d.sdp;}
-  else if(m.kind==='reoffer'){if(c.pc)await _callAnswer(c,d.sdp);else c.offer=d.sdp;}
-  else if(m.kind==='answer'&&c.pc?.signalingState==='have-local-offer'){
-    clearTimeout(c.noAnswer);_armRelay(c,10000);await c.pc.setRemoteDescription(d.sdp);for(const x of c.q.splice(0))await c.pc.addIceCandidate(x).catch(()=>{});
-  }else if(m.kind==='ice'){if(c.pc?.remoteDescription)await c.pc.addIceCandidate(d.c).catch(()=>{});else c.q.push(d.c);}
-  else if(m.kind==='restart'&&c.outgoing)await _callOffer(c,true);
+  if(m.kind==='answer'&&c.outgoing)await _relayStart(c);
   else if(m.kind==='end'){toast(d.busy?'Абонент занят':'Звонок завершён');endCall(false);}
 }
 setTimeout(()=>{window.openChatById=(o=>async pid=>{
@@ -5543,10 +5505,7 @@ setTimeout(()=>{window.openChatById=(o=>async pid=>{
   const group=String(pid).startsWith('group:');
   $('callBtn').hidden=group||pid===MY_ID;$('hdrMenu').classList.toggle('is-group',group);
 })(window.openChatById);},0);
-let _iceAsked=false;
-setInterval(()=>{if(wsUp&&!_iceAsked){wsSend({type:'call-config'});_iceAsked=true;}},1000);
-
-// ── Запасной путь: голос через наш сервер (если прямое соединение не вышло) ──
+// ── Передача голоса через сервер ──
 const _IMA=[7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
 function _imaStep(st,n){
   const s=_IMA[st.i];let d=s>>3;if(n&4)d+=s;if(n&2)d+=s>>1;if(n&1)d+=s>>2;
@@ -5567,7 +5526,6 @@ function _imaDecode(b){
   for(let k=0;k<out.length;k++){_imaStep(st,(b[4+(k>>1)]>>(k&1?4:0))&15);out[k]=st.p/32768;}
   return out;
 }
-function _armRelay(c,ms){if(!c.relay&&!c.relayT)c.relayT=setTimeout(()=>{c.relayT=null;if(c.pc?.connectionState!=='connected')_relayStart(c,true);},ms);}
 // Обработка звука идёт в отдельном аудиопотоке, поэтому интерфейс её не прерывает.
 const _WORKLET=`
 class Cap extends AudioWorkletProcessor{
@@ -5601,25 +5559,23 @@ class Play extends AudioWorkletProcessor{
   }
 }
 registerProcessor('k-cap',Cap);registerProcessor('k-play',Play);`;
-async function _relayStart(c,tell){
+async function _relayStart(c){
   if(CALL!==c||c.relay||!c.stream)return;
-  c.relay=true;clearTimeout(c.noAnswer);clearTimeout(c.relayT);clearInterval(c.retry);clearInterval(c.stats);clearInterval(c.clock);
-  if(tell)_callSig(c,'relay').catch(()=>{});
-  c.pc?.close();if(c.audio)c.audio.srcObject=null;
+  c.relay=true;clearTimeout(c.noAnswer);_callUI('Соединение…');
   const key=await getKey(c.peer),ctx=c.actx;if(CALL!==c||!key||!ctx)return;
-  ctx.resume();
+  ctx.resume().catch(()=>{});
   try{
     const url=URL.createObjectURL(new Blob([_WORKLET],{type:'application/javascript'}));
     await ctx.audioWorklet.addModule(url);URL.revokeObjectURL(url);
   }catch(e){console.warn('call worklet',e);if(CALL===c){toast('Не удалось запустить звук звонка','err');endCall(true);}return;}
   if(CALL!==c)return;
-  const src=ctx.createMediaStreamSource(c.stream),cap=c.cap=new AudioWorkletNode(ctx,'k-cap');
+  const src=c.src=ctx.createMediaStreamSource(c.stream),cap=c.cap=new AudioWorkletNode(ctx,'k-cap');
   c.node=new AudioWorkletNode(ctx,'k-play',{numberOfInputs:0,outputChannelCount:[1]});
   const st={p:0,i:0};let quietSent=0,chain=Promise.resolve();c.last=Date.now();
   cap.port.onmessage=e=>{chain=chain.then(async()=>{
     if(CALL!==c||!wsUp||ws?.readyState!==WebSocket.OPEN)return;
     const busy=ws.bufferedAmount||0;if(busy>60000)return; // сеть стоит: не копим задержку
-    c.slow=busy>12000||(c.slow&&busy>0); // не успевает: временно сжимаем в 4 раза
+    c.slow=busy>12000||(c.slow&&busy>3000); // не успевает: временно сжимаем в 4 раза
     let pkt=new Uint8Array(1);
     if(c.muted){if(Date.now()-quietSent<2000)return;quietSent=Date.now();}
     else{
@@ -5630,20 +5586,26 @@ async function _relayStart(c,tell){
     if(ws?.readyState===WebSocket.OPEN)ws.send(encodeMessage(msg));
   }).catch(err=>console.warn('call send',err));};
   src.connect(cap);cap.connect(ctx.destination);c.node.connect(ctx.destination);
-  c.since=c.since||Date.now();
   c.stats=setInterval(()=>{
-    if(Date.now()-c.last>45000){endCall(true);return;}
-    const t=Math.floor((Date.now()-c.since)/1000),lag=Date.now()-c.last>5000;
-    c.status=lag?'Переподключение…':`${Math.floor(t/60)}:${String(t%60).padStart(2,'0')} · через сервер`;
+    const now=Date.now(),lag=now-c.last;
+    if(lag>45000){toast('Связь потеряна','err');endCall(true);return;}
+    if(ctx.state!=='running')ctx.resume().catch(()=>{});
+    if(c.stream.getAudioTracks()[0]?.readyState==='ended')_callRemic(c);
+    // Тишина от собеседника: заново связываем пару на сервере (он мог перезапуститься) и проверяем свой сокет.
+    if(lag>3000&&wsUp&&now-(c.paired||0)>3000){c.paired=now;_callSig(c,'answer').catch(()=>{});_callProbe();}
+    const t=Math.floor((now-c.since)/1000);
+    c.status=!wsUp?'Нет связи, переподключаемся…':!c.since?'Соединение…':lag>3000?'Переподключение…':`${Math.floor(t/60)}:${String(t%60).padStart(2,'0')}${c.slow?' · слабая сеть':''}`;
     const el=document.querySelector('#callScreen .call-st');if(el)el.textContent=c.status;
   },1000);
 }
 let _audioChain=Promise.resolve();
 function onCallAudio(m){
   _audioChain=_audioChain.then(async()=>{
-    const c=CALL;if(!c||c.id!==m.callId||m.from!==c.peer||!c.relay||!c.node)return;
+    const c=CALL;if(!c||c.id!==m.callId||m.from!==c.peer)return;
+    if(c.outgoing&&!c.relay){await _relayStart(c);return;} // «ответ» потерялся, но голос уже идёт
+    if(!c.node)return;
     const b=new Uint8Array(await decData(base64ToArrayBuffer(m.payload),await getKey(c.peer)));
-    c.last=Date.now();if(b.length<10)return;
+    c.last=Date.now();c.since=c.since||c.last;if(b.length<10)return;
     const pcm=b[0]===2?_imaDecode(b.slice(1)):Float32Array.from(new Int16Array(b.slice(1).buffer),v=>v/32768);
     c.node.port.postMessage(pcm);
   }).catch(e=>console.warn('call audio',e));
