@@ -2286,6 +2286,7 @@ function _openDownloadWindow(fileId,fromIndex,groupId){
     // Группа остаётся отдельным режимом доступа, но получает тот же формат
     // file-data-header/chunk/end, что и личный чат. Старые group-fetch-file
     // события продолжают обрабатываться ниже для совместимости с очередями.
+    if(groupId)wsAudit('group_file_fetch_sent',{fileId,groupId,fromIndex,limit:DL_WINDOW});
     try{wsSend({type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW,...(groupId?{groupId}:{})});}
     catch(e){clearTimeout(w.timer);_dlWindows.delete(fileId);resolve({timeout:true,chunks:[]});}
   });
@@ -2294,6 +2295,7 @@ function _openDownloadWindow(fileId,fromIndex,groupId){
 function handleFileDataHeader(msg){
   const ft=fileTransfers.get(msg.fileId);
   if(!ft)return;
+  if(msg.groupId)wsAudit('group_file_data_header',{fileId:msg.fileId,groupId:msg.groupId,totalChunks:msg.totalChunks,chunksReady:msg.chunksReady});
   if(msg.totalChunks)ft.total=msg.totalChunks;
   if(msg.chunksReady!==undefined)ft.chunksReady=msg.chunksReady;
   if(!ft.mime||ft.mime==='application/octet-stream')ft.mime=msg.mimeType||ft.mime;
@@ -2307,6 +2309,7 @@ function handleFileDataChunk(msg){
 function handleFileDataEnd(msg){
   const w=_dlWindows.get(msg.fileId);
   if(!w)return;
+  if(msg.groupId)wsAudit('group_file_data_end',{fileId:msg.fileId,groupId:msg.groupId,nextIndex:msg.nextIndex,totalChunks:msg.totalChunks,chunksReady:msg.chunksReady,done:!!msg.done});
   clearTimeout(w.timer);
   _dlWindows.delete(msg.fileId);
   w.resolve({end:msg,chunks:w.chunks});
@@ -2401,9 +2404,16 @@ async function _finalizeDownload(ft){
   let probe=null;
   if((ft.mime||'').startsWith('video/'))probe=await probeVideoBlob(blob);
 
-  const msgs=await loadMsgs(ft.groupId||ft.senderId);
-  const idx=msgs.findIndex(m=>m.id===ft.fileId);
-  if(idx===-1){ft.state='done';fileTransfers.delete(ft.fileId);return;}
+  const historyId=ft.groupId||ft.senderId;
+  const msgs=await loadMsgs(historyId);
+  // В группе placeholder получает id сообщения, а fileId хранится в groupFileId.
+  // В личном чате эти идентификаторы обычно совпадают, поэтому ошибка была
+  // незаметна до перехода групп на общий download pipeline.
+  const idx=msgs.findIndex(m=>m.id===ft.fileId||m.groupFileId===ft.fileId||m.fileAvailable?.fileId===ft.fileId);
+  if(idx===-1){
+    if(ft.groupId)wsAudit('group_file_finalize_missing_message',{fileId:ft.fileId,groupId:ft.groupId});
+    ft.state='done';fileTransfers.delete(ft.fileId);return;
+  }
   const old=msgs[idx];
   let upd;
   if(ft.photo||old._photoPending){
@@ -2425,25 +2435,34 @@ async function _finalizeDownload(ft){
       poster:probe&&probe.poster||undefined,duration:probe&&probe.d||undefined
     },text:old.text||old.fileAvailable?.caption||''};
   }
-  const historyId=ft.groupId||ft.senderId;
   await withChatLock(historyId,async()=>{
     const list=await loadMsgs(historyId);
-    const j=list.findIndex(m=>m.id===ft.fileId);
+    const j=list.findIndex(m=>m.id===ft.fileId||m.groupFileId===ft.fileId||m.fileAvailable?.fileId===ft.fileId);
     if(j!==-1){list[j]={...list[j],...upd};await saveMsgs(historyId,list);}
   });
   await updateChat(ft.groupId?_groupPid(ft.groupId):ft.senderId,{lastMsg:ft.photo?'Фото':(ft.voice?'Голосовое':(ft.vnote?'Видео-кружок':(ft.name||'Файл'))),lastMsgTime:Date.now()});
 
   if(activePid===(ft.groupId?_groupPid(ft.groupId):ft.senderId)){
-    const updated=(await loadMsgs(historyId)).find(m=>m.id===ft.fileId);
+    const updated=(await loadMsgs(historyId)).find(m=>m.id===ft.fileId||m.groupFileId===ft.fileId||m.fileAvailable?.fileId===ft.fileId);
     if(updated){
-      const row=document.querySelector(`.msg-row[data-msgid="${ft.fileId}"]`);
-      if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));
-      else appendOrReloadMsg(ft.senderId,updated);
+      const displayPid=ft.groupId?_groupPid(ft.groupId):ft.senderId;
+      // Альбом — один DOM-блок, даже если в IndexedDB каждое фото хранится
+      // отдельным сообщением. Нельзя заменять только одну строку: это временно
+      // разрывает сетку и возвращает старую проблему «фото по отдельности».
+      if(updated.albumId&&updated.media) scheduleAlbumRender(displayPid);
+      else{
+        const row=document.querySelector(`.msg-row[data-msgid="${ft.fileId}"],.msg-row[data-msgid="${updated.id}"]`);
+        if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));
+        else appendOrReloadMsg(displayPid,updated);
+      }
     }
   }
 
   // Сообщаем серверу, что файл сохранён — только теперь его можно удалять.
-  try{wsSend(ft.groupId?{type:'group-ack-file',groupId:ft.groupId,fileId:ft.fileId}:{type:'ack-file',fileId:ft.fileId});}catch(e){}
+  try{
+    if(ft.groupId)wsAudit('group_file_ack_sent',{fileId:ft.fileId,groupId:ft.groupId});
+    wsSend(ft.groupId?{type:'group-ack-file',groupId:ft.groupId,fileId:ft.fileId}:{type:'ack-file',fileId:ft.fileId});
+  }catch(e){}
   try{
     if(wsUp&&ft.senderId!==MY_ID){
       const key=await getKey(ft.senderId);
@@ -2663,14 +2682,22 @@ async function _handleGroupFileAvailable(msg){
       items.push(mm);
     }
     mm.groupFileId=msg.fileId;
-    _groupAttachFile(mm,gid,{name:msg.name,size:msg.size,mime:msg.mimeType,totalChunks:msg.totalChunks});
-    mm.fileAvailable={...(mm.fileAvailable||{}),groupId:gid,senderId:_groupPid(gid),name:msg.name||mm.name||'Файл',size:msg.size||mm.size||0,mimeType:msg.mimeType||mm.mime||'application/octet-stream',totalChunks:msg.totalChunks||0,chunksReady:msg.chunksReady||msg.totalChunks||0};
+    // Повторное durable-уведомление после reconnect не должно превращать уже
+    // скачанное фото обратно в download-card и не должно ломать альбом.
+    const alreadyDownloaded=!!(mm.media||mm.file||mm.videoBlobId||mm.voice?.blobId);
+    if(!alreadyDownloaded){
+      _groupAttachFile(mm,gid,{name:msg.name,size:msg.size,mime:msg.mimeType,totalChunks:msg.totalChunks});
+      mm.fileAvailable={...(mm.fileAvailable||{}),groupId:gid,senderId:_groupPid(gid),name:msg.name||mm.name||'Файл',size:msg.size||mm.size||0,mimeType:msg.mimeType||mm.mime||'application/octet-stream',totalChunks:msg.totalChunks||0,chunksReady:msg.chunksReady||msg.totalChunks||0};
+    }
     await saveMsgs(gid,items);fixed=mm;
   });
   const pid=_groupPid(gid);
   if(fixed&&activePid===pid){
-    const row=document.querySelector(`.msg-row[data-msgid="${fixed.id}"]`);
-    if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(fixed));else appendOrReloadMsg(pid,fixed);
+    if(fixed.albumId&&fixed.media) scheduleAlbumRender(pid);
+    else{
+      const row=document.querySelector(`.msg-row[data-msgid="${fixed.id}"]`);
+      if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(fixed));else appendOrReloadMsg(pid,fixed);
+    }
   }
   if(fixed&&(fixed.kind==='media'||String(msg.mimeType||'').startsWith('image/'))){
     setTimeout(()=>startDownload(msg.fileId,`group:${gid}`,{photo:true}).catch(()=>{}),0);
@@ -11473,19 +11500,26 @@ async function _groupMarkSent(groupId,msgId,ok){
     await upsertMsg(groupId,updated);
     // ACK приходит после загрузки чанков, поэтому старая строка всё ещё
     // может показывать upload-spinner. Перестраиваем её сразу из свежей записи.
-    const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
-    if(row){
-      (row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));
-      if(!updated.delivered)_applyTicks(document.querySelector(`.msg-row[data-msgid="${msgId}"]`),'single');
+    if(updated.albumId&&updated.media) scheduleAlbumRender(_groupPid(groupId));
+    else{
+      const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
+      if(row){
+        (row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));
+        if(!updated.delivered)_applyTicks(document.querySelector(`.msg-row[data-msgid="${msgId}"]`),'single');
+      }
     }
   }
 }
 async function _groupMarkDelivered(groupId,msgId){
   const m=(await loadMsgs(groupId)).find(x=>x.id===msgId);
   if(!m||m.delivered)return;
-  await upsertMsg(groupId,{...m,delivered:true,_pending:false,groupPending:false});
-  const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
-  if(row)_applyTicks(row,'double');
+  const updated={...m,delivered:true,_pending:false,groupPending:false};
+  await upsertMsg(groupId,updated);
+  if(updated.albumId&&updated.media) scheduleAlbumRender(_groupPid(groupId));
+  else{
+    const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
+    if(row)_applyTicks(row,'double');
+  }
 }
 // Карточка скачивания для любого вложения группы (фото, голосовое, кружок, файл).
 // Скачивать нужно из «group:<id>»: ключ и хранилище файла принадлежат группе.
