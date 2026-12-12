@@ -3074,6 +3074,7 @@ async function onWS(msg){
     case 'registered':
       _groupOnRegistered();
       _publishIdentity().catch(()=>{});
+      setTimeout(()=>{try{_pmSyncOwn();}catch(e){}},1500);
       updateSendBtn();
       // ИСПРАВЛЕНИЕ: немедленно сбрасываем "Переподключение..."/"Соединение..." после успешной регистрации.
       // Не ждём presence-reply — сразу показываем текущий статус (как в Telegram).
@@ -3276,6 +3277,10 @@ async function onWS(msg){
         wsAudit('file_downloaded_received',{fileId:fdFileId,by:fdPeerId});
       }
       if(eventId) wsSend({type:'ack-event',eventId});
+      break;
+    }
+    case 'pmusic-list':case 'pmusic-chunks':case 'pmusic-put-ready':case 'pmusic-put-done':case 'pmusic-error':{
+      _pmOnServer(msg);
       break;
     }
     case 'group-created':case 'group-joined':case 'group-members':case 'group-updated':case 'group-list':case 'group-link':case 'group-key-request':
@@ -4164,6 +4169,7 @@ function openProfileModal(){
         <div class="profile-hint">Аватар сжимается до 480×480 и хранится на устройствах</div>
         <label class="section-label" for="profileNameInput">Имя</label><input class="input" id="profileNameInput" maxlength="80" placeholder="Как вас будут видеть собеседники" autocomplete="name">
         <label class="section-label" for="profileAboutInput">Описание</label><textarea class="input" id="profileAboutInput" maxlength="140" rows="3" placeholder="Расскажите о себе"></textarea>
+        <button class="pm-entry" id="profileMusicBtn" type="button"><span class="pm-entry-ic">♪</span><span class="pm-entry-tx"><b>Музыка в профиле</b><small id="pmEntrySub">Добавьте треки — их услышат в вашем профиле</small></span><span class="pm-entry-ar">›</span></button>
         <div class="profile-id-card"><div><div class="section-label">Мой ID</div><code id="profileMyId"></code></div><button class="settings-copy-pill" id="profileCopyId">Копировать</button></div>
         <button class="btn" id="profileSaveBtn">Сохранить профиль</button>
       </div></div>`;
@@ -4171,6 +4177,7 @@ function openProfileModal(){
     $('profileBackBtn').onclick=()=>modal.classList.remove('open');
     modal.addEventListener('click',e=>{if(e.target===modal)modal.classList.remove('open');});
     $('profileAvatarInput').onchange=async e=>{try{$('profileAvatarPreview').innerHTML=avatarMarkup(await _resizeProfileAvatar(e.target.files[0]));$('profileAvatarPreview').dataset.avatar=$('profileAvatarPreview').querySelector('img')?.src||'';}catch(err){toast(err.message||'Не удалось обработать аватар','err');}};
+    $('profileMusicBtn').onclick=()=>pmOpenEditor();
     $('profileCopyId').onclick=()=>copyToClipboard(MY_ID).then(()=>toast('ID скопирован ✓'));
     $('profileSaveBtn').onclick=async()=>{
       const p=getMyProfile(),name=$('profileNameInput').value.trim();
@@ -4195,6 +4202,7 @@ function openProfileModal(){
   }
   const p=getMyProfile();$('profileNameInput').value=p.name||'';$('profileMyId').textContent=MY_ID;
   $('profileAboutInput').value=p.about;$('profileAvatarPreview').innerHTML=avatarMarkup(p.avatar||'👤');$('profileAvatarPreview').dataset.avatar=/^data:image\//.test(p.avatar||'')?p.avatar:'';
+  try{const n=_pmOwn().length;$('pmEntrySub').textContent=n?`Треков: ${n}`:'Добавьте треки — их услышат в вашем профиле';}catch(e){}
   modal.classList.add('open');
 }
 window.openProfileModal=openProfileModal;
@@ -11855,7 +11863,7 @@ function openUserProfile(id){
   let m=$('userProfileModal');
   if(!m){m=document.createElement('div');m.id='userProfileModal';m.className='modal-overlay page';document.body.appendChild(m);m.onclick=e=>{if(e.target===m)m.classList.remove('open');};}
   const p=_memberProfile(id),me=id===MY_ID,on=me||!!online[id],known=p.name&&p.name!==id;
-  m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">Профиль</div></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div>${p.about?`<div class="gm-card"><div class="section-label">Описание</div><div class="up-about">${esc(p.about)}</div></div>`:''}<button class="gm-card up-id" data-act="copy"><span class="section-label">ID · нажмите, чтобы скопировать</span><code>@${esc(id)}</code></button>${me?'':'<button class="btn" data-act="write">Написать</button>'}</div>`;
+  m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">Профиль</div></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div>${p.about?`<div class="gm-card"><div class="section-label">Описание</div><div class="up-about">${esc(p.about)}</div></div>`:''}<div id="pmProfileMusic" class="gm-card pm-card" hidden></div><button class="gm-card up-id" data-act="copy"><span class="section-label">ID · нажмите, чтобы скопировать</span><code>@${esc(id)}</code></button>${me?'':'<button class="btn" data-act="write">Написать</button>'}</div>`;
   m.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
     const a=b.dataset.act;
     if(a==='copy'){copyToClipboard('@'+id).then(()=>toast('ID скопирован'));return;}
@@ -11863,6 +11871,7 @@ function openUserProfile(id){
     if(a==='write'){closeGroupProfile();startChatWithContact(id);}
   });
   m.classList.add('open');
+  try{pmMountProfile(id);}catch(e){}
   if(!me&&wsUp)_sendPresenceSubscriptions([id]);
 }
 document.addEventListener('click',e=>{const u=e.target.closest?.('.uid-link');if(!u)return;e.preventDefault();e.stopPropagation();openUserProfile(u.dataset.uid);},true);
@@ -12007,12 +12016,434 @@ function onNewGroup(){closeFab();$('groupNameInput').value='';const j=$('groupJo
 function closeGroupModal(){$('groupCreateModal')?.classList.remove('open');}
 function closeGroupModalOverlay(e){if(e.target.id==='groupCreateModal')closeGroupModal();}
 
+// ══════════════════════════════════════════════════════════════════════
+// ── МУЗЫКА В ПРОФИЛЕ (как в Telegram) ──
+// Владелец загружает треки в «Мой профиль → Музыка». Оригинал лежит у него
+// на устройстве, а сервер хранит публичную копию — чтобы любой, кто откроет
+// профиль, мог послушать трек, даже когда владельца нет в сети. Если сервер
+// потерял копию (перезапуск), клиент владельца сам догружает её при подключении.
+// ══════════════════════════════════════════════════════════════════════
+const PM_MAX_TRACKS=10,PM_MAX_BYTES=15*1024*1024,PM_CHUNK=192*1024,PM_CACHE_MAX=25;
+const PM_OWN_KEY='bc_pm_own_v1',PM_SEEN_KEY='bc_pm_seen_v1',PM_DEL_KEY='bc_pm_del_v1',PM_CACHE_KEY='bc_pm_cache_v1';
+const PM_I={
+  play:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14Z"/></svg>',
+  pause:'<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4.5" height="16" rx="1.2"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.2"/></svg>',
+  prev:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5.5v13a1 1 0 0 1-1.6.8l-8.7-6.5a1 1 0 0 1 0-1.6l8.7-6.5a1 1 0 0 1 1.6.8Z"/></svg>',
+  next:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5.5v13a1 1 0 0 0 1.6.8l8.7-6.5a1 1 0 0 0 0-1.6L5.6 4.7A1 1 0 0 0 4 5.5Z"/></svg>',
+  note:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  x:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  trash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+  up:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>',
+  down:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
+  plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  edit:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>',
+  spin:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" class="pm-spin"><path d="M21 12a9 9 0 1 1-6.2-8.55"/></svg>'
+};
+const PM_ERR={'too-large':'Файл больше 15 МБ','too-many':'Можно не более 10 треков','quota':'Лимит музыки в профиле — 60 МБ','server-full':'Сервер временно не принимает музыку','bad-mime':'Этот формат не поддерживается','bad-id':'Ошибка идентификатора трека'};
+const _pmWait=new Map(),_pmProg={},_pmDl=new Map();
+let _pmSyncing=false,_pmResync=false;
+const _pmSleep=ms=>new Promise(r=>setTimeout(r,ms));
+const pmKey=(owner,id)=>`pm_${owner}_${id}`;
+const _pmOwn=()=>lsGet(PM_OWN_KEY,[]);
+const _pmSaveOwn=a=>lsSet(PM_OWN_KEY,a);
+const _pmFmt=s=>{s=Math.max(0,Math.floor(s||0));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+const _pmB64=u8=>{let s='';for(let i=0;i<u8.length;i+=0x8000)s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));return btoa(s);};
+const _pmUnB64=b=>{const s=atob(b),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u;};
+function _pmHash(str){let h=0;for(const c of String(str))h=(h*31+c.charCodeAt(0))>>>0;return h;}
+function _pmArt(seed){const h=_pmHash(seed)%360;return `background:linear-gradient(135deg,hsl(${h} 70% 48%),hsl(${(h+55)%360} 75% 38%))`;}
+function _pmSend(obj){if(!wsUp)throw new Error('offline');return _wsRaw(encodeMessage(obj));}
+function _pmReq(key,obj,timeout=12000){
+  return new Promise((resolve,reject)=>{
+    const old=_pmWait.get(key);if(old){clearTimeout(old.t);old.reject(new Error('replaced'));}
+    const t=setTimeout(()=>{_pmWait.delete(key);reject(new Error('timeout'));},timeout);
+    _pmWait.set(key,{resolve,reject,t});
+    if(obj){try{_pmSend(obj);}catch(e){clearTimeout(t);_pmWait.delete(key);reject(e);}}
+  });
+}
+function _pmResolve(key,val){const w=_pmWait.get(key);if(!w)return;clearTimeout(w.t);_pmWait.delete(key);w.resolve(val);}
+function _pmOnServer(msg){
+  switch(msg.type){
+    case 'pmusic-list':{
+      const uid_=String(msg.userId||'').toLowerCase(),tr=Array.isArray(msg.tracks)?msg.tracks:[];
+      if(uid_!==MY_ID){const seen=lsGet(PM_SEEN_KEY,{});seen[uid_]=tr;lsSet(PM_SEEN_KEY,seen);}
+      _pmResolve('list:'+uid_,tr);break;}
+    case 'pmusic-chunks':_pmResolve(`get:${msg.userId}:${msg.trackId}:${msg.from}`,msg);break;
+    case 'pmusic-put-ready':_pmResolve('ready:'+msg.trackId,true);break;
+    case 'pmusic-put-done':_pmResolve('done:'+msg.trackId,true);break;
+    case 'pmusic-error':{
+      const e=new Error(msg.reason||'error');e.reason=msg.reason;
+      for(const [k,w] of [..._pmWait]){if(msg.trackId&&k.includes(':'+msg.trackId)){clearTimeout(w.t);_pmWait.delete(k);w.reject(e);}}
+      break;}
+  }
+}
+// ── ID3 (название/исполнитель из mp3) ──
+function _pmParseId3(buf){
+  const out={};try{
+    const u=new Uint8Array(buf);if(u[0]!==0x49||u[1]!==0x44||u[2]!==0x33)return out;
+    const ver=u[3],size=((u[6]&127)<<21)|((u[7]&127)<<14)|((u[8]&127)<<7)|(u[9]&127);
+    let p=10;const end=Math.min(10+size,u.length);
+    const dec=(a,enc)=>{try{return new TextDecoder(enc===1?'utf-16':enc===2?'utf-16be':enc===3?'utf-8':'windows-1251').decode(a).replace(/\0/g,'').trim();}catch(e){return '';}};
+    while(p+10<end){
+      const id=String.fromCharCode(u[p],u[p+1],u[p+2],u[p+3]);if(!/^[A-Z0-9]{4}$/.test(id))break;
+      const fs=ver===4?((u[p+4]&127)<<21)|((u[p+5]&127)<<14)|((u[p+6]&127)<<7)|(u[p+7]&127):((u[p+4]<<24)|(u[p+5]<<16)|(u[p+6]<<8)|u[p+7])>>>0;
+      if(!fs||p+10+fs>u.length)break;
+      if(id==='TIT2'||id==='TPE1'){const t=dec(u.subarray(p+11,p+10+fs),u[p+10]);if(t)out[id==='TIT2'?'title':'artist']=t.slice(0,120);}
+      p+=10+fs;
+    }
+  }catch(e){}
+  return out;
+}
+function _pmDuration(blob){
+  return new Promise(res=>{
+    const a=new Audio(),url=URL.createObjectURL(blob);let done=false;
+    const fin=v=>{if(done)return;done=true;URL.revokeObjectURL(url);res(v);};
+    a.preload='metadata';a.onloadedmetadata=()=>fin(isFinite(a.duration)?a.duration:0);a.onerror=()=>fin(-1);
+    setTimeout(()=>fin(0),6000);a.src=url;
+  });
+}
+function _pmMime(file){
+  if(/^audio\//.test(file.type))return file.type;
+  const ext=(file.name.split('.').pop()||'').toLowerCase();
+  return ({mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',ogg:'audio/ogg',oga:'audio/ogg',opus:'audio/ogg',wav:'audio/wav',flac:'audio/flac',webm:'audio/webm'})[ext]||'';
+}
+// ── Добавление / правка / удаление своих треков ──
+async function pmAddFiles(files){
+  files=[...files];let added=0;
+  for(const f of files){
+    const own=_pmOwn();
+    if(own.length>=PM_MAX_TRACKS){toast(`Можно не более ${PM_MAX_TRACKS} треков`,'warn');break;}
+    const mime=_pmMime(f);
+    if(!mime){toast(`«${f.name}» — это не аудиофайл`,'err');continue;}
+    if(f.size>PM_MAX_BYTES){toast(`«${f.name}» больше 15 МБ`,'err');continue;}
+    try{
+      const buf=await f.arrayBuffer();
+      const dur=await _pmDuration(new Blob([buf],{type:mime}));
+      if(dur<0){toast(`Не удалось прочитать «${f.name}»`,'err');continue;}
+      const tags=_pmParseId3(buf.slice(0,262144));
+      const id='t'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+      await saveBlob(pmKey(MY_ID,id),buf);
+      own.push({id,title:tags.title||f.name.replace(/\.[^.]+$/,'').slice(0,120),artist:tags.artist||'',duration:dur,size:f.size,mime,ts:Date.now()});
+      _pmSaveOwn(own);added++;pmRefreshUI(true);
+    }catch(e){toast(`Не удалось добавить «${f.name}»`,'err');}
+  }
+  if(added){toast(added>1?`Добавлено треков: ${added}`:'Трек добавлен ♪');_pmSyncOwn();}
+}
+async function pmDeleteOwn(id){
+  const own=_pmOwn().filter(t=>t.id!==id);_pmSaveOwn(own);
+  if(PM.owner===MY_ID&&PM.tracks[PM.idx]?.id===id)pmStop();
+  await deleteBlob(pmKey(MY_ID,id));
+  if(wsUp){try{_pmSend({type:'pmusic-delete',trackId:id});}catch(e){}}
+  else lsSet(PM_DEL_KEY,[...new Set([...lsGet(PM_DEL_KEY,[]),id])]);
+  pmRefreshUI(true);
+}
+function pmMoveOwn(id,dir){
+  const own=_pmOwn(),i=own.findIndex(t=>t.id===id),j=i+dir;
+  if(i<0||j<0||j>=own.length)return;
+  [own[i],own[j]]=[own[j],own[i]];_pmSaveOwn(own);pmRefreshUI(true);
+  if(wsUp)try{_pmSend({type:'pmusic-order',order:own.map(t=>t.id)});}catch(e){}
+}
+function pmEditOwn(id){
+  const own=_pmOwn(),t=own.find(x=>x.id===id);if(!t)return;
+  let m=$('pmEditModal');if(m)m.remove();
+  m=document.createElement('div');m.id='pmEditModal';m.className='modal-overlay open';
+  m.innerHTML=`<div class="modal"><div class="modal-handle"></div><div class="modal-title">Трек</div>
+    <div class="section-label">Название</div><input class="input" id="pmEditTitle" maxlength="120" autocomplete="off">
+    <div class="section-label" style="margin-top:12px">Исполнитель</div><input class="input" id="pmEditArtist" maxlength="120" autocomplete="off" placeholder="Необязательно">
+    <button class="btn" id="pmEditSave">Сохранить</button><button class="btn btn-ghost" id="pmEditCancel">Отмена</button></div>`;
+  document.body.appendChild(m);
+  $('pmEditTitle').value=t.title||'';$('pmEditArtist').value=t.artist||'';
+  const close=()=>m.remove();
+  m.onclick=e=>{if(e.target===m)close();};$('pmEditCancel').onclick=close;
+  $('pmEditSave').onclick=()=>{
+    const title=$('pmEditTitle').value.trim();if(!title){toast('Введите название','err');return;}
+    t.title=title.slice(0,120);t.artist=$('pmEditArtist').value.trim().slice(0,120);t.dirty=true;
+    _pmSaveOwn(own);close();pmRefreshUI(true);
+    if(wsUp){try{_pmSend({type:'pmusic-meta',trackId:id,title:t.title,artist:t.artist});t.dirty=false;_pmSaveOwn(own);}catch(e){}}
+  };
+}
+// ── Синхронизация своих треков с сервером ──
+async function _pmUpload(t){
+  const buf=await loadBlob(pmKey(MY_ID,t.id));if(!buf)return false;
+  const u8=new Uint8Array(buf),chunks=Math.max(1,Math.ceil(u8.length/PM_CHUNK));
+  _pmProg[t.id]=0;pmRefreshUI(true);
+  const pos=_pmOwn().findIndex(x=>x.id===t.id);
+  await _pmReq('ready:'+t.id,{type:'pmusic-put-begin',trackId:t.id,title:t.title,artist:t.artist||'',duration:t.duration||0,size:u8.length,mime:t.mime,chunks,pos:Math.max(0,pos)},12000);
+  const done=_pmReq('done:'+t.id,null,60000);done.catch(()=>{});
+  for(let i=0;i<chunks;i++){
+    while(ws&&ws.bufferedAmount>1.5*1024*1024)await _pmSleep(60);
+    _pmSend({type:'pmusic-put-chunk',trackId:t.id,idx:i,data:_pmB64(u8.subarray(i*PM_CHUNK,(i+1)*PM_CHUNK))});
+    _pmProg[t.id]=(i+1)/chunks;if(i%4===0||i===chunks-1)pmRefreshUI(false);
+    if(i%6===5)await _pmSleep(30);
+  }
+  await done;delete _pmProg[t.id];return true;
+}
+async function _pmSyncOwn(){
+  if(!wsUp)return;
+  if(_pmSyncing){_pmResync=true;return;}
+  _pmSyncing=true;
+  try{
+    const del=lsGet(PM_DEL_KEY,[]);
+    if(del.length){for(const id of del)try{_pmSend({type:'pmusic-delete',trackId:id});}catch(e){}lsSet(PM_DEL_KEY,[]);}
+    const srv=await _pmReq('list:'+MY_ID,{type:'pmusic-list',userId:MY_ID},12000);
+    let own=_pmOwn();
+    if(!own.length&&srv.length){ // переустановка: подхватываем то, что хранится на сервере
+      own=srv.map(t=>({id:t.id,title:t.title,artist:t.artist,duration:t.duration,size:t.size,mime:t.mime,ts:Date.now()}));_pmSaveOwn(own);
+    }
+    const onSrv=new Set(srv.map(t=>t.id));
+    for(const t of own){
+      if(t.dirty&&onSrv.has(t.id)){try{_pmSend({type:'pmusic-meta',trackId:t.id,title:t.title,artist:t.artist||''});t.dirty=false;}catch(e){}}
+      if(onSrv.has(t.id)||t.err)continue;
+      try{await _pmUpload(t);}
+      catch(e){delete _pmProg[t.id];if(e&&e.reason){t.err=e.reason;_pmSaveOwn(_pmOwn().map(x=>x.id===t.id?{...x,err:e.reason}:x));toast(PM_ERR[e.reason]||'Не удалось загрузить трек','err');}else break;}
+    }
+    _pmSaveOwn(_pmOwn().map(x=>{const y=own.find(o=>o.id===x.id);return y?{...x,dirty:y.dirty}:x;}));
+    const ids=_pmOwn().map(t=>t.id);
+    if(ids.length)try{_pmSend({type:'pmusic-order',order:ids});}catch(e){}
+  }catch(e){}
+  _pmSyncing=false;pmRefreshUI(true);
+  if(_pmResync){_pmResync=false;setTimeout(_pmSyncOwn,200);}
+}
+function pmRetryOwn(id){_pmSaveOwn(_pmOwn().map(t=>t.id===id?(delete t.err,t):t));_pmSyncOwn();pmRefreshUI(true);}
+// ── Получение чужих треков ──
+async function pmFetchList(owner){
+  if(owner===MY_ID)return _pmOwn();
+  const seen=lsGet(PM_SEEN_KEY,{})[owner]||[];
+  if(!wsUp)return seen;
+  try{return await _pmReq('list:'+owner,{type:'pmusic-list',userId:owner},9000);}catch(e){return seen;}
+}
+function _pmTouchCache(key){
+  const idx=lsGet(PM_CACHE_KEY,[]).filter(x=>x.k!==key);idx.push({k:key,ts:Date.now()});
+  while(idx.length>PM_CACHE_MAX){const old=idx.shift();deleteBlob(old.k);}
+  lsSet(PM_CACHE_KEY,idx);
+}
+async function pmEnsureBlob(owner,t,onProg){
+  const key=pmKey(owner,t.id);
+  const have=await loadBlob(key);if(have)return have;
+  if(_pmDl.has(key))return _pmDl.get(key);
+  const job=(async()=>{
+    if(!wsUp)throw new Error('offline');
+    const parts=[];let from=0,total=Infinity;
+    while(from<total){
+      const r=await _pmReq(`get:${owner}:${t.id}:${from}`,{type:'pmusic-get',userId:owner,trackId:t.id,from,count:4},20000);
+      total=r.total;if(!r.chunks||!r.chunks.length)throw new Error('empty');
+      for(const c of r.chunks)parts.push(_pmUnB64(c));
+      from+=r.chunks.length;if(onProg)onProg(Math.min(1,from/total));
+    }
+    const buf=await new Blob(parts).arrayBuffer();
+    await saveBlob(key,buf);if(owner!==MY_ID)_pmTouchCache(key);
+    return buf;
+  })();
+  _pmDl.set(key,job);
+  try{return await job;}finally{_pmDl.delete(key);}
+}
+// ── ПЛЕЕР ──
+const PM={audio:new Audio(),owner:null,tracks:[],idx:-1,loading:false,prog:0,url:null,token:0,err:false};
+PM.audio.preload='auto';
+const _pmOrigPlay=HTMLMediaElement.prototype.play;
+// Голосовое, кружок или видео запускаются — музыка уступает.
+HTMLMediaElement.prototype.play=function(){if(this!==PM.audio&&!PM.audio.paused)PM.audio.pause();return _pmOrigPlay.apply(this,arguments);};
+PM.audio.addEventListener('play',()=>pmRefreshUI(true));
+PM.audio.addEventListener('pause',()=>pmRefreshUI(true));
+PM.audio.addEventListener('timeupdate',()=>pmTick());
+PM.audio.addEventListener('ended',()=>{if(PM.idx<PM.tracks.length-1)pmNext();else{PM.audio.currentTime=0;pmRefreshUI(true);}});
+PM.audio.addEventListener('error',()=>{if(PM.idx>=0&&!PM.loading){PM.err=true;toast('Не удалось воспроизвести трек','err');pmRefreshUI(true);}});
+const pmCur=()=>PM.tracks[PM.idx]||null;
+const pmPlaying=()=>!PM.audio.paused&&!PM.loading;
+async function pmPlay(owner,tracks,idx){
+  const same=PM.owner===owner&&PM.tracks[PM.idx]&&tracks[idx]&&PM.tracks[PM.idx].id===tracks[idx].id;
+  if(same&&!PM.err){if(PM.loading)return;if(PM.audio.paused)PM.audio.play().catch(()=>{});else PM.audio.pause();return;}
+  PM.owner=owner;PM.tracks=tracks.slice();PM.idx=idx;PM.err=false;PM.loading=true;PM.prog=0;
+  const my=++PM.token,t=pmCur();
+  PM.audio.pause();pmRefreshUI(true);
+  try{
+    const buf=await pmEnsureBlob(owner,t,p=>{if(PM.token===my){PM.prog=p;pmRefreshUI(false);}});
+    if(PM.token!==my)return;
+    if(PM.url)URL.revokeObjectURL(PM.url);
+    PM.url=URL.createObjectURL(new Blob([buf],{type:t.mime||'audio/mpeg'}));
+    PM.audio.src=PM.url;PM.loading=false;
+    await PM.audio.play();
+    _pmMediaSession();
+  }catch(e){
+    if(PM.token!==my)return;
+    PM.loading=false;PM.err=true;
+    toast(e&&e.message==='offline'?'Нет соединения — трек ещё не скачан':e&&e.reason==='not-found'?'Трек недоступен: владелец удалил его или ещё не загрузил':'Не удалось загрузить трек','err');
+  }
+  pmRefreshUI(true);
+}
+function pmNext(){if(PM.idx<PM.tracks.length-1)pmPlay(PM.owner,PM.tracks,PM.idx+1);}
+function pmPrev(){if(PM.audio.currentTime>3){PM.audio.currentTime=0;return;}if(PM.idx>0)pmPlay(PM.owner,PM.tracks,PM.idx-1);}
+function pmToggle(){if(PM.idx<0)return;if(PM.err||!PM.audio.src){pmPlay(PM.owner,PM.tracks,PM.idx);return;}if(PM.audio.paused)PM.audio.play().catch(()=>{});else PM.audio.pause();}
+function pmStop(){
+  PM.token++;PM.audio.pause();PM.audio.removeAttribute('src');PM.audio.load();
+  if(PM.url){URL.revokeObjectURL(PM.url);PM.url=null;}
+  PM.owner=null;PM.tracks=[];PM.idx=-1;PM.loading=false;PM.err=false;
+  try{if('mediaSession' in navigator)navigator.mediaSession.metadata=null;}catch(e){}
+  pmRefreshUI(true);
+}
+function _pmMediaSession(){
+  try{
+    if(!('mediaSession' in navigator)||!window.MediaMetadata)return;
+    const t=pmCur();if(!t)return;
+    navigator.mediaSession.metadata=new MediaMetadata({title:t.title||'Трек',artist:t.artist||_pmOwnerName(PM.owner),album:'K-Chat'});
+    const ms=navigator.mediaSession;
+    ms.setActionHandler('play',()=>PM.audio.play());ms.setActionHandler('pause',()=>PM.audio.pause());
+    ms.setActionHandler('previoustrack',pmPrev);ms.setActionHandler('nexttrack',pmNext);
+    ms.setActionHandler('seekto',e=>{if(e.seekTime!=null)PM.audio.currentTime=e.seekTime;});
+  }catch(e){}
+}
+function _pmOwnerName(id){try{const p=id===MY_ID?getMyProfile():_memberProfile(id);return (p&&p.name)||id;}catch(e){return id;}}
+// ── UI: общие куски ──
+const _pmEq='<span class="pm-eq"><i></i><i></i><i></i></span>';
+function _pmRowHtml(owner,t,i,edit){
+  const cur=PM.owner===owner&&PM.tracks[PM.idx]&&PM.tracks[PM.idx].id===t.id;
+  const playing=cur&&pmPlaying(),loading=cur&&PM.loading;
+  const btn=loading?PM_I.spin:playing?PM_I.pause:PM_I.play;
+  let sub=esc(t.artist||'')||'&nbsp;';
+  if(loading)sub=PM.prog>0?`Загрузка ${Math.round(PM.prog*100)}%`:'Загрузка…';
+  if(edit){
+    const pr=_pmProg[t.id];
+    if(t.err)sub=`<span class="pm-bad">${esc(PM_ERR[t.err]||'Ошибка загрузки')} · нажмите, чтобы повторить</span>`;
+    else if(pr!=null)sub=`Отправка ${Math.round(pr*100)}%`;
+  }
+  return `<div class="pm-row${cur?' cur':''}${playing?' playing':''}" data-id="${esc(t.id)}" data-i="${i}">
+    <button class="pm-play" data-act="play" aria-label="Играть">${playing?_pmEq:btn}</button>
+    <div class="pm-info"><div class="pm-title">${esc(t.title||'Без названия')}</div><div class="pm-sub" ${edit&&t.err?'data-act="retry"':''}>${sub}</div></div>
+    <div class="pm-dur">${_pmFmt(t.duration)}</div>
+    ${edit?`<div class="pm-tools"><button data-act="up" aria-label="Выше">${PM_I.up}</button><button data-act="down" aria-label="Ниже">${PM_I.down}</button><button data-act="edit" aria-label="Изменить">${PM_I.edit}</button><button data-act="del" class="danger" aria-label="Удалить">${PM_I.trash}</button></div>`:''}
+  </div>`;
+}
+function _pmNowHtml(){
+  const t=pmCur();if(!t)return '';
+  const d=PM.audio.duration;const dur=isFinite(d)&&d>0?d:(t.duration||0);
+  return `<div class="pm-now"><div class="pm-art" style="${_pmArt(t.title+t.id)}">${PM_I.note}</div>
+    <div class="pm-now-main"><div class="pm-title">${esc(t.title||'')}</div><div class="pm-sub">${esc(t.artist||_pmOwnerName(PM.owner))}</div>
+    <input class="pm-seek" type="range" min="0" max="1000" value="${dur?Math.round(PM.audio.currentTime/dur*1000):0}" aria-label="Перемотка">
+    <div class="pm-times"><span class="pm-t-cur">${_pmFmt(PM.audio.currentTime)}</span><span class="pm-t-dur">${_pmFmt(dur)}</span></div></div>
+    <div class="pm-ctrls"><button data-act="prev" ${PM.idx<=0?'disabled':''}>${PM_I.prev}</button><button data-act="toggle" class="main">${PM.loading?PM_I.spin:pmPlaying()?PM_I.pause:PM_I.play}</button><button data-act="next" ${PM.idx>=PM.tracks.length-1?'disabled':''}>${PM_I.next}</button></div></div>`;
+}
+function _pmBindSeek(root){
+  const s=root.querySelector('.pm-seek');if(!s)return;
+  s.oninput=()=>{const d=PM.audio.duration;if(isFinite(d)&&d>0)PM.audio.currentTime=s.value/1000*d;};
+  s.onpointerdown=()=>{PM.seeking=true;};s.onpointerup=s.onpointercancel=()=>{PM.seeking=false;};
+}
+function _pmBindNow(root){
+  root.querySelectorAll('.pm-now [data-act]').forEach(b=>b.onclick=()=>{const a=b.dataset.act;if(a==='prev')pmPrev();else if(a==='next')pmNext();else pmToggle();});
+  _pmBindSeek(root);
+}
+// ── UI: музыка на странице профиля ──
+let _pmMounted=null; // {owner,tracks}
+async function pmMountProfile(owner){
+  const box=$('pmProfileMusic');if(!box)return;
+  const own=owner===MY_ID;
+  _pmMounted={owner,tracks:own?_pmOwn():(lsGet(PM_SEEN_KEY,{})[owner]||[]),loaded:false};
+  _pmRenderProfile();
+  const list=await pmFetchList(owner);
+  if(!_pmMounted||_pmMounted.owner!==owner||!$('pmProfileMusic'))return;
+  _pmMounted.tracks=list;_pmMounted.loaded=true;_pmRenderProfile();
+}
+function _pmRenderProfile(){
+  const box=$('pmProfileMusic');if(!box||!_pmMounted)return;
+  const {owner}=_pmMounted,own=owner===MY_ID;
+  const tracks=own?_pmOwn():_pmMounted.tracks;
+  if(!tracks.length&&!own){box.hidden=true;box.innerHTML='';return;}
+  box.hidden=false;
+  const playingHere=PM.owner===owner&&PM.idx>=0;
+  box.innerHTML=`<div class="pm-head"><div class="section-label" style="margin:0">Музыка${tracks.length?' — '+tracks.length:''}</div>${own?`<button class="pm-head-btn" data-act="manage">${PM_I.edit}<span>Изменить</span></button>`:''}</div>
+    ${playingHere?_pmNowHtml():''}
+    ${tracks.length?`<div class="pm-list">${tracks.map((t,i)=>_pmRowHtml(owner,t,i,false)).join('')}</div>`:`<div class="pm-empty">${PM_I.note}<span>Здесь появится ваша музыка</span></div>`}`;
+  box.querySelectorAll('.pm-row').forEach(r=>r.onclick=()=>{const i=+r.dataset.i;pmPlay(owner,tracks,i);});
+  const mg=box.querySelector('[data-act="manage"]');if(mg)mg.onclick=()=>pmOpenEditor();
+  _pmBindNow(box);
+}
+// ── UI: редактор «Моя музыка» ──
+function pmOpenEditor(){
+  let m=$('pmEditorModal');
+  if(!m){
+    m=document.createElement('div');m.id='pmEditorModal';m.className='modal-overlay page';
+    m.innerHTML=`<div class="modal"><div class="profile-topbar"><button class="back-btn" id="pmEdBack">‹</button><div class="bar-title">Моя музыка</div></div>
+      <div class="pm-hero">${PM_I.note}</div>
+      <div class="pm-hint">Добавьте до ${PM_MAX_TRACKS} треков (до 15 МБ каждый). Их смогут послушать все, кто откроет ваш профиль — выражайте настроение музыкой.</div>
+      <div id="pmEdNow"></div>
+      <div class="pm-list pm-edit-list" id="pmEdList"></div>
+      <button class="btn pm-add-btn" id="pmEdAdd">${PM_I.plus}<span>Добавить музыку</span></button>
+      <input type="file" id="pmEdFile" accept="audio/*,.mp3,.m4a,.aac,.ogg,.opus,.wav,.flac" multiple hidden>
+      <div class="pm-hint small" id="pmEdCount"></div></div>`;
+    document.body.appendChild(m);
+    $('pmEdBack').onclick=()=>m.classList.remove('open');
+    $('pmEdAdd').onclick=()=>$('pmEdFile').click();
+    $('pmEdFile').onchange=e=>{const f=[...e.target.files];e.target.value='';pmAddFiles(f);};
+  }
+  _pmRenderEditor();m.classList.add('open');_pmSyncOwn();
+}
+function _pmRenderEditor(){
+  const m=$('pmEditorModal');if(!m||!m.classList.contains('open'))return;
+  const own=_pmOwn(),list=$('pmEdList');
+  list.innerHTML=own.length?own.map((t,i)=>_pmRowHtml(MY_ID,t,i,true)).join(''):`<div class="pm-empty">${PM_I.note}<span>Пока нет треков</span></div>`;
+  $('pmEdCount').textContent=`${own.length} из ${PM_MAX_TRACKS}`;
+  $('pmEdAdd').style.display=own.length>=PM_MAX_TRACKS?'none':'';
+  const now=$('pmEdNow');now.innerHTML=PM.owner===MY_ID&&PM.idx>=0?_pmNowHtml():'';_pmBindNow(now);
+  list.querySelectorAll('.pm-row').forEach(r=>{
+    const id=r.dataset.id,i=+r.dataset.i;
+    r.querySelectorAll('[data-act]').forEach(b=>b.onclick=e=>{
+      e.stopPropagation();const a=b.dataset.act;
+      if(a==='play')pmPlay(MY_ID,own,i);
+      else if(a==='up')pmMoveOwn(id,-1);else if(a==='down')pmMoveOwn(id,1);
+      else if(a==='edit')pmEditOwn(id);
+      else if(a==='retry')pmRetryOwn(id);
+      else if(a==='del')showConfirm({title:'Удалить трек?',text:'Он пропадёт из вашего профиля.',yesLabel:'Удалить',noLabel:'Отмена',onYes:()=>pmDeleteOwn(id)});
+    });
+    r.onclick=()=>pmPlay(MY_ID,own,i);
+  });
+}
+// ── UI: плавающая плашка «сейчас играет» ──
+function _pmFloat(){
+  let f=$('pmFloat');
+  if(!f){
+    f=document.createElement('div');f.id='pmFloat';f.hidden=true;
+    f.innerHTML=`<button class="pmf-play" data-act="toggle"></button><div class="pmf-info" data-act="open"><div class="pmf-title"></div><div class="pmf-sub"></div></div><button class="pmf-x" data-act="stop">${PM_I.x}</button>`;
+    document.body.appendChild(f);
+    f.onclick=e=>{const a=e.target.closest('[data-act]')?.dataset.act;if(a==='toggle')pmToggle();else if(a==='stop')pmStop();else if(a==='open'&&PM.owner)openUserProfile(PM.owner);};
+  }
+  return f;
+}
+function _pmFloatUpdate(){
+  const f=_pmFloat(),t=pmCur();
+  const profOpen=$('userProfileModal')?.classList.contains('open')||$('pmEditorModal')?.classList.contains('open');
+  f.hidden=!t||profOpen;
+  if(!t)return;
+  f.classList.toggle('playing',pmPlaying());
+  f.querySelector('.pmf-play').innerHTML=PM.loading?PM_I.spin:pmPlaying()?_pmEq:PM_I.play;
+  f.querySelector('.pmf-title').textContent=t.title||'Трек';
+  f.querySelector('.pmf-sub').textContent=t.artist||_pmOwnerName(PM.owner);
+}
+function pmTick(){
+  if(PM.seeking)return;
+  const d=PM.audio.duration,c=PM.audio.currentTime;
+  document.querySelectorAll('.pm-now').forEach(n=>{
+    const s=n.querySelector('.pm-seek');if(s&&isFinite(d)&&d>0)s.value=Math.round(c/d*1000);
+    const a=n.querySelector('.pm-t-cur');if(a)a.textContent=_pmFmt(c);
+    const b=n.querySelector('.pm-t-dur');if(b&&isFinite(d))b.textContent=_pmFmt(d);
+  });
+}
+let _pmRaf=0;
+function pmRefreshUI(full){
+  if(!full&&_pmRaf)return;
+  const run=()=>{_pmRaf=0;
+    if($('pmProfileMusic')&&_pmMounted)_pmRenderProfile();
+    _pmRenderEditor();_pmFloatUpdate();
+  };
+  if(full){cancelAnimationFrame(_pmRaf);_pmRaf=0;run();}else _pmRaf=requestAnimationFrame(run);
+}
+setInterval(()=>{if(PM.idx>=0)_pmFloatUpdate();},700);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&PM.idx>=0)pmRefreshUI(true);});
+
 // HTML использует inline onclick — выставляем точки входа явно.
 Object.assign(window,{
   onNewGroup,createGroupFromModal,closeGroupModal,closeGroupModalOverlay,
   openActiveGroupProfile,openUserProfile,closeGroupProfile,closeGroupProfileOverlay,
   copyGroupLink,resetGroupLink,removeGroupMember,leaveGroup,handleGroupAvatarSelect,
-  joinGroupFromInvite,joinGroupByPastedLink,closeGroupJoin,closeGroupJoinOverlay
+  joinGroupFromInvite,joinGroupByPastedLink,closeGroupJoin,closeGroupJoinOverlay,
+  pmOpenEditor,pmPlay,pmStop,pmToggle
 });
 
 })();
