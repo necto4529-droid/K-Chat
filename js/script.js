@@ -2705,7 +2705,7 @@ async function _handleGroupFileAvailable(msg){
   });
   const pid=_groupPid(gid);
   if(fixed&&activePid===pid){
-    if(fixed.albumId&&fixed.media) scheduleAlbumRender(pid);
+    if(fixed.albumId&&(fixed.media||fixed.fileAvailable)) scheduleAlbumRender(pid);
     else{
       const row=document.querySelector(`.msg-row[data-msgid="${fixed.id}"]`);
       if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(fixed));else appendOrReloadMsg(pid,fixed);
@@ -7777,6 +7777,8 @@ function scheduleAlbumRender(pid){
   },90));
 }
 async function loadChatHistory(pid,reset=false){
+  // Групповые сообщения лежат под groupId, а активный чат — 'group:<id>'.
+  if(typeof pid==='string'&&pid.startsWith('group:'))pid=pid.slice(6);
   const area=$('messagesArea');const msgs=await loadMsgs(pid);const total=msgs.length;
   const INITIAL_BATCH=30;
   const items=_buildDisplayItems(msgs);
@@ -7908,7 +7910,7 @@ function appendOrReloadMsg(pid,m){
   const area=$('messagesArea');
   // Второй и последующие элементы альбома требуют перестройки блока,
   // чтобы уже показанные фотографии объединились без дублей в DOM.
-  if(m.albumId&&m.media){scheduleAlbumRender(pid);return;}
+  if(m.albumId&&(m.media||m.fileAvailable)){scheduleAlbumRender(pid);return;}
   const ec=area.querySelector('.empty-chat');if(ec)ec.remove();
   // ── Дедупликация DOM: если строка уже есть — заменяем, не добавляем новую ──
   const existingRow=area.querySelector(`.msg-row[data-msgid="${m.id}"],.sys-msg[data-msgid="${m.id}"]`);
