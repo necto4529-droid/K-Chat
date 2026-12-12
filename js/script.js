@@ -7746,8 +7746,9 @@ function buildAlbumRow(messages,silent=false){
   const time=document.createElement('span');time.className='msg-time-inline';
   time.textContent=new Date(first.time).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'});meta.appendChild(time);
   if(first.type==='sent'){
-    const ticks=document.createElement('span');ticks.className='msg-ticks '+(first._pending?'pending':(first.delivered?'double':'single'));
-    ticks.innerHTML=first._pending?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>':(first.delivered?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>':'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>');
+    const ticks=document.createElement('span');const _anyPend=group.some(x=>x._pending||x.groupPending),_allDel=group.some(x=>x.delivered);
+    ticks.className='msg-ticks '+(_anyPend?'pending':(_allDel?'double':'single'));
+    ticks.innerHTML=_anyPend?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>':(_allDel?'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>':'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>');
     meta.appendChild(ticks);
   }
   const shell=document.createElement('div');
@@ -7762,7 +7763,7 @@ function buildAlbumRow(messages,silent=false){
   }
   baseRow.dataset.albumId=first.albumId;
   baseRow.dataset.msgids=group.map(x=>x.id).join(',');
-  baseRow.dataset.albumState=group.map(x=>x.media?'m':x.fileAvailable?'f':'?').join('');
+  baseRow.dataset.albumState=group.map(x=>(x.media?'m':x.fileAvailable?'f':'?')+(x._pending||x.groupPending?'p':'')+(x.delivered?'d':'')+(x.sendState==='failed'?'x':'')).join('');
   baseRow.dataset.msgtime=String(Math.min(...group.map(x=>_messageTimeMs(x))));
   return base;
 }
@@ -7830,7 +7831,7 @@ async function loadChatHistory(pid,reset=false){
             const own=[r.dataset.msgid,...(r.dataset.msgids?r.dataset.msgids.split(','):[])];
             return own.some(x=>idSet.has(x));
           });
-          const stateKey=it.msgs.map(x=>x.media?'m':x.fileAvailable?'f':'?').join('');
+          const stateKey=it.msgs.map(x=>(x.media?'m':x.fileAvailable?'f':'?')+(x._pending||x.groupPending?'p':'')+(x.delivered?'d':'')+(x.sendState==='failed'?'x':'')).join('');
           let stale=true;
           if(rows.length===1){
             const row=rows[0];
