@@ -3239,7 +3239,7 @@ async function onWS(msg){
       break;
     }
     case 'group-created':case 'group-joined':case 'group-members':case 'group-updated':case 'group-list':case 'group-link':case 'group-key-request':
-    case 'group-member-removed':case 'group-left':case 'group-invite-preview':case 'group-error':
+    case 'group-member-removed':case 'group-left':case 'group-deleted':case 'group-invite-preview':case 'group-error':
     case 'msg-accepted-group':case 'group-msg-rejected':case 'incoming-group-msg':case 'group-msg-delivered':
     case 'group-join-requested':case 'group-join-approved':case 'group-join-rejected':{
       await _onGroupServerMsg(msg,eventId);
@@ -4078,6 +4078,8 @@ function _pluralMsgWord(n){
 
 function showConfirm({icon='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" /> <path d="M12 9v4" /> <path d="M12 17h.01" /> </svg>', title, text, yesLabel='Да', noLabel='Отмена', onYes}){
   const overlay = $('confirmOverlay');
+  const groupAllBtn=$('confirmGroupAllBtn');
+  if(groupAllBtn)groupAllBtn.style.display='none';
   $('confirmIcon').innerHTML = icon;
   $('confirmTitle').textContent = title;
   $('confirmText').textContent = text;
@@ -8276,6 +8278,7 @@ window.leaveChat=async()=>{
 window.deleteChat=async()=>{
   if(!activePid)return;
   if(activePid===MY_ID){toast('Чат "Избранное" нельзя удалить','warn');return;}
+  if(String(activePid).startsWith('group:')){const g=await _groupByPid(activePid);if(g){_showGroupDeleteChoices(g);return;}}
   showConfirm({
     icon:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg>',
     title:'Удалить чат?',
@@ -11472,18 +11475,15 @@ async function _groupOnRegistered(){
   try{
     const all=await _groups();
     for(const g of all){
+      g.serverMembershipConfirmed=false;
+      await _groupPut(g);
       if(g.groupOwner===MY_ID&&!g.serverSynced)_groupSyncCreate(g);
-      // После повторного входа передаём актуальный ключ участнику ещё раз.
-      // Это не меняет E2EE, а устраняет тихое зависание очереди при старом
-      // или потерянном локальном ключе на втором браузере.
-      else if(g.groupOwner!==MY_ID&&_groupMember(g,MY_ID)&&wsUp){
-        wsSend({type:'group-key-request',groupId:g.groupId});
-        wsAudit('group_key_requested',{groupId:g.groupId,hasLocalKey:!!g.groupKey});
-      }
+      // Запрос ключа будет отправлен после group-list. До snapshot нельзя
+      // делать вывод о членстве: именно эта гонка давала ложный not-member.
     }
     if(wsUp)wsSend({type:'group-list'});
+    // Flush вызывается после group-list, а не до него.
     if(_pendingGroupInvite&&!_pendingGroupInvite.previewed&&wsUp){_pendingGroupInvite.previewed=true;wsSend({type:'group-invite-preview',token:_pendingGroupInvite.token});}
-    await _groupFlushPending();
   }catch(e){console.warn('[groups] onRegistered',e);}
 }
 
@@ -11507,6 +11507,7 @@ async function _groupFlushPending(onlyGroupId){
     if(onlyGroupId&&g.groupId!==onlyGroupId)continue;
     if(!g.groupKey){wsAudit('group_pending_waiting_key',{groupId:g.groupId});continue;}
     if(!_groupMember(g,MY_ID)){wsAudit('group_pending_not_member',{groupId:g.groupId});continue;}
+    if(g.serverMembershipConfirmed!==true){wsAudit('group_pending_waiting_membership',{groupId:g.groupId});continue;}
     if(g.groupOwner===MY_ID&&!g.serverSynced){_groupSyncCreate(g);continue;}
     const msgs=(await loadMsgs(g.groupId)).filter(m=>m.type==='sent'&&m.groupPending);
     if(!msgs.length)continue;
@@ -11640,7 +11641,7 @@ async function _onGroupServerMsg(msg,eventId){
       }
       case 'group-created':{
         const g=gOf(msg.group?.groupId);
-        if(g){g.serverSynced=true;if(msg.inviteToken)g.inviteToken=msg.inviteToken;_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();_groupFlushPending(g.groupId);
+        if(g){g.serverSynced=true;g.serverMembershipConfirmed=true;if(msg.inviteToken)g.inviteToken=msg.inviteToken;_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();_groupFlushPending(g.groupId);
           // Сразу показываем ссылку-приглашение только что созданной группы.
           if(g.inviteToken&&!g.linkShown&&activePid===_groupPid(g.groupId)){g.linkShown=true;await _groupPut(g);openActiveGroupProfile();}}
         break;}
@@ -11652,6 +11653,7 @@ async function _onGroupServerMsg(msg,eventId){
           g={groupId:id,groupEpoch:1,groupName:sg.title||'Группа',groupMembers:[MY_ID],groupOwner:sg.ownerId||'',groupKeyVersion:1,groupKey:pj?.key||'',createdAt:Date.now(),serverSynced:true,inviteToken:pj?.token||''};
         }else if(pj&&pj.key&&!g.groupKey){g.groupKey=pj.key;g.inviteToken=pj.token;}
         g.serverSynced=true;
+        g.serverMembershipConfirmed=true;
         _groupApplyServer(g,sg,msg.members);
         await _groupPut(g);await _groupEnsureChat(g);
         _pendingJoin=null;closeGroupJoin();
@@ -11663,7 +11665,7 @@ async function _onGroupServerMsg(msg,eventId){
         break;}
       case 'group-members':{
         const g=gOf(msg.groupId);
-        if(g){_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();if(activePid===_groupPid(g.groupId)){const pn=$('peerName');if(pn)pn.textContent=g.groupName;updateBar();}renderChatList().catch(()=>{});}
+        if(g){g.serverMembershipConfirmed=true;_groupApplyServer(g,msg.group,msg.members);await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();if(activePid===_groupPid(g.groupId)){const pn=$('peerName');if(pn)pn.textContent=g.groupName;updateBar();}renderChatList().catch(()=>{});}
         break;}
       case 'group-updated':{
         const g=gOf(msg.groupId);if(g){_groupApplyServer(g,msg.group,msg.members);if(msg.avatar||msg.groupAvatar){g.groupAvatar=msg.avatar||msg.groupAvatar;g.avatar=g.groupAvatar;}await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();updateChatHeaderForGroup(g);renderChatList().catch(()=>{});}break;}
@@ -11671,11 +11673,12 @@ async function _onGroupServerMsg(msg,eventId){
         for(const it of (msg.groups||[])){
           const g=gOf(it.group?.groupId);
           if(!g)continue;
-          g.serverSynced=true;_groupApplyServer(g,it.group,it.members);
+          g.serverSynced=true;g.serverMembershipConfirmed=true;_groupApplyServer(g,it.group,it.members);
           await _groupPut(g);await _groupEnsureChat(g);
           if(g.groupOwner!==MY_ID&&_groupMember(g,MY_ID)&&wsUp){wsSend({type:'group-key-request',groupId:g.groupId});wsAudit('group_key_requested',{groupId:g.groupId,hasLocalKey:!!g.groupKey,reason:'group-list'});}
         }
         renderChatList().catch(()=>{});
+        _groupFlushPending().catch(()=>{});
         break;}
       case 'group-link':{
         const g=gOf(msg.groupId);
@@ -11685,11 +11688,13 @@ async function _onGroupServerMsg(msg,eventId){
       case 'group-left':{
         const g=gOf(msg.groupId);
         if(g&&(msg.type==='group-left'||String(msg.userId||'').toLowerCase()===MY_ID)){
-          g.groupMembers=(g.groupMembers||[]).filter(x=>x!==MY_ID);
-          await _groupPut(g);await _groupEnsureChat(g);
           toast(msg.type==='group-left'?'Вы покинули группу':`Вас удалили из группы «${g.groupName}»`);
-          closeGroupProfile();
+          await _groupCleanupLocal(g.groupId);
         }
+        break;}
+      case 'group-deleted':{
+        const g=gOf(msg.groupId);
+        if(g){toast('Группа удалена администратором','warn');await _groupCleanupLocal(g.groupId);}
         break;}
       case 'group-invite-preview':{
         const sg=msg.group||{};
@@ -11700,7 +11705,11 @@ async function _onGroupServerMsg(msg,eventId){
         break;}
       case 'group-error':{
         const map={'invalid-or-expired-invite':'Ссылка недействительна или была заменена','not-group-member':'Вы не участник этой группы','not-group-admin':'Нужны права администратора','cannot-remove-member':'Нельзя удалить этого участника','cannot-leave-group':'Владелец не может покинуть группу','group-id-in-use':'Идентификатор группы уже занят','invalid-group-metadata':'Некорректное название группы'};
-        toast(map[msg.reason]||('Ошибка группы: '+msg.reason),'err');
+        if(msg.reason==='not-group-member'){
+          if(msg.groupId){const gx=gOf(msg.groupId);if(gx){gx.serverMembershipConfirmed=false;await _groupPut(gx);}}
+          if(wsUp)wsSend({type:'group-list'});
+          toast('Проверяем состав группы…','warn');
+        }else toast(map[msg.reason]||('Ошибка группы: '+msg.reason),'err');
         if(msg.reason==='invalid-or-expired-invite'&&_pendingGroupInvite){$('groupJoinPreview').textContent='Ссылка недействительна или была заменена';_pendingGroupInvite.ok=false;}
         _pendingJoin=null;
         break;}
@@ -11722,8 +11731,9 @@ async function _onGroupServerMsg(msg,eventId){
         // Сервер не знает группу (например, был перезапущен) — владелец создаёт её заново.
         if(msg.reason==='not-group-member'){
           await _groupMarkRejected(msg.groupId,msg.msgId);
-          if(g&&g.groupOwner===MY_ID){g.serverSynced=false;await _groupPut(g);_groupSyncCreate(g);}
-          else toast('Сообщение не отправлено: вы больше не числитесь участником группы','err');
+          if(g){g.serverMembershipConfirmed=false;await _groupPut(g);}
+          if(wsUp)wsSend({type:'group-list'});
+          toast('Проверяем состав группы…','warn');
         }else if(g&&msg.reason!=='no-active-recipients'){
           await _groupMarkRejected(msg.groupId,msg.msgId);
           toast(`Сообщение группы не отправлено: ${msg.reason||'ошибка'}`,'err');
@@ -11786,6 +11796,15 @@ async function removeGroupMember(id){
   if(!wsUp){toast('Нет соединения с сервером','err');return;}
   wsSend({type:'group-member-remove',groupId:g.groupId,userId:id});
 }
+async function _groupCleanupLocal(groupId){
+  const pid=_groupPid(groupId);
+  try{const msgs=await loadMsgs(pid);for(const m of msgs){for(const id of [m.media?.blobId,m.voice?.blobId,m.file?.blobId])if(id)deleteBlob(id);_groupInflight.delete(m.id);if(typeof _groupUploading!=='undefined')_groupUploading.delete(m.id);}}catch(_e){}
+  await clearMsgs(pid);await deleteChatData(pid);
+  _groupsCache=(await _groups()).filter(x=>x.groupId!==groupId);await _saveGroups();
+  await forgetKey(pid).catch(()=>{});closeGroupProfile();activePid='';goHome();
+}
+function _groupDeleteConfirm(g,all){showConfirm({title:all?'Удалить группу у всех?':'Удалить группу у себя?',text:all?'Группа, история и связанные данные будут безвозвратно удалены у всех участников. Это действие нельзя отменить.':'Вы выйдете из группы, а её история, ключ и файлы будут удалены с этого устройства.',yesLabel:all?'Удалить у всех':'Удалить у меня',noLabel:'Отмена',onYes:async()=>{if(!wsUp){toast('Нет соединения с сервером','err');return;}wsSend({type:all?'group-delete-for-all':'group-leave',groupId:g.groupId});}});}
+function _showGroupDeleteChoices(g){const overlay=$('confirmOverlay'),allBtn=$('confirmGroupAllBtn');$('confirmIcon').textContent='⚠';$('confirmTitle').textContent='Удалить группу';$('confirmText').textContent='Выберите, где удалить группу и её историю.';$('confirmYesBtn').textContent='Удалить у меня';$('confirmNoBtn').textContent='Отмена';if(allBtn){allBtn.textContent='Удалить у всех';allBtn.style.display=_groupCanAdmin(g)?'block':'none';}const close=()=>{overlay.classList.remove('open');if(allBtn)allBtn.style.display='none';};$('confirmYesBtn').onclick=()=>{close();_groupDeleteConfirm(g,false);};$('confirmNoBtn').onclick=()=>close();if(allBtn)allBtn.onclick=()=>{close();_groupDeleteConfirm(g,true);};overlay.onclick=e=>{if(e.target===overlay)close();};overlay.classList.add('open');}
 async function leaveGroup(){
   const g=await _groupByPid(activePid);if(!g)return;
   if(!confirm('Покинуть группу «'+g.groupName+'»?'))return;
