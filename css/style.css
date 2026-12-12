@@ -2079,3 +2079,6 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 .del-dialog{z-index:10002}
 .del-dialog .btn{width:100%;margin-top:8px}
 .del-dialog .del-all{color:#fff;background:var(--err)}
+.rc-av{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;overflow:hidden;margin-left:4px;font-size:12px;background:var(--g-20);border:1px solid var(--bg)}
+.rc-av+.rc-av{margin-left:-7px}
+.rc-av img{width:100%;height:100%;object-fit:cover}
