@@ -3252,7 +3252,10 @@ async function onWS(msg){
       }
       break;
     }
-    case 'group-activity':_onGroupActivity(msg).catch(()=>{});break;
+    case 'call-audio':onCallAudio(msg);break;
+  case 'call-signal':onCallSignal(msg);break;
+  case 'call-config':CALL_ICE=msg.iceServers;break;
+  case 'group-activity':_onGroupActivity(msg).catch(()=>{});break;
   case 'group-file-status':{const w=storeAckWaiters.get('gs_'+msg.fileId)||storeAckWaiters.get('gs2_'+msg.fileId);if(w)w.resolve(msg);break;}
     case 'group-store-file-header-ack':{const w=storeAckWaiters.get('gh_'+msg.fileId);if(w)w.resolve(msg);break;}
     case 'group-store-chunks-ack':{for(const [k,w] of storeAckWaiters){if(k.startsWith('gc_'+msg.fileId+'_'))w.resolve(msg);}break;}
@@ -12553,3 +12556,178 @@ Object.assign(window,{
 });
 
 })();
+
+// ── ЗВОНКИ 1:1 (WebRTC, только звук) ──
+let CALL=null,CALL_ICE=[{urls:'stun:stun.l.google.com:19302'}];
+const _callOut=[],_callDone=new Set();
+function _callFlush(){while(wsUp&&_callOut.length)wsSend(_callOut.shift());}
+setInterval(_callFlush,1000);
+async function _callSig(c,kind,data={}){
+  const key=await getKey(c.peer);if(!key)throw new Error('no-key');
+  _callOut.push({type:'call-signal',target:c.peer,callId:c.id,kind,payload:payloadToB64(await encData(ENC.encode(JSON.stringify(data)),key))});_callFlush();
+}
+function _callUI(status){
+  const c=CALL;if(!c)return;
+  let o=$('callScreen');
+  if(!o){o=document.createElement('div');o.id='callScreen';document.body.appendChild(o);}
+  if(status)c.status=status;
+  const p=_memberProfile(c.peer),ringing=!c.outgoing&&!c.accepted;
+  o.innerHTML=`<div class="call-av">${avatarMarkup(p.avatar||'👤')}</div><div class="call-name">${esc(p.name||c.peer)}</div><div class="call-st">${esc(c.status)}</div><div class="call-btns">${ringing?'<button data-a="accept" class="ok">Принять</button>':`<button data-a="mute">${c.muted?'Вкл. микрофон':'Выкл. микрофон'}</button>`}<button data-a="end" class="no">${ringing?'Отклонить':'Завершить'}</button></div>`;
+  o.onclick=e=>{const a=e.target.dataset.a;if(a==='accept')acceptCall();else if(a==='end')endCall(true);else if(a==='mute'){c.muted=!c.muted;c.stream?.getAudioTracks().forEach(t=>t.enabled=!c.muted);_callUI();}};
+}
+function _callRing(c){const beep=()=>{navigator.vibrate?.(400);try{const x=c.ctx||(c.ctx=new AudioContext()),o=x.createOscillator(),g=x.createGain();g.gain.value=.08;o.frequency.value=440;o.connect(g).connect(x.destination);o.start();o.stop(x.currentTime+.8);}catch(e){}};beep();c.ring=setInterval(beep,2500);}
+function _callQuiet(c){clearInterval(c.ring);navigator.vibrate?.(0);c.ctx?.close().catch(()=>{});c.ctx=null;}
+async function _callPeer(c){
+  c.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  if(CALL!==c){c.stream.getTracks().forEach(t=>t.stop());throw new Error('ended');}
+  const pc=c.pc=new RTCPeerConnection({iceServers:CALL_ICE});
+  c.stream.getTracks().forEach(t=>pc.addTrack(t,c.stream));
+  pc.onicecandidate=e=>{if(e.candidate)_callSig(c,'ice',{c:e.candidate});};
+  pc.ontrack=e=>{c.audio=c.audio||new Audio();c.audio.srcObject=e.streams[0];c.audio.play().catch(()=>{});};
+  pc.onconnectionstatechange=()=>{
+    if(CALL!==c)return;
+    const s=pc.connectionState;
+    if(s==='connected'){clearTimeout(c.relayT);c.relayT=null;clearTimeout(c.fail);clearTimeout(c.noAnswer);clearInterval(c.retry);c.fail=c.retry=null;c.since=c.since||Date.now();_callUI('Соединено');}
+    else if(s==='disconnected'||s==='failed'){
+      _callUI('Переподключение…');
+      _armRelay(c,6000);
+      const again=()=>{if(c.outgoing)_callOffer(c,true);else _callSig(c,'restart');};
+      again();clearInterval(c.retry);c.retry=setInterval(again,6000);
+    }
+  };
+  // Подстройка под сеть: при потерях и задержке снижаем битрейт голоса.
+  c.stats=setInterval(async()=>{
+    let bad=false;(await pc.getStats()).forEach(r=>{if(r.type==='remote-inbound-rtp')bad=r.fractionLost>.05||r.roundTripTime>.4;});
+    const snd=pc.getSenders()[0],p=snd?.getParameters();
+    if(p?.encodings?.length){p.encodings[0].maxBitrate=bad?12000:32000;snd.setParameters(p).catch(()=>{});}
+    if(c.since&&pc.connectionState==='connected'){const t=Math.floor((Date.now()-c.since)/1000),el=document.querySelector('#callScreen .call-st');c.status=`${Math.floor(t/60)}:${String(t%60).padStart(2,'0')}${bad?' · слабая сеть':''}`;if(el)el.textContent=c.status;}
+  },1000);
+}
+const _sdp=d=>({type:d.type,sdp:d.sdp.replace('useinbandfec=1','useinbandfec=1;usedtx=1')});
+async function _callOffer(c,restart){
+  const d=_sdp(await c.pc.createOffer({iceRestart:!!restart}));await c.pc.setLocalDescription(d);await _callSig(c,restart?'reoffer':'offer',{sdp:d,ts:Date.now()});
+}
+async function _callAnswer(c,sdp){
+  await c.pc.setRemoteDescription(sdp);for(const x of c.q.splice(0))await c.pc.addIceCandidate(x).catch(()=>{});
+  const d=_sdp(await c.pc.createAnswer());await c.pc.setLocalDescription(d);await _callSig(c,'answer',{sdp:d});_armRelay(c,7000);
+}
+async function startCall(){
+  const peer=activePid;if(CALL||!peer||peer===MY_ID||String(peer).startsWith('group:'))return;
+  if(!wsUp){toast('Нет связи с сервером','err');return;}
+  if(isContactBlocked(peer)){toast('Контакт заблокирован','warn');return;}
+  if(!(await getKey(peer))){toast('Сначала обменяйтесь сообщениями','warn');return;}
+  const c=CALL={id:'call_'+uid(),peer,outgoing:true,q:[],status:'Вызов…',actx:new AudioContext()};_callUI();
+  c.noAnswer=setTimeout(()=>{toast('Нет ответа');endCall(true);},45000);
+  try{await _callPeer(c);await _callOffer(c);}catch(e){console.warn('call',e);if(CALL===c){toast('Не удалось позвонить: проверьте доступ к микрофону','err');endCall(true);}}
+}
+async function acceptCall(){
+  const c=CALL;if(!c||c.accepted)return;c.accepted=true;c.actx=new AudioContext();_callQuiet(c);clearTimeout(c.noAnswer);_callUI('Соединение…');
+  try{await _callPeer(c);await _callAnswer(c,c.offer);}catch(e){console.warn('call',e);if(CALL===c){toast('Нет доступа к микрофону','err');endCall(true);}}
+}
+function endCall(notify){
+  const c=CALL;if(!c)return;CALL=null;_callDone.add(c.id);_callQuiet(c);
+  clearTimeout(c.fail);clearTimeout(c.noAnswer);clearInterval(c.retry);clearInterval(c.stats);
+  c.stream?.getTracks().forEach(t=>t.stop());c.pc?.close();if(c.audio)c.audio.srcObject=null;
+  c.node?.disconnect();c.actx?.close().catch(()=>{});clearTimeout(c.relayT);
+  $('callScreen')?.remove();if(notify)_callSig(c,'end').catch(()=>{});
+}
+let _callChain=Promise.resolve();
+function onCallSignal(m){_callChain=_callChain.then(()=>_onCall(m)).catch(e=>console.warn('call signal',e));}
+async function _onCall(m){
+  const peer=m.from,key=await getKey(peer);if(!key||_callDone.has(m.callId)||isContactBlocked(peer))return;
+  const d=JSON.parse(DEC.decode(await decData(base64ToArrayBuffer(m.payload),key)));
+  if(m.kind==='offer'&&!CALL){
+    const c=CALL={id:m.callId,peer,q:[],offer:d.sdp,status:'Входящий звонок'};_callUI();_callRing(c);
+    c.noAnswer=setTimeout(()=>endCall(false),45000);return;
+  }
+  const c=CALL;
+  if(!c||c.id!==m.callId){
+    if(m.kind==='offer')await _callSig({id:m.callId,peer},'end',{busy:true});
+    else if(m.kind==='end')_callDone.add(m.callId);
+    return;
+  }
+  if(peer!==c.peer)return;
+  if(m.kind==='relay'){await _relayStart(c,false);return;}
+  if(c.relay&&m.kind!=='end')return;
+  if(m.kind==='offer'){if(!c.pc)c.offer=d.sdp;}
+  else if(m.kind==='reoffer'){if(c.pc)await _callAnswer(c,d.sdp);else c.offer=d.sdp;}
+  else if(m.kind==='answer'&&c.pc?.signalingState==='have-local-offer'){
+    clearTimeout(c.noAnswer);_armRelay(c,7000);await c.pc.setRemoteDescription(d.sdp);for(const x of c.q.splice(0))await c.pc.addIceCandidate(x).catch(()=>{});
+  }else if(m.kind==='ice'){if(c.pc?.remoteDescription)await c.pc.addIceCandidate(d.c).catch(()=>{});else c.q.push(d.c);}
+  else if(m.kind==='restart'&&c.outgoing)await _callOffer(c,true);
+  else if(m.kind==='end'){toast(d.busy?'Абонент занят':'Звонок завершён');endCall(false);}
+}
+window.openChatById=(o=>async pid=>{
+  await o(pid);
+  const group=String(pid).startsWith('group:');
+  $('callBtn').hidden=group||pid===MY_ID;$('hdrMenu').classList.toggle('is-group',group);
+})(window.openChatById);
+let _iceAsked=false;
+setInterval(()=>{if(wsUp&&!_iceAsked){wsSend({type:'call-config'});_iceAsked=true;}},1000);
+
+// ── Запасной путь: голос через наш сервер (если прямое соединение не вышло) ──
+const _IMA=[7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
+function _imaStep(st,n){
+  const s=_IMA[st.i];let d=s>>3;if(n&4)d+=s;if(n&2)d+=s>>1;if(n&1)d+=s>>2;
+  st.p=Math.max(-32768,Math.min(32767,st.p+(n&8?-d:d)));
+  st.i=Math.max(0,Math.min(88,st.i+[-1,-1,-1,-1,2,4,6,8][n&7]));
+}
+function _imaEncode(pcm,st){
+  const out=new Uint8Array(4+(pcm.length>>1)),v=new DataView(out.buffer);v.setInt16(0,st.p);out[2]=st.i;
+  for(let k=0;k<(pcm.length&~1);k++){
+    let diff=pcm[k]-st.p,n=0,s=_IMA[st.i];if(diff<0){n=8;diff=-diff;}
+    if(diff>=s){n|=4;diff-=s;}if(diff>=s>>1){n|=2;diff-=s>>1;}if(diff>=s>>2)n|=1;
+    _imaStep(st,n);out[4+(k>>1)]|=k&1?n<<4:n;
+  }
+  return out;
+}
+function _imaDecode(b){
+  const st={p:new DataView(b.buffer,b.byteOffset).getInt16(0),i:Math.min(88,b[2])},out=new Float32Array((b.length-4)*2);
+  for(let k=0;k<out.length;k++){_imaStep(st,(b[4+(k>>1)]>>(k&1?4:0))&15);out[k]=st.p/32768;}
+  return out;
+}
+function _armRelay(c,ms){if(!c.relay&&!c.relayT)c.relayT=setTimeout(()=>_relayStart(c,true),ms);}
+async function _relayStart(c,tell){
+  if(CALL!==c||c.relay||!c.stream)return;
+  c.relay=true;clearTimeout(c.noAnswer);clearTimeout(c.relayT);clearInterval(c.retry);clearInterval(c.stats);
+  if(tell)_callSig(c,'relay').catch(()=>{});
+  c.pc?.close();if(c.audio)c.audio.srcObject=null;
+  const key=await getKey(c.peer),ctx=c.actx;if(CALL!==c||!key||!ctx)return;
+  ctx.resume();
+  const src=ctx.createMediaStreamSource(c.stream),node=c.node=ctx.createScriptProcessor(4096,1,1),st={p:0,i:0};
+  let quietSent=0;c.last=Date.now();c.next=0;
+  node.onaudioprocess=async e=>{
+    e.outputBuffer.getChannelData(0).fill(0);
+    if(CALL!==c||!wsUp)return;
+    const busy=(ws?.bufferedAmount||0);if(busy>40000)return; // сеть не успевает — пропускаем, чтобы не копить задержку
+    c.slow=busy>6000||(c.slow&&busy>0);
+    const rate=c.slow?8000:16000,x=e.inputBuffer.getChannelData(0),r=ctx.sampleRate/rate,pcm=new Int16Array(Math.floor(x.length/r));
+    let sum=0;
+    for(let k=0;k<pcm.length;k++){const a=Math.floor(k*r),b=Math.floor((k+1)*r);let v=0;for(let j=a;j<b;j++)v+=x[j];v/=b-a;sum+=v*v;pcm[k]=Math.max(-1,Math.min(1,v))*32767;}
+    const silent=c.muted||Math.sqrt(sum/pcm.length)<.006;
+    if(silent&&Date.now()-quietSent<2000)return;
+    if(silent)quietSent=Date.now();
+    const body=silent?new Uint8Array(0):_imaEncode(pcm,st),pkt=new Uint8Array(body.length+1);pkt[0]=rate/1000;pkt.set(body,1);
+    const msg={type:'call-audio',target:c.peer,callId:c.id,payload:payloadToB64(await encData(pkt,key))};
+    if(ws?.readyState===WebSocket.OPEN)ws.send(encodeMessage(msg)); // мимо общей очереди, чтобы не копить задержку
+  };
+  src.connect(node);node.connect(ctx.destination);
+  c.since=c.since||Date.now();
+  c.stats=setInterval(()=>{
+    if(Date.now()-c.last>45000){endCall(true);return;}
+    const t=Math.floor((Date.now()-c.since)/1000),lag=Date.now()-c.last>5000;
+    c.status=lag?'Переподключение…':`${Math.floor(t/60)}:${String(t%60).padStart(2,'0')} · через сервер`;
+    const el=document.querySelector('#callScreen .call-st');if(el)el.textContent=c.status;
+  },1000);
+}
+let _audioChain=Promise.resolve();
+function onCallAudio(m){
+  _audioChain=_audioChain.then(async()=>{
+    const c=CALL;if(!c||c.id!==m.callId||m.from!==c.peer||!c.relay||!c.node)return;
+    const b=new Uint8Array(await decData(base64ToArrayBuffer(m.payload),await getKey(c.peer)));
+    c.last=Date.now();if(b.length<6)return;
+    const pcm=_imaDecode(b.slice(1)),ctx=c.actx,buf=ctx.createBuffer(1,pcm.length,b[0]*1000);buf.getChannelData(0).set(pcm);
+    const now=ctx.currentTime;if(c.next<now)c.next=now+.15;else if(c.next>now+.8)return;
+    const s=ctx.createBufferSource();s.buffer=buf;s.connect(ctx.destination);s.start(c.next);c.next+=buf.duration;
+  }).catch(e=>console.warn('call audio',e));
+}
