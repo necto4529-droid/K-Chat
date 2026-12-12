@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=5.7.0" defer></script>
+  <script src="js/script.js?v=5.7.1" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -277,7 +277,7 @@
     <div id="groupInviteControls"><div class="section-label">Ссылка-приглашение</div><div class="gl-row"><input class="input" id="groupLinkInput" readonly placeholder="Получаем ссылку…"><button class="gl-copy" onclick="copyGroupLink()">Копировать</button></div><button class="gl-reset" id="groupLinkResetBtn" onclick="resetGroupLink()">Сбросить ссылку</button></div>
     <div id="groupMembersList" class="group-members-list"></div>
     <button class="btn btn-ghost" id="groupLeaveBtn" onclick="leaveGroup()" style="display:none">Покинуть группу</button>
-    <button class="gl-reset danger" id="groupDeleteBtn" onclick="_groupByPid(activePid).then(g=>g&&_showGroupDeleteChoices(g))">Удалить группу</button>
+    <button class="gl-reset danger" id="groupDeleteBtn" onclick="deleteGroupFromProfile()">Удалить группу</button>
   </div>
 </div>
 <div class="modal-overlay" id="groupJoinModal" onclick="closeGroupJoinOverlay(event)">
