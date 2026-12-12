@@ -2027,7 +2027,8 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 .group-pick-row input{width:18px;height:18px;accent-color:var(--g)}
 
 /* Группы: имя отправителя и профиль группы */
-.bubble>.grp-sender{padding:4px 12px 2px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bubble>.grp-sender{display:block;width:100%;align-self:flex-start;text-align:left;padding:0;margin:0 0 2px}
+.bubble>.grp-sender.on-media{box-sizing:border-box;padding:4px 12px 2px}
 #groupAvatarPreview{width:96px;height:96px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;margin:0 auto;font-size:44px}
 #groupAvatarPreview img,.gm-av img{width:100%;height:100%;object-fit:cover}
 #groupProfileModal .modal{max-height:90vh;overflow-y:auto}
@@ -2074,3 +2075,7 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 .gl-reset.danger{display:block;width:100%;color:var(--err);padding:14px}
 .gl-reset.danger[hidden]{display:none}
 #confirmOverlay{z-index:10001}
+
+.del-dialog{z-index:10002}
+.del-dialog .btn{width:100%;margin-top:8px}
+.del-dialog .del-all{color:#fff;background:var(--err)}
