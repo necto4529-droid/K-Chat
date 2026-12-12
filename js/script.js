@@ -3564,6 +3564,7 @@ async function handleEnvelope(from,env){
     }
   }else if(env.type==='pin-msg'){
     await handleInPinMsg(from,env);
+  }else if(env.type==='fwd'){_markFwd(env.ids);
   }else if(env.type==='autodel-set'){
     await handleInAutoDelSet(from,env);
   }
@@ -5406,6 +5407,46 @@ window.closeShareScreen=function(){
 
 let activePid='',renderedCount=0;
 let _openingToken=0;
+function _markFwd(ids=[]){
+  const set=new Set(lsGet('bc_fwd_ids',[]));ids.forEach(x=>set.add(x));lsSet('bc_fwd_ids',[...set].slice(-3000));
+  document.querySelectorAll('.msg-row').forEach(row=>{if(ids.includes(row.dataset.msgid))_fwdLabel(row);});
+}
+function _fwdLabel(row){
+  const b=row.querySelector('.bubble');if(!b||b.querySelector('.fwd-label'))return;
+  const n=document.createElement('div');n.className='fwd-label';n.textContent='↪ Переслано';b.prepend(n);
+}
+buildRow=(orig=>(...a)=>{const row=orig(...a);if(row&&(a[0].forwarded||lsGet('bc_fwd_ids',[]).includes(a[0].id)))_fwdLabel(row);return row;})(buildRow);
+async function openForward(msgId){
+  const src=activePid,m=(await loadMsgs(src)).find(x=>x.id===msgId);if(!m)return;
+  const chats=await loadChats();let target='';
+  const o=document.createElement('div');o.className='modal-overlay page open';o.id='forwardPage';
+  o.innerHTML=`<div class="modal"><div class="profile-topbar"><button class="back-btn">‹</button><div class="bar-title">Переслать</div></div>${chats.map(c=>`<button class="fw-row" data-pid="${esc(c.peerId)}"><span class="gm-av">${avatarMarkup(c.avatar||'👤')}</span><span class="fw-name">${esc(c.peerName||c.peerId)}</span><i></i></button>`).join('')}<button class="btn fw-send" hidden>Отправить</button></div>`;
+  const send=o.querySelector('.fw-send');
+  o.querySelector('.back-btn').onclick=()=>o.remove();
+  o.querySelectorAll('.fw-row').forEach(b=>b.onclick=()=>{target=b.dataset.pid;o.querySelectorAll('.fw-row').forEach(x=>x.classList.toggle('sel',x===b));send.hidden=false;});
+  send.onclick=async()=>{send.disabled=true;try{await _forwardTo(src,target,m);o.remove();}catch(e){console.warn('forward',e);toast('Не удалось переслать','err');send.disabled=false;}};
+  document.body.appendChild(o);
+}
+async function _forwardTo(src,target,m){
+  const bin=async(x)=>x?.data?.startsWith('data:')?new Blob([base64ToArrayBuffer(x.data.split(',')[1])],{type:x.type||''}):x?.blobId?await _blobFromId(x.blobId):null;
+  const part=m.voice||m.media||m.file,blob=part?await bin(part):null;
+  if(part&&!blob){toast('Сначала скачайте файл','warn');throw new Error('not-downloaded');}
+  const data=blob&&(m.voice||m.media)?await new Promise(ok=>{const f=new FileReader();f.onload=()=>ok(f.result);f.readAsDataURL(blob);}):'';
+  await openChatById(target);
+  const before=new Set((await loadMsgs(target)).map(x=>x.id));
+  replyTo=null;
+  if(m.voice)await sendVoiceMessage(data,m.voiceDuration||m.voice.duration||0,m.voice.waveform||m.waveform||[]);
+  else if(m.media)await sendSingleMsg(m.caption||'',{isMedia:true,type:blob.type||m.media.type,data,size:blob.size,name:m.name||'photo'});
+  else if(m.file)await sendSingleMsg('',{blob,name:m.file.name,type:m.file.type,size:blob.size});
+  else if(m.sticker)await sendSticker(m.sticker);
+  else await sendSingleMsg(m.text);
+  const ids=(await loadMsgs(target)).filter(x=>!before.has(x.id)&&x.type==='sent').map(x=>x.id);
+  if(!ids.length||target===MY_ID){_markFwd(ids);return;}
+  _markFwd(ids);
+  if(await _groupCtl(target,{type:'fwd',ids}))return;
+  const key=keyCache[target]||await loadPersistedKey(target);
+  if(key&&wsUp)wsSend({type:'send-msg',target,msgId:uid(),payload:payloadToB64(await encData(ENC.encode(JSON.stringify({type:'fwd',ids,ts:Date.now()})),key)),silentPush:true});
+}
 window.openChatById=async function(pid){
   // ВАЖНО: сначала готовим данные и разметку, и только потом запускаем
   // анимацию перехода. Раньше экран уезжал, а затем главный поток блокировался
@@ -8255,7 +8296,7 @@ function showCtx(m,anchor,tx,ty){
   }
   if(m.text)add('<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\" /> <path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\" /> </svg>','Копировать',()=>{closeAll();copyToClipboard(m.text).then(()=>toast('Скопировано ✓'));});
   add('<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M21.801 10A10 10 0 1 1 17 3.335\" /> <path d=\"m9 11 3 3L22 4\" /> </svg>','Выбрать',()=>{closeAll();enterSelectionMode(m.id);});
-  add('<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /> </svg>','В Избранное',()=>{closeAll();forwardToFavorites(m.id);});
+  if(!m.videoNote&&!/^video/.test(m.media?.type||m.file?.type||''))add('<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /> </svg>','Переслать',()=>{closeAll();openForward(m.id);});
   if(m.type==='sent'&&!m.media&&!m.voice&&!m.file&&!m.fileAvailable)add('<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> <path d=\"m15 5 4 4\" /> </svg>','Редактировать',()=>{closeAll();startEdit(m.id);});
   if(m.type==='sent'||activePid===MY_ID){const d=document.createElement('div');d.className='ctx-divider';menu.appendChild(d);add('<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg>','Удалить',()=>{closeAll();deleteMsg(m.id);},true);}
   document.body.appendChild(menu);_ctx=menu;
@@ -11676,7 +11717,8 @@ async function _groupReceive(msg,eventId){
   _setGroupActivity(g.groupId,from,null);
   if(env.kind==='ctl'){
     const c=env.ctl||{},gid=g.groupId,gp=_groupPid(gid);
-    if(c.type==='reaction')await handleInReaction(gid,c.msgId,c.emoji,from,c.on);
+    if(c.type==='fwd')_markFwd(c.ids);
+    else if(c.type==='reaction')await handleInReaction(gid,c.msgId,c.emoji,from,c.on);
     else if(c.type==='edit'){if((await loadMsgs(gid)).some(m=>m.id===c.msgId&&m.senderId===from))await handleInEdit(gid,c.msgId,c.newText,c.ts);}
     else if(c.type==='pin-msg')await handleInPinMsg(gp,c);
     else if(c.type==='autodel-set'&&_groupCanAdmin(g,from))await handleInAutoDelSet(gp,{...c,setBy:from});
@@ -11689,6 +11731,12 @@ async function _groupReceive(msg,eventId){
   }
   const existing=(await loadMsgs(g.groupId)).find(x=>x.id===id);
   if(existing&&env.replyTo)existing.replyTo=env.replyTo;
+  if(existing&&!existing._counted&&existing.type!=='sent'){
+    existing._counted=true;await upsertMsg(g.groupId,existing);
+    const gp=_groupPid(g.groupId),c=(await loadChats()).find(x=>x.peerId===gp),seen=activePid===gp&&currentScreen==='scr-chat';
+    const label={voice:'Голосовое',media:'Фото',videoNote:'Видеосообщение'}[env.kind]||env.name||env.text||'Файл';
+    await updateChat(gp,{lastMsg:String(label).slice(0,28),lastMsgTime:Date.now(),unread:seen?0:((c&&c.unread)||0)+1});renderChatList();
+  }
   if(existing){
     // file-available может быть раньше group-msg. Не выбрасываем env:
     // дополняем placeholder всеми E2EE-метаданными, включая album-поля.
@@ -11702,7 +11750,7 @@ async function _groupReceive(msg,eventId){
     return;
   }
   const ts=Number(env.ts)||Date.now();
-  const m={id,text:String(env.text||env.caption||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,replyTo:env.replyTo||null,delivered:true,sticker:env.sticker,kind:env.kind||'text',caption:env.caption||'',name:env.name||'',mime:env.mime||'',size:env.size||0,duration:env.duration||0,waveform:env.waveform||[],albumId:env.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:null,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:null};
+  const m={id,_counted:true,text:String(env.text||env.caption||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,replyTo:env.replyTo||null,delivered:true,sticker:env.sticker,kind:env.kind||'text',caption:env.caption||'',name:env.name||'',mime:env.mime||'',size:env.size||0,duration:env.duration||0,waveform:env.waveform||[],albumId:env.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:null,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:null};
   if(env.kind==='media'&&!env.fileId&&env.media)m.media=env.media;
   if(env.fileId){m.groupFileId=env.fileId;_groupAttachFile(m,g.groupId,{name:m.name,size:m.size,mime:m.mime,totalChunks:env.totalChunks});}
   await upsertMsg(g.groupId,m);
@@ -12248,7 +12296,7 @@ HTMLMediaElement.prototype.play=function(){
     if(this===PM.audio){GP.a=null;GP.key=null;}
     else if(this.tagName==='AUDIO'&&(this._gp||GP.pending)){
       this._gp=this._gp||GP.pending;GP.pending=null;GP.a=this;GP.key=this._gp.key;this.playbackRate=GP.rate;
-      if(!this._gpBound){this._gpBound=true;for(const ev of ['play','pause','ended','timeupdate'])this.addEventListener(ev,()=>gpUpdate());}
+      if(!this._gpBound){this._gpBound=true;this.addEventListener('ended',()=>_gpAutoNext(this));for(const ev of ['play','pause','ended','timeupdate'])this.addEventListener(ev,()=>gpUpdate());}
     }
   }
   return _pmOrigPlay.apply(this,arguments);
@@ -12448,10 +12496,26 @@ function gpUpdate(){
   }
 }
 function _pmFloatUpdate(){gpUpdate();}
+async function _gpAutoNext(a){
+  if(GP.a!==a)return;
+  const {pid,key}=a._gp,list=await loadMsgs(pid);
+  const keyOf=m=>m.voice?m.id:(m.file&&/^audio\/|\.(mp3|m4a|aac|ogg|opus|wav|flac)$/i.test((m.file.type||'')+'|'+m.file.name)||/^audio\//.test(m.file?.type||''))?(m.file.blobId||m.file.name):null;
+  const i=list.findIndex(m=>keyOf(m)===key);if(i<0)return;
+  const n=list.slice(i+1).find(m=>keyOf(m)&&(m.voice?(m.voice.blobId||m.voice.data):(m.file.blobId||m.file.data)));if(!n)return;
+  const k=keyOf(n);let el=_gpNodes.get(k);
+  if(!el){
+    GP.nextPid=pid;const sent=n.type==='sent';
+    el=n.voice?buildVoiceBubble(activePid===pid?n:{...n,voiceListened:true},sent):buildAudioPlayer(n.file,sent,document.createElement('span'));
+    GP.nextPid=null;
+  }
+  const btn=el.querySelector('button');if(!btn)return;
+  btn.click();
+  setTimeout(()=>{if(GP.key!==k)btn.click();},600);
+}
 // Пузырь играющего сообщения переиспользуется после перерисовки чата.
 function _gpNode(key,title,build){
   if(GP.a&&GP.key===key&&_gpNodes.has(key))return _gpNodes.get(key);
-  const el=build(),pid=activePid;
+  const el=build(),pid=GP.nextPid||activePid;
   el.addEventListener('click',()=>{GP.pending={key,pid,title:title()};setTimeout(()=>{GP.pending=null;},4000);},true);
   _gpNodes.set(key,el);return el;
 }
