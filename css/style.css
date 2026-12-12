@@ -2202,3 +2202,19 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 .fw-row.sel i{background:var(--g);border-color:var(--g)}
 .page .fw-send{position:sticky;bottom:8px}
 .fw-send[hidden]{display:none}
+
+/* Меню шапки и звонки */
+#hdrMenu.is-group #blockContactBtn,#callBtn[hidden]{display:none!important}
+#blockContactBtn span{display:none}
+#blockContactBtn::after{content:'Заблокировать';font-size:14px}
+#blockContactBtn.block-active::after{content:'Разблокировать'}
+#callBtn{color:var(--g);cursor:pointer}
+#callScreen{position:fixed;inset:0;z-index:20000;display:flex;flex-direction:column;align-items:center;background:var(--bg);color:var(--text);padding:calc(70px + env(safe-area-inset-top,0px)) 20px calc(40px + env(safe-area-inset-bottom,0px))}
+.call-av{width:130px;height:130px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:60px;background:var(--g-20)}
+.call-av img{width:100%;height:100%;object-fit:cover}
+.call-name{margin-top:18px;font-size:24px;font-weight:700;text-align:center}
+.call-st{margin-top:6px;color:var(--muted)}
+.call-btns{margin-top:auto;display:flex;gap:16px}
+.call-btns button{min-width:130px;padding:16px;border-radius:30px;border:1px solid var(--border);background:var(--g-10);color:var(--text);font:inherit}
+.call-btns .ok{background:var(--g);color:#06120c}
+.call-btns .no{background:var(--err);color:#fff}
