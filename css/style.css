@@ -2025,3 +2025,16 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 .group-picker{display:flex;flex-direction:column;gap:4px;max-height:26vh;overflow:auto;margin:6px 0 10px}
 .group-pick-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--panel);cursor:pointer;font-size:14px}
 .group-pick-row input{width:18px;height:18px;accent-color:var(--g)}
+
+/* Группы: имя отправителя и профиль группы */
+.bubble>.grp-sender{padding:4px 12px 2px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#groupAvatarPreview{width:96px;height:96px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;margin:0 auto;font-size:44px}
+#groupAvatarPreview img,.gm-av img{width:100%;height:100%;object-fit:cover}
+#groupProfileModal .modal{max-height:90vh;overflow-y:auto}
+.gm-card,#groupInviteControls{background:rgba(127,127,127,.1);border-radius:16px;padding:12px;margin:10px 0}
+.gm-card .group-member-row{display:flex;align-items:center;gap:12px;padding:8px 0;border:0}
+.gm-av{width:44px;height:44px;flex:none;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:24px}
+.gm-card .member-main{flex:1;min-width:0;text-align:left}
+.gm-name,.gm-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gm-sub{font-size:13px;color:var(--muted)}.gm-sub.on{color:var(--g)}
+#groupInviteControls .btn{margin-top:8px}
