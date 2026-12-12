@@ -7,7 +7,7 @@
   <script src="https://cdn.jsdelivr.net/npm/argon2-browser@1.18.0/dist/argon2-bundled.min.js"></script>
   <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=4.1.4">
+  <link rel="stylesheet" href="css/style.css?v=4.1.5">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#101319">
   <meta name="mobile-web-app-capable" content="yes">
@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=4.8.0" defer></script>
+  <script src="js/script.js?v=4.9.0" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -261,19 +261,19 @@
     <button class="btn btn-ghost" onclick="closeGroupModal()">Отмена</button>
   </div>
 </div>
-<div class="modal-overlay" id="groupProfileModal" onclick="closeGroupProfileOverlay(event)">
-  <div class="modal"><div class="modal-handle"></div><div class="modal-title" id="groupProfileTitle">Группа</div>
+<div class="modal-overlay page" id="groupProfileModal" onclick="closeGroupProfileOverlay(event)">
+  <div class="modal"><div class="profile-topbar"><button class="back-btn" onclick="closeGroupProfile()">‹</button><div class="bar-title">Группа</div><button class="gl-reset top-edit" id="groupEditBtn" onclick="groupEditBox.hidden=!groupEditBox.hidden">Изменить</button></div>
     <div class="group-avatar-editor">
       <label class="group-avatar-picker" for="groupAvatarInput"><span id="groupAvatarPreview">👥</span><small>Изменить аватар</small></label>
       <input type="file" id="groupAvatarInput" accept="image/*" style="display:none" onchange="handleGroupAvatarSelect(event)">
     </div>
+    <div class="up-name" id="groupProfileTitle"></div><div class="gm-sub" id="groupCount"></div>
     <div id="groupAbout" class="up-about" hidden></div>
-    <button class="gl-reset" id="groupEditBtn" onclick="groupEditBox.hidden=!groupEditBox.hidden">Изменить название и описание</button>
     <div id="groupEditBox" class="gm-card" hidden><input class="input" id="groupEditName" maxlength="200" placeholder="Название"><textarea class="input" id="groupEditAbout" maxlength="300" rows="3" placeholder="Описание группы"></textarea><button class="btn" onclick="saveGroupInfo()">Сохранить</button></div>
-    <div id="groupMembersList" class="group-members-list"></div>
     <div id="groupInviteControls"><div class="section-label">Ссылка-приглашение</div><div class="gl-row"><input class="input" id="groupLinkInput" readonly placeholder="Получаем ссылку…"><button class="gl-copy" onclick="copyGroupLink()">Копировать</button></div><button class="gl-reset" id="groupLinkResetBtn" onclick="resetGroupLink()">Сбросить ссылку</button></div>
+    <div id="groupMembersList" class="group-members-list"></div>
     <button class="btn btn-ghost" id="groupLeaveBtn" onclick="leaveGroup()" style="display:none">Покинуть группу</button>
-    <button class="btn btn-ghost" onclick="closeGroupProfile()">Закрыть</button>
+    <button class="gl-reset danger" id="groupDeleteBtn" onclick="_groupByPid(activePid).then(g=>g&&_showGroupDeleteChoices(g))">Удалить группу</button>
   </div>
 </div>
 <div class="modal-overlay" id="groupJoinModal" onclick="closeGroupJoinOverlay(event)">
