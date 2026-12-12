@@ -2283,7 +2283,10 @@ function _openDownloadWindow(fileId,fromIndex,groupId){
       if(_dlWindows.get(fileId)===w){_dlWindows.delete(fileId);resolve({timeout:true,chunks:w.chunks});}
     },20000);
     _dlWindows.set(fileId,w);
-    try{wsSend(groupId?{type:'group-fetch-file',groupId,fileId,fromIndex,limit:DL_WINDOW}:{type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW});}
+    // Группа остаётся отдельным режимом доступа, но получает тот же формат
+    // file-data-header/chunk/end, что и личный чат. Старые group-fetch-file
+    // события продолжают обрабатываться ниже для совместимости с очередями.
+    try{wsSend({type:'fetch-file',fileId,fromIndex,limit:DL_WINDOW,...(groupId?{groupId}:{})});}
     catch(e){clearTimeout(w.timer);_dlWindows.delete(fileId);resolve({timeout:true,chunks:[]});}
   });
 }
