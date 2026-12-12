@@ -939,7 +939,10 @@ function _queueProfileSync(pid){
 // от устаревших данных, а сервер не видит содержимое профиля.
 async function _syncProfilesAfterConnect(){
   if(!wsUp)return;
-  const ids=[...new Set(loadContacts().map(c=>c?.id).filter(id=>id&&id!==MY_ID).concat(activePid&&activePid!==MY_ID?[activePid]:[]))];
+  // Группы не являются личными контактами: для них нет public key и
+  // profile-update/send-msg канала. Групповой ключ и служебные события идут
+  // только через отдельный group-* протокол.
+  const ids=[...new Set(loadContacts().map(c=>c?.id).filter(id=>id&&id!==MY_ID).concat(activePid&&activePid!==MY_ID&&!String(activePid).startsWith('group:')?[activePid]:[]))];
   for(const pid of ids){
     if(!wsUp)break;
     // Сначала durable-запись, затем обычный drain. Даже если WS оборвётся
@@ -989,6 +992,7 @@ async function warmAllChatKeys(){
   const chats=await loadChats();
   for(const chat of chats){
     if(chat.peerId===MY_ID)continue;
+    if(chat.isGroup||String(chat.peerId||'').startsWith('group:'))continue;
     await getKey(chat.peerId).catch(()=>{});
   }
 }
@@ -3301,6 +3305,7 @@ async function handleEnvelope(from,env){
   if(env?.type==='group-key'){
     const g=await _groupByPid(_groupPid(env.groupId));
     if(g&&env.groupKey){
+      wsAudit('group_key_received',{groupId:g.groupId,groupEpoch:Number(env.groupEpoch)||1,groupKeyVersion:Number(env.groupKeyVersion)||1});
       g.groupKey=String(env.groupKey);g.groupEpoch=Number(env.groupEpoch)||g.groupEpoch||1;
       g.groupKeyVersion=Number(env.groupKeyVersion)||g.groupKeyVersion||1;
       await _groupPut(g);await _groupEnsureChat(g);await _groupFlushPending(g.groupId);
@@ -3526,12 +3531,17 @@ async function _drainAllPendingOnReconnect(){
   const chats = await loadChats();
   for(const chat of chats){
     if(chat.peerId===MY_ID) continue;
+    // Групповые сообщения не лежат в bc_pending_<peerId> и не используют
+    // личный public-key/getKey pipeline.
+    if(chat.isGroup||String(chat.peerId||'').startsWith('group:')) continue;
     // Drain bc_pending_ если ключ уже в кэше или в localStorage
     const key = await getKey(chat.peerId).catch(()=>null);
     if(key){
       await drainPending(chat.peerId, key).catch(()=>{});
     }
   }
+  // Отдельно возобновляем groupPending после восстановления group-list/key.
+  await _groupFlushPending().catch(()=>{});
 }
 
 // Отправляем собеседнику зашифрованный read-receipt
@@ -4133,7 +4143,7 @@ function openProfileModal(){
       _refreshProfileSettingsCard();renderChatList();modal.classList.remove('open');toast('Профиль сохранён ✓');
       // Синхронизируем не только существующие чаты, но и контакты без истории.
       // Иначе профиль ждал бы следующего обычного сообщения.
-      const profilePeers=[...new Set(chats.map(c=>c.peerId).concat(loadContacts().map(c=>c.id)))];
+      const profilePeers=[...new Set(chats.filter(c=>!c.isGroup&&!String(c.peerId||'').startsWith('group:')).map(c=>c.peerId).concat(loadContacts().map(c=>c.id)))];
       for(const pid of profilePeers){
         if(pid===MY_ID)continue;
         lsSet(`bc_profile_sent_${pid}`,false);
@@ -11460,11 +11470,17 @@ async function _groupOnRegistered(){
     const all=await _groups();
     for(const g of all){
       if(g.groupOwner===MY_ID&&!g.serverSynced)_groupSyncCreate(g);
-      else if(!g.groupKey&&_groupMember(g,MY_ID)&&wsUp)wsSend({type:'group-key-request',groupId:g.groupId});
+      // После повторного входа передаём актуальный ключ участнику ещё раз.
+      // Это не меняет E2EE, а устраняет тихое зависание очереди при старом
+      // или потерянном локальном ключе на втором браузере.
+      else if(g.groupOwner!==MY_ID&&_groupMember(g,MY_ID)&&wsUp){
+        wsSend({type:'group-key-request',groupId:g.groupId});
+        wsAudit('group_key_requested',{groupId:g.groupId,hasLocalKey:!!g.groupKey});
+      }
     }
     if(wsUp)wsSend({type:'group-list'});
     if(_pendingGroupInvite&&!_pendingGroupInvite.previewed&&wsUp){_pendingGroupInvite.previewed=true;wsSend({type:'group-invite-preview',token:_pendingGroupInvite.token});}
-    _groupFlushPending();
+    await _groupFlushPending();
   }catch(e){console.warn('[groups] onRegistered',e);}
 }
 
@@ -11486,7 +11502,8 @@ async function _groupFlushPending(onlyGroupId){
   const all=await _groups();
   for(const g of all){
     if(onlyGroupId&&g.groupId!==onlyGroupId)continue;
-    if(!g.groupKey||!_groupMember(g,MY_ID))continue;
+    if(!g.groupKey){wsAudit('group_pending_waiting_key',{groupId:g.groupId});continue;}
+    if(!_groupMember(g,MY_ID)){wsAudit('group_pending_not_member',{groupId:g.groupId});continue;}
     if(g.groupOwner===MY_ID&&!g.serverSynced){_groupSyncCreate(g);continue;}
     const msgs=(await loadMsgs(g.groupId)).filter(m=>m.type==='sent'&&m.groupPending);
     if(!msgs.length)continue;
@@ -11494,7 +11511,10 @@ async function _groupFlushPending(onlyGroupId){
     for(const m of msgs){
       const last=_groupInflight.get(m.id)||0;
       if(_groupUploading.has(m.id)||Date.now()-last<8000)continue;
-      try{await _groupQueueMessage(g,m,null);}catch(e){console.warn('[groups] encrypt failed',e);}
+      try{
+        wsAudit('group_send_attempt',{groupId:g.groupId,msgId:m.id,hasKey:true});
+        await _groupQueueMessage(g,m,null);
+      }catch(e){console.warn('[groups] encrypt failed',e);wsAudit('group_send_failed',{groupId:g.groupId,msgId:m.id,error:String(e)});}
     }
   }
 }
@@ -11516,6 +11536,17 @@ async function _groupMarkSent(groupId,msgId,ok){
         if(!updated.delivered)_applyTicks(document.querySelector(`.msg-row[data-msgid="${msgId}"]`),'single');
       }
     }
+  }
+}
+async function _groupMarkRejected(groupId,msgId){
+  const msgs=await loadMsgs(groupId);
+  const m=msgs.find(x=>x.id===msgId);
+  if(!m||!m.groupPending)return;
+  const failed={...m,groupPending:false,_pending:false,uploading:false,sendState:'failed'};
+  await upsertMsg(groupId,failed);
+  if(activePid===_groupPid(groupId)){
+    if(failed.albumId&&failed.media)scheduleAlbumRender(_groupPid(groupId));
+    else appendOrReloadMsg(_groupPid(groupId),failed);
   }
 }
 async function _groupMarkDelivered(groupId,msgId){
@@ -11621,7 +11652,7 @@ async function _onGroupServerMsg(msg,eventId){
         _groupApplyServer(g,sg,msg.members);
         await _groupPut(g);await _groupEnsureChat(g);
         _pendingJoin=null;closeGroupJoin();
-        if(!g.groupKey)wsSend({type:'group-key-request',groupId:g.groupId});
+        if(!g.groupKey){wsSend({type:'group-key-request',groupId:g.groupId});wsAudit('group_key_requested',{groupId:g.groupId,hasLocalKey:false,reason:'joined'});}
         await renderChatList();
         await openChatById(_groupPid(g.groupId));
         toast(msg.already?'Вы уже в этой группе':'Вы вступили в группу ✓');
@@ -11639,6 +11670,7 @@ async function _onGroupServerMsg(msg,eventId){
           if(!g)continue;
           g.serverSynced=true;_groupApplyServer(g,it.group,it.members);
           await _groupPut(g);await _groupEnsureChat(g);
+          if(g.groupOwner!==MY_ID&&_groupMember(g,MY_ID)&&wsUp){wsSend({type:'group-key-request',groupId:g.groupId});wsAudit('group_key_requested',{groupId:g.groupId,hasLocalKey:!!g.groupKey,reason:'group-list'});}
         }
         renderChatList().catch(()=>{});
         break;}
@@ -11675,8 +11707,24 @@ async function _onGroupServerMsg(msg,eventId){
       case 'group-msg-rejected':{
         _groupInflight.delete(msg.msgId);
         const g=gOf(msg.groupId);
+        if(msg.reason==='no-active-recipients'){
+          // Сервер не нашёл ни одного активного участника кроме отправителя.
+          // Оставлять локальную запись в groupPending нельзя: это создаёт
+          // вечные часы и бесконечные повторы после следующего входа.
+          await _groupMarkRejected(msg.groupId,msg.msgId);
+          if(wsUp)wsSend({type:'group-members',groupId:msg.groupId});
+          toast('Сообщение не отправлено: в группе нет активных участников','err');
+          break;
+        }
         // Сервер не знает группу (например, был перезапущен) — владелец создаёт её заново.
-        if(g&&msg.reason==='not-group-member'&&g.groupOwner===MY_ID){g.serverSynced=false;await _groupPut(g);_groupSyncCreate(g);}
+        if(msg.reason==='not-group-member'){
+          await _groupMarkRejected(msg.groupId,msg.msgId);
+          if(g&&g.groupOwner===MY_ID){g.serverSynced=false;await _groupPut(g);_groupSyncCreate(g);}
+          else toast('Сообщение не отправлено: вы больше не числитесь участником группы','err');
+        }else if(g&&msg.reason!=='no-active-recipients'){
+          await _groupMarkRejected(msg.groupId,msg.msgId);
+          toast(`Сообщение группы не отправлено: ${msg.reason||'ошибка'}`,'err');
+        }
         break;}
       case 'incoming-group-msg':{
         await _groupReceive(msg,eventId);
