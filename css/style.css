@@ -2063,7 +2063,7 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 
 /* Профили на весь экран */
 .modal-overlay.page{align-items:stretch;background:var(--bg)}
-.modal-overlay.page .modal{max-width:600px;height:100dvh;max-height:100dvh;border:0;border-radius:0;background:var(--bg);padding:env(safe-area-inset-top,0px) 14px calc(20px + var(--safe-b));overflow-y:auto;display:block;text-align:center}
+.modal-overlay.page .modal{max-width:600px;height:100dvh;max-height:100dvh;border:0;border-radius:0;background:var(--bg);padding:var(--safe-t) 14px calc(20px + var(--safe-b));overflow-y:auto;display:block;text-align:center}
 .page .profile-topbar{position:sticky;top:0;z-index:2;background:var(--bg);margin:0 -14px 16px;padding:10px 16px;text-align:left}
 .page .profile-topbar .back-btn{background:none;border:0;cursor:pointer}
 .page .bar-title{flex:1}
@@ -2190,7 +2190,7 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 #chatHeaderAvatar img{width:100%;height:100%;object-fit:cover}
 #peerStatus,#peerName{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chat-peer-info{min-width:0;flex:1}
-#hdrMenu{display:none;position:absolute;right:8px;top:calc(env(safe-area-inset-top,0px) + 58px);z-index:50;min-width:200px;padding:6px;background:var(--bg);border:1px solid var(--border);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+#hdrMenu{display:none;position:absolute;right:8px;top:calc(var(--safe-t) + 58px);z-index:50;min-width:200px;padding:6px;background:var(--bg);border:1px solid var(--border);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 #hdrMenu.open{display:block}
 #hdrMenu .hdr-btn{width:100%;height:auto;justify-content:flex-start;gap:12px;padding:10px 12px;background:none;border:0}
 #hdrMenu .hdr-btn span{font-size:14px}
@@ -2209,7 +2209,7 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 #blockContactBtn::after{content:'Заблокировать';font-size:14px}
 #blockContactBtn.block-active::after{content:'Разблокировать'}
 #callBtn{color:var(--g);cursor:pointer}
-#callScreen{position:fixed;inset:0;z-index:20000;display:flex;flex-direction:column;align-items:center;background:var(--bg);color:var(--text);padding:calc(70px + env(safe-area-inset-top,0px)) 20px calc(40px + env(safe-area-inset-bottom,0px))}
+#callScreen{position:fixed;inset:0;z-index:20000;display:flex;flex-direction:column;align-items:center;background:var(--bg);color:var(--text);padding:calc(70px + var(--safe-t)) 20px calc(40px + env(safe-area-inset-bottom,0px))}
 .call-av{width:130px;height:130px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:60px;background:var(--g-20)}
 .call-av img{width:100%;height:100%;object-fit:cover}
 .call-name{margin-top:18px;font-size:24px;font-weight:700;text-align:center}
