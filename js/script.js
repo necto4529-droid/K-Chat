@@ -4328,7 +4328,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v4.8.0</span>
+          <span>v4.9.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -11496,7 +11496,8 @@ async function createGroupFromModal(){
 }
 function _groupSyncCreate(g){
   if(!wsUp||g.groupOwner!==MY_ID)return;
-  wsSend({type:'group-create',groupId:g.groupId,title:g.groupName,avatar:g.groupAvatar||'',members:[]});
+  wsSend({type:'group-create',groupId:g.groupId,title:g.groupName,avatar:g.groupAvatar||'',members:g.groupMembers||[]});
+  if(g.groupAbout)wsSend({type:'group-update',groupId:g.groupId,about:g.groupAbout});
 }
 // Вызывается после каждого успешного подключения к серверу.
 async function _groupOnRegistered(){
@@ -11700,6 +11701,8 @@ async function _onGroupServerMsg(msg,eventId){
       case 'group-updated':{
         const g=gOf(msg.groupId);if(g){_groupApplyServer(g,msg.group,msg.members);if(msg.avatar||msg.groupAvatar){g.groupAvatar=msg.avatar||msg.groupAvatar;g.avatar=g.groupAvatar;}await _groupPut(g);await _groupEnsureChat(g);renderGroupProfileIfOpen();updateChatHeaderForGroup(g);renderChatList().catch(()=>{});}break;}
       case 'group-list':{
+    {const known=new Set((msg.groups||[]).map(x=>x.group?.groupId));
+    for(const g of await _groups())if(g.groupOwner===MY_ID&&g.serverSynced&&!known.has(g.groupId)){g.serverSynced=false;g.inviteToken='';await _groupPut(g);_groupSyncCreate(g);}}
         for(const it of (msg.groups||[])){
           const g=gOf(it.group?.groupId);
           if(!g)continue;
@@ -11789,9 +11792,9 @@ function renderGroupProfileIfOpen(){
 function openUserProfile(id){
   id=String(id||'').toLowerCase();if(!id)return;
   let m=$('userProfileModal');
-  if(!m){m=document.createElement('div');m.id='userProfileModal';m.className='modal-overlay';document.body.appendChild(m);m.onclick=e=>{if(e.target===m)m.classList.remove('open');};}
+  if(!m){m=document.createElement('div');m.id='userProfileModal';m.className='modal-overlay page';document.body.appendChild(m);m.onclick=e=>{if(e.target===m)m.classList.remove('open');};}
   const p=_memberProfile(id),me=id===MY_ID,on=me||!!online[id],known=p.name&&p.name!==id;
-  m.innerHTML=`<div class="modal up-sheet"><div class="modal-handle"></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div>${p.about?`<div class="gm-card"><div class="section-label">Описание</div><div class="up-about">${esc(p.about)}</div></div>`:''}<button class="gm-card up-id" data-act="copy"><span class="section-label">ID · нажмите, чтобы скопировать</span><code>@${esc(id)}</code></button>${me?'':'<button class="btn" data-act="write">Написать</button>'}<button class="btn btn-ghost" data-act="close">Закрыть</button></div>`;
+  m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">Профиль</div></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div>${p.about?`<div class="gm-card"><div class="section-label">Описание</div><div class="up-about">${esc(p.about)}</div></div>`:''}<button class="gm-card up-id" data-act="copy"><span class="section-label">ID · нажмите, чтобы скопировать</span><code>@${esc(id)}</code></button>${me?'':'<button class="btn" data-act="write">Написать</button>'}</div>`;
   m.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
     const a=b.dataset.act;
     if(a==='copy'){copyToClipboard('@'+id).then(()=>toast('ID скопирован'));return;}
@@ -11823,6 +11826,8 @@ function closeGroupProfile(){$('groupProfileModal')?.classList.remove('open');}
 function closeGroupProfileOverlay(e){if(e.target.id==='groupProfileModal')closeGroupProfile();}
 function renderGroupProfile(g){
   $('groupProfileTitle').textContent=g.groupName;
+  $('groupCount').textContent='участников: '+(g.groupMembers||[]).length;
+  $('groupDeleteBtn').hidden=!_groupCanAdmin(g);
   const owner=String(g.groupOwner).toLowerCase()===MY_ID,canAdmin=_groupCanAdmin(g);
   const isMember=_groupMember(g,MY_ID);
   const av=$('groupAvatarPreview');if(av)av.innerHTML=avatarMarkup(g.groupAvatar||g.avatar||'👥');
@@ -11886,7 +11891,8 @@ async function _groupCleanupLocal(groupId){
   _groupsCache=(await _groups()).filter(x=>x.groupId!==groupId);await _saveGroups();
   await forgetKey(pid).catch(()=>{});closeGroupProfile();activePid='';goHome();
 }
-function _groupDeleteConfirm(g,all){showConfirm({title:all?'Удалить группу у всех?':'Удалить группу у себя?',text:all?'Группа, история и связанные данные будут безвозвратно удалены у всех участников. Это действие нельзя отменить.':'Вы выйдете из группы, а её история, ключ и файлы будут удалены с этого устройства.',yesLabel:all?'Удалить у всех':'Удалить у меня',noLabel:'Отмена',onYes:async()=>{if(all&&!wsUp){toast('Для удаления у всех нужно соединение с сервером','err');return;}_groupOp({type:all?'group-delete-for-all':'group-leave',groupId:g.groupId});await _groupCleanupLocal(g.groupId);}});}
+function _groupDeleteConfirm(g,all){showConfirm({title:all?'Удалить группу у всех?':'Удалить группу у себя?',text:all?'Группа, история и связанные данные будут безвозвратно удалены у всех участников. Это действие нельзя отменить.':'Вы выйдете из группы, а её история, ключ и файлы будут удалены с этого устройства.',yesLabel:all?'Удалить у всех':'Удалить у меня',noLabel:'Отмена',onYes:async()=>{if(all&&!wsUp){toast('Для удаления у всех нужно соединение с сервером','err');return;}if(all){_groupSyncCreate(g);wsSend({type:'group-delete-for-all',groupId:g.groupId});closeGroupProfile();return;}
+    _groupOp({type:'group-leave',groupId:g.groupId});await _groupCleanupLocal(g.groupId);}});}
 function _showGroupDeleteChoices(g){const overlay=$('confirmOverlay'),allBtn=$('confirmGroupAllBtn');$('confirmIcon').textContent='⚠';$('confirmTitle').textContent='Удалить группу';$('confirmText').textContent='Выберите, где удалить группу и её историю.';$('confirmYesBtn').textContent='Удалить у меня';$('confirmNoBtn').textContent='Отмена';if(allBtn){allBtn.textContent='Удалить у всех';allBtn.style.display=_groupCanAdmin(g)?'block':'none';}const close=()=>{overlay.classList.remove('open');if(allBtn)allBtn.style.display='none';};$('confirmYesBtn').onclick=()=>{close();_groupDeleteConfirm(g,false);};$('confirmNoBtn').onclick=()=>close();if(allBtn)allBtn.onclick=()=>{close();_groupDeleteConfirm(g,true);};overlay.onclick=e=>{if(e.target===overlay)close();};overlay.classList.add('open');}
 async function leaveGroup(){
   const g=await _groupByPid(activePid);if(!g)return;
