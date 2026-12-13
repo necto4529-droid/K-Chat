@@ -2458,11 +2458,11 @@ async function _finalizeDownload(ft){
     upd={media:{type:ft.mime||old.fileAvailable?.mimeType||'image/jpeg',blobId:ft.fileId},caption:old.text||old.fileAvailable?.caption||'',
       fileAvailable:null,_photoPending:false,file:null,text:''};
   }else if(ft.voice||old._voicePending){
-    upd={voice:{blobId:ft.fileId,waveform:ft.waveform||old._voiceWaveform||[]},voiceDuration:ft.duration||old.voiceDuration||0,
+    upd={voice:{blobId:ft.fileId,waveform:ft.waveform||old._voiceWaveform||[]},voiceDuration:ft.duration||old.voiceDuration||old.duration||0,
       voiceListened:false,_voicePending:false,fileAvailable:null,file:null,text:old.text||''};
   }else if(ft.vnote||old.videoNote){
     upd={videoNote:true,videoBlobId:ft.fileId,videoMime:ft.mime||'video/webm',
-      voiceDuration:ft.duration||old.voiceDuration||0,voiceListened:false,
+      voiceDuration:ft.duration||old.voiceDuration||old.duration||0,voiceListened:false,
       _vnPending:false,fileAvailable:null,file:null,text:''};
   }else{
     upd={fileAvailable:null,file:{
@@ -4382,7 +4382,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v6.2.0</span>
+          <span>v6.3.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -5753,7 +5753,7 @@ setTimeout(()=>{
     let i=list.findIndex(x=>x.m.id===id&&x.kind===kind);
     if(i<0){list=[{src,kind}];i=0;}
     const o=document.createElement('div');o.id='mediaViewer';
-    o.innerHTML=`<div class="mv-stage"></div><div class="mv-top"><button data-a="close" aria-label="Назад">‹</button><div class="mv-title"><b></b><span></span></div></div><button class="mv-nav prev" data-a="prev">‹</button><button class="mv-nav next" data-a="next">›</button><div class="mv-caption"></div>`;
+    o.innerHTML=`<div class="mv-stage"></div><div class="mv-top"><button data-a="close" aria-label="Назад">‹</button><div class="mv-title"><b></b><span></span></div></div><button class="mv-nav prev" data-a="prev">‹</button><button class="mv-nav next" data-a="next">›</button><div class="mv-caption"></div><button class="mv-big" aria-label="Пауза или продолжить"></button><div class="mv-player"><button class="pl" aria-label="Пауза или продолжить"></button><span class="cur">0:00</span><input type="range" min="0" max="1000" value="0" aria-label="Перемотка"><span class="dur">0:00</span><button class="snd" aria-label="Звук"></button><button class="spd" aria-label="Скорость"></button></div>`;
     document.body.appendChild(o);
     const stage=o.querySelector('.mv-stage');
     let s=1,x=0,y=0,token=0,start=null,dist=0,tap=0,moved=false,dragX=0,axis='',busy=false;const pts=new Map();
@@ -5772,7 +5772,29 @@ setTimeout(()=>{
     const isClean=()=>o.classList.contains('clean');
     function syncChrome(){
       const e=curEl();
-      if(e&&e.tagName==='VIDEO')e.controls=!isClean();
+      const video=e?.tagName==='VIDEO';o.classList.toggle('is-video',video);if(video)player(e);
+    }
+        const I={play:'<path d="M7 4v16l13-8z" fill="currentColor"/>',pause:'<path d="M7 4h4v16H7zM14 4h4v16h-4z" fill="currentColor"/>',
+      sound:'<path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6"/>',mute:'<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>'};
+    const svg=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${I[k]}</svg>`;
+    const fmt=t=>isFinite(t)?`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`:'0:00';
+    function player(v){
+      const box=o.querySelector('.mv-player'),big=o.querySelector('.mv-big'),q=c=>box.querySelector(c),range=q('input');
+      let drag=false,speed=v.playbackRate||1;
+      const sync=()=>{
+        if(curEl()!==v)return;
+        q('.pl').innerHTML=big.innerHTML=svg(v.paused?'play':'pause');q('.snd').innerHTML=svg(v.muted?'mute':'sound');
+        const d=isFinite(v.duration)?v.duration:0,p=drag?range.value/1000:d?v.currentTime/d:0;
+        if(!drag)range.value=p*1000;range.style.setProperty('--p',p*100+'%');
+        q('.cur').textContent=fmt(drag?p*d:v.currentTime);q('.dur').textContent=fmt(d);big.classList.toggle('playing',!v.paused);
+      };
+      const toggle=()=>{if(v.paused)v.play().catch(()=>{});else v.pause();};
+      if(!v._bound){v._bound=true;for(const ev of ['play','pause','timeupdate','loadedmetadata','durationchange','volumechange','ended'])v.addEventListener(ev,sync);}
+      q('.pl').onclick=big.onclick=toggle;q('.snd').onclick=()=>{v.muted=!v.muted;};
+      q('.spd').textContent=speed+'×';q('.spd').onclick=()=>{speed=speed===1?1.5:speed===1.5?2:speed===2?.5:1;v.playbackRate=speed;q('.spd').textContent=speed+'×';};
+      range.oninput=()=>{drag=true;sync();if(isFinite(v.duration))v.currentTime=range.value/1000*v.duration;};
+      range.onchange=()=>{drag=false;sync();};
+      sync();
     }
     function toggleClean(force){
       o.classList.toggle('clean',force===undefined?!isClean():force);
@@ -5796,7 +5818,7 @@ setTimeout(()=>{
     }
     function activate(){
       const e=curEl();if(!e)return;
-      if(e.tagName==='VIDEO'){e.muted=false;e.controls=!isClean();const p=e.play();p&&p.catch&&p.catch(()=>{});}
+      if(e.tagName==='VIDEO'){e.muted=false;syncChrome();const p=e.play();p&&p.catch&&p.catch(()=>{});}
     }
     function trim(){
       for(const [k,sl] of [...slides]){
@@ -5814,7 +5836,7 @@ setTimeout(()=>{
       token++;s=1;x=y=0;dragX=0;
       slides.forEach((sl,k)=>{if(k!==i)sl.w.querySelector('video')?.pause();});
       build(i);build(i-1);build(i+1);trim();
-      header();place(false);setBg(1);
+      header();syncChrome();place(false);setBg(1);
       if(curEl())activate();
     }
     function step(d,fromDrag){
@@ -5839,8 +5861,7 @@ setTimeout(()=>{
     o.onclick=e=>{const a=e.target.closest('[data-a]')?.dataset.a;if(a==='close')close();else if(a==='prev')step(-1);else if(a==='next')step(1);};
     const gap=()=>{const [a,b]=[...pts.values()];return Math.hypot(a.x-b.x,a.y-b.y);};
     stage.onpointerdown=e=>{
-      // нижнюю панель видео (перемотка) не перехватываем, пока она видна
-      if(e.target.tagName==='VIDEO'&&!isClean()&&e.clientY>e.target.getBoundingClientRect().bottom-70)return;
+      
       if(busy)return;
       pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
       try{stage.setPointerCapture(e.pointerId);}catch(_){}
@@ -6373,7 +6394,7 @@ async function _sendGroupMessage(text,fileInfo,sticker){
   const id=uid(),ts=Date.now(),kind=fileInfo?(fileInfo.isVideoNote?'videoNote':(fileInfo.isMedia||fileInfo.isPhoto)?'media':fileInfo.isVoice?'voice':'file'):'text';
   const m={id,text:text||'',type:'sent',time:new Date(ts).toISOString(),senderId:MY_ID,groupId:g.groupId,groupEpoch:g.groupEpoch,reactions:{},edited:false,delivered:false,_pending:true,sendState:'queued',groupPending:true,kind,replyTo:fileInfo?.replyTo||replyTo||null};
   if(sticker){m.kind='sticker';m.sticker=sticker;}
-  if(fileInfo){m.caption=text||'';m.name=fileInfo.name||'';m.mime=fileInfo.type||'';m.size=fileInfo.size||fileInfo.blob?.size||0;m.duration=fileInfo.durSec||fileInfo.duration||0;m.waveform=fileInfo.waveform||[];m.albumId=fileInfo.albumId||null;m.albumIndex=Number.isFinite(fileInfo.albumIndex)?fileInfo.albumIndex:null;m.albumTotal=Number.isFinite(fileInfo.albumTotal)?fileInfo.albumTotal:null;m.fileId=id;if(fileInfo.isMedia||fileInfo.isPhoto)m.media={type:fileInfo.type,data:fileInfo.data};else if(fileInfo.isVideoNote)m.videoNote=true;else if(fileInfo.isVoice)m.voice={waveform:m.waveform};}
+  if(fileInfo){m.caption=text||'';m.name=fileInfo.name||'';m.mime=fileInfo.type||'';m.size=fileInfo.size||fileInfo.blob?.size||0;m.voiceDuration=fileInfo.durSec||fileInfo.duration||0;m.duration=fileInfo.durSec||fileInfo.duration||0;m.waveform=fileInfo.waveform||[];m.albumId=fileInfo.albumId||null;m.albumIndex=Number.isFinite(fileInfo.albumIndex)?fileInfo.albumIndex:null;m.albumTotal=Number.isFinite(fileInfo.albumTotal)?fileInfo.albumTotal:null;m.fileId=id;if(fileInfo.isMedia||fileInfo.isPhoto)m.media={type:fileInfo.type,data:fileInfo.data};else if(fileInfo.isVideoNote)m.videoNote=true;else if(fileInfo.isVoice)m.voice={waveform:m.waveform};}
   if(fileInfo?.blob)await _storeBlobSafe(id,fileInfo.blob);else if(fileInfo?.data&&fileInfo.data.startsWith('data:')){try{await _storeBlobSafe(id,new Blob([base64ToArrayBuffer(fileInfo.data.split(',')[1])],{type:fileInfo.type}));}catch(e){}}
   // Групповые вложения хранятся локально до отправки чанков. Без этих
   // ссылок рендер видел только пустое сообщение: голосовое не имело blobId,
@@ -9958,6 +9979,7 @@ const VN_SMALL=152;
 const VN_BIG=268;
 
 function buildVideoNoteBubble(m,isSent){
+  if(!m.voiceDuration&&m.duration)m.voiceDuration=m.duration; // сообщения из групп
   const totalSec=m.voiceDuration||0;
   const dotHidden=!!m.voiceListened;
   const wrap=document.createElement('div');
@@ -10910,6 +10932,7 @@ function buildVideoPlayer(file, isSent, m){
 
 
 function buildVoiceBubble(m,isSent){
+  if(!m.voiceDuration&&m.duration)m.voiceDuration=m.duration; // сообщения из групп
   // totalSec — сохранённая длительность из метаданных записи.
   // Используем её как основу для прогресс-бара, т.к. audio.duration
   // для data: URL может быть Infinity/NaN пока браузер не декодирует весь файл.
@@ -12256,7 +12279,7 @@ async function _groupReceive(msg,eventId){
     // file-available может быть раньше group-msg. Не выбрасываем env:
     // дополняем placeholder всеми E2EE-метаданными, включая album-поля.
     let changed=false;
-    const fields={senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,kind:env.kind||existing.kind||'text',caption:env.caption||existing.caption||'',name:env.name||existing.name||'',mime:env.mime||existing.mime||'',size:env.size||existing.size||0,duration:env.duration||existing.duration||0,waveform:env.waveform||existing.waveform||[],albumId:env.albumId||existing.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:existing.albumIndex,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:existing.albumTotal};
+    const fields={senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,kind:env.kind||existing.kind||'text',caption:env.caption||existing.caption||'',name:env.name||existing.name||'',mime:env.mime||existing.mime||'',size:env.size||existing.size||0,duration:env.duration||existing.duration||0,voiceDuration:env.duration||existing.voiceDuration||0,waveform:env.waveform||existing.waveform||[],albumId:env.albumId||existing.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:existing.albumIndex,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:existing.albumTotal};
     for(const [k,v] of Object.entries(fields)){if(existing[k]!==v){existing[k]=v;changed=true;}}
     if(env.text!==undefined&&existing.text!==env.text){existing.text=String(env.text||'');changed=true;}
     if(env.fileId){existing.groupFileId=env.fileId;_groupAttachFile(existing,g.groupId,{name:existing.name,size:existing.size,mime:existing.mime,totalChunks:env.totalChunks});changed=true;}
@@ -12265,7 +12288,7 @@ async function _groupReceive(msg,eventId){
     return;
   }
   const ts=Number(env.ts)||Date.now();
-  const m={id,_counted:true,text:String(env.text||env.caption||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,replyTo:env.replyTo||null,delivered:true,sticker:env.sticker,kind:env.kind||'text',caption:env.caption||'',name:env.name||'',mime:env.mime||'',size:env.size||0,duration:env.duration||0,waveform:env.waveform||[],albumId:env.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:null,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:null};
+  const m={id,_counted:true,text:String(env.text||env.caption||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,replyTo:env.replyTo||null,delivered:true,sticker:env.sticker,kind:env.kind||'text',caption:env.caption||'',name:env.name||'',mime:env.mime||'',size:env.size||0,duration:env.duration||0,voiceDuration:env.duration||0,waveform:env.waveform||[],albumId:env.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:null,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:null};
   if(env.kind==='media'&&!env.fileId&&env.media)m.media=env.media;
   if(env.fileId){m.groupFileId=env.fileId;_groupAttachFile(m,g.groupId,{name:m.name,size:m.size,mime:m.mime,totalChunks:env.totalChunks});}
   await upsertMsg(g.groupId,m);
