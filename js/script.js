@@ -4373,7 +4373,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v5.2.0</span>
+          <span>v5.8.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -5422,25 +5422,41 @@ async function _callSig(c,kind,data={}){
   const key=await getKey(c.peer);if(!key)throw new Error('no-key');
   _callOut.push({type:'call-signal',target:c.peer,callId:c.id,kind,payload:payloadToB64(await encData(ENC.encode(JSON.stringify(data)),key))});_callFlush();
 }
+const _CI={mic:'<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  off:'<path d="M9 9v2a3 3 0 0 0 5 2M15 9V6a3 3 0 0 0-6-1M5 11a7 7 0 0 0 11 5.7M19 11a7 7 0 0 1-.6 3M12 18v3M3 3l18 18"/>',
+  phone:'<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>'};
+function _callBtn(act,cls,icon,label){return `<div class="call-act"><button data-a="${act}" class="${cls}" aria-label="${label}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${_CI[icon]}</svg></button><span>${label}</span></div>`;}
 function _callUI(status){
   const c=CALL;if(!c)return;
   let o=$('callScreen');
   if(!o){o=document.createElement('div');o.id='callScreen';document.body.appendChild(o);}
   if(status)c.status=status;
   const p=_memberProfile(c.peer),ringing=!c.outgoing&&!c.accepted;
-  o.classList.toggle('mini',!!c.mini);
-  const end=`<button data-a="end" class="no">${ringing?'Отклонить':'Завершить'}</button>`;
-  o.innerHTML=c.mini
-    ?`<div class="call-name">${esc(p.name||c.peer)}</div><div class="call-st">${esc(c.status)}</div>${end}`
-    :`<div class="call-av">${avatarMarkup(p.avatar||'👤')}</div><div class="call-name">${esc(p.name||c.peer)}</div><div class="call-st">${esc(c.status)}</div><div class="call-btns">${ringing?'<button data-a="accept" class="ok">Принять</button>':`<button data-a="mute">${c.muted?'Вкл. микрофон':'Выкл. микрофон'}</button><button data-a="min">Свернуть</button>`}${end}</div>`;
+  o.classList.toggle('waiting',!c.since);
+  o.innerHTML=`<div class="call-top">🔒 Сквозное шифрование<i class="call-bars"><b></b><b></b><b></b></i></div><div class="call-mid"><div class="call-ring"><div class="call-av">${avatarMarkup(p.avatar||'👤')}</div></div><div class="call-name">${esc(p.name||c.peer)}</div><div class="call-st">${esc(c.status)}</div></div><div class="call-btns">${ringing?_callBtn('end','no','phone','Отклонить')+_callBtn('accept','ok','phone','Принять'):_callBtn('mute',c.muted?'on':'',c.muted?'off':'mic',c.muted?'Включить':'Микрофон')+_callBtn('end','no','phone','Завершить')}</div>`;
   o.onclick=e=>{
-    const a=e.target.dataset.a;
+    const a=e.target.closest('[data-a]')?.dataset.a;
     if(a==='accept')acceptCall();
     else if(a==='end')endCall(true);
-    else if(a==='min'){c.mini=true;_callUI();}
     else if(a==='mute'){c.muted=!c.muted;c.stream?.getAudioTracks().forEach(t=>t.enabled=!c.muted);_callUI();}
-    else if(c.mini){c.mini=false;_callUI();}
   };
+}
+// ── Opus (если поддерживают оба телефона), иначе сжатый ADPCM ──
+async function _opusSetup(c,send){
+  try{
+    const cfg={codec:'opus',sampleRate:24000,numberOfChannels:1};
+    if(!window.AudioEncoder||!window.AudioDecoder||!(await AudioEncoder.isConfigSupported({...cfg,bitrate:32000})).supported||!(await AudioDecoder.isConfigSupported(cfg)).supported)return;
+    c.enc=new AudioEncoder({output:ch=>{const p=new Uint8Array(ch.byteLength+1);p[0]=3|128;ch.copyTo(p.subarray(1));send(p);},error:e=>{console.warn('opus enc',e);c.enc=null;}});
+    c.encCfg=br=>{if(c.br===br)return;c.br=br;c.enc.configure({...cfg,bitrate:br,opus:{frameDuration:60000,useinbandfec:true}});};
+    c.encCfg(32000);
+    c.dec=new AudioDecoder({output:ad=>{
+      const x=new Float32Array(ad.numberOfFrames);ad.copyTo(x,{planeIndex:0,format:'f32-planar'});
+      const k=Math.max(1,Math.round(ad.sampleRate/24000)),y=new Float32Array(Math.floor(x.length/k));
+      for(let i=0;i<y.length;i++)y[i]=x[i*k];
+      ad.close();c.node?.port.postMessage(y);
+    },error:e=>{console.warn('opus dec',e);c.dec=null;}});
+    c.dec.configure(cfg);
+  }catch(e){console.warn('opus',e);c.enc=c.dec=null;}
 }
 // Гудки у звонящего, пока у собеседника идёт вызов.
 function _callTone(c){
@@ -5522,7 +5538,8 @@ function _recordCall(c,notify){
   })().catch(e=>console.warn('call log send',e));
 }
 function endCall(notify){
-  const c=CALL;if(!c)return;CALL=null;_recordCall(c,notify);_callDone.add(c.id);_callQuiet(c);
+  const c=CALL;if(!c)return;try{c.enc?.close();c.dec?.close();}catch(e){}
+  CALL=null;_recordCall(c,notify);_callDone.add(c.id);_callQuiet(c);
   clearTimeout(c.noAnswer);clearInterval(c.stats);clearInterval(c.tone);c.wake?.release().catch(()=>{});
   c.stream?.getTracks().forEach(t=>t.stop());c.cap?.disconnect();c.node?.disconnect();c.actx?.close().catch(()=>{});
   $('callScreen')?.remove();if(notify)_callSig(c,'end').catch(()=>{});
@@ -5594,14 +5611,14 @@ class Cap extends AudioWorkletProcessor{
 class Play extends AudioWorkletProcessor{
   constructor(){
     super();this.r=new Float32Array(96000);this.w=0;this.p=0;this.on=false;this.target=4800;this.calm=0;
-    this.port.onmessage=e=>{for(const v of e.data)this.r[this.w++%96000]=v;if(this.w-this.p>this.target+24000)this.p=this.w-this.target;};
+    this.port.onmessage=e=>{for(const v of e.data)this.r[this.w++%96000]=v;if(this.w-this.p>this.target+14400)this.p=this.w-this.target;};
   }
   process(_,out){
     const o=out[0][0],have=this.w-this.p;
     if(!this.on){if(have<this.target)return true;this.on=true;}
     const step=24000/sampleRate*(have>this.target+6000?1.05:1);
     for(let k=0;k<o.length;k++){
-      if(this.w-this.p<2){this.on=false;this.target=Math.min(12000,this.target+1200);this.calm=0;break;}
+      if(this.w-this.p<2){this.on=false;this.target=Math.min(19200,this.target+1200);this.calm=0;break;}
       const i=Math.floor(this.p),f=this.p-i;o[k]=this.r[i%96000]*(1-f)+this.r[(i+1)%96000]*f;this.p+=step;
     }
     if(++this.calm>sampleRate/12.8){this.calm=0;this.target=Math.max(4800,this.target-600);}
@@ -5621,19 +5638,28 @@ async function _relayStart(c){
   if(CALL!==c)return;
   const src=c.src=ctx.createMediaStreamSource(c.stream),cap=c.cap=new AudioWorkletNode(ctx,'k-cap');
   c.node=new AudioWorkletNode(ctx,'k-play',{numberOfInputs:0,outputChannelCount:[1]});
-  const st={p:0,i:0};let quietSent=0,chain=Promise.resolve();c.last=Date.now();
-  cap.port.onmessage=e=>{chain=chain.then(async()=>{
-    if(CALL!==c||!wsUp||ws?.readyState!==WebSocket.OPEN)return;
-    const busy=ws.bufferedAmount||0;if(busy>60000)return; // сеть стоит: не копим задержку
-    c.slow=busy>12000||(c.slow&&busy>3000); // не успевает: временно сжимаем в 4 раза
-    let pkt=new Uint8Array(1);
-    if(c.muted){if(Date.now()-quietSent<2000)return;quietSent=Date.now();}
-    else{
-      const body=c.slow?_imaEncode(new Int16Array(e.data),st):new Uint8Array(e.data);
-      pkt=new Uint8Array(body.length+1);pkt[0]=c.slow?2:1;pkt.set(body,1);
-    }
+  const st={p:0,i:0};let quietSent=0,chain=Promise.resolve(),out=Promise.resolve(),ts=0;c.last=Date.now();
+  const send=pkt=>{out=out.then(async()=>{
+    if(CALL!==c||ws?.readyState!==WebSocket.OPEN)return;
     const msg={type:'call-audio',target:c.peer,callId:c.id,payload:payloadToB64(await encData(pkt,key))};
     if(ws?.readyState===WebSocket.OPEN)ws.send(encodeMessage(msg));
+  }).catch(err=>console.warn('call send',err));};
+  await _opusSetup(c,send);if(CALL!==c)return;
+  cap.port.onmessage=e=>{chain=chain.then(async()=>{
+    if(CALL!==c||!wsUp||ws?.readyState!==WebSocket.OPEN)return;
+    const busy=ws.bufferedAmount||0;if(busy>40000)return; // сеть стоит: не копим задержку
+    c.slow=busy>8000||(c.slow&&busy>1500); // не успевает: временно сжимаем сильнее
+    const caps=c.dec?128:0;
+    if(c.muted){if(Date.now()-quietSent<2000)return;quietSent=Date.now();send(new Uint8Array([1|caps]));return;}
+    const pcm=new Int16Array(e.data);
+    if(c.peerOpus&&c.enc){
+      c.encCfg(c.slow?16000:32000);
+      const ad=new AudioData({format:'s16',sampleRate:24000,numberOfFrames:pcm.length,numberOfChannels:1,timestamp:ts,data:pcm});
+      ts+=60000;c.enc.encode(ad);ad.close();return;
+    }
+    let data=pcm;
+    if(c.slow){data=new Int16Array(pcm.length>>1);for(let k=0;k<data.length;k++)data[k]=(pcm[2*k]+pcm[2*k+1])>>1;}
+    const body=_imaEncode(data,st),pkt=new Uint8Array(body.length+1);pkt[0]=(c.slow?4:2)|caps;pkt.set(body,1);send(pkt);
   }).catch(err=>console.warn('call send',err));};
   src.connect(cap);cap.connect(ctx.destination);c.node.connect(ctx.destination);
   c.stats=setInterval(()=>{
@@ -5646,6 +5672,7 @@ async function _relayStart(c){
     const t=Math.floor((now-c.since)/1000);
     c.status=!wsUp?'Нет связи, переподключаемся…':!c.since?'Соединение…':lag>3000?'Переподключение…':`${Math.floor(t/60)}:${String(t%60).padStart(2,'0')}${c.slow?' · слабая сеть':''}`;
     const el=document.querySelector('#callScreen .call-st');if(el)el.textContent=c.status;
+    const box=$('callScreen');if(box){box.dataset.q=!wsUp||lag>3000?'bad':c.slow?'mid':'good';box.classList.toggle('waiting',!c.since);}
   },1000);
 }
 let _audioChain=Promise.resolve();
@@ -5655,8 +5682,12 @@ function onCallAudio(m){
     if(c.outgoing&&!c.relay){await _relayStart(c);return;} // «ответ» потерялся, но голос уже идёт
     if(!c.node)return;
     const b=new Uint8Array(await decData(base64ToArrayBuffer(m.payload),await getKey(c.peer)));
-    c.last=Date.now();c.since=c.since||c.last;if(b.length<10)return;
-    const pcm=b[0]===2?_imaDecode(b.slice(1)):Float32Array.from(new Int16Array(b.slice(1).buffer),v=>v/32768);
+    c.last=Date.now();c.since=c.since||c.last;$('callScreen')?.classList.remove('waiting');
+    if(b[0]&128)c.peerOpus=true;
+    const type=b[0]&127;if(b.length<2)return;
+    if(type===3){if(c.dec?.state==='configured')c.dec.decode(new EncodedAudioChunk({type:'key',timestamp:(c.rts=(c.rts||0)+60000),data:b.slice(1)}));return;}
+    let pcm=_imaDecode(b.slice(1));
+    if(type===4){const y=new Float32Array(pcm.length*2);for(let k=0;k<y.length;k++){const f=k/2,n=f|0;y[k]=pcm[n]+((pcm[n+1]??pcm[n])-pcm[n])*(f-n);}pcm=y;}
     c.node.port.postMessage(pcm);
   }).catch(e=>console.warn('call audio',e));
 }
