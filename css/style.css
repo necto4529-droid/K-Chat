@@ -2341,3 +2341,31 @@ body.power-save #mediaViewer,body.power-save .mv-slide.anim,body.power-save .mv-
 #mediaViewer.clean .mv-player,#mediaViewer.clean .mv-big{display:none}
 #groupProfileModal #groupAvatarPreview{position:relative;width:120px!important;height:120px!important;min-height:120px;max-height:120px;border-radius:50%!important;overflow:hidden!important}
 #groupProfileModal #groupAvatarPreview img{position:absolute;inset:0;width:100%!important;height:100%!important;max-width:none;max-height:none;border-radius:50%!important}
+
+/* Настройки: закруглённые карточки во всю ширину */
+#settingsModal .settings-card{width:auto;margin:0 10px;border-radius:18px;border:1px solid var(--border);overflow:hidden}
+#settingsModal .settings-sec-label{padding-left:24px}
+/* Участники: одна общая прокрутка со страницей */
+#groupProfileModal #groupMembersList{display:block;max-height:none!important;height:auto;overflow:visible!important;flex:none;margin:12px 0;padding:4px 14px;border:1px solid var(--border);border-radius:18px;background:rgba(127,127,127,.08)}
+#groupProfileModal #groupMembersList .gm-card{margin:0;padding:8px 0;border:0;border-radius:0;background:none}
+#groupProfileModal #groupMembersList .gm-card+.gm-card{border-top:1px solid var(--border)}
+#groupProfileModal #groupMembersList .section-label{color:var(--g);letter-spacing:0;text-transform:none;font-size:13px}
+#groupProfileModal #groupMembersList .group-member-row{margin:0;padding:8px 0;background:none;border:0;border-radius:0}
+/* Медиа и голосовые в профиле */
+#upShared{margin-top:14px;text-align:left}
+.up-tabs{position:sticky;top:calc(var(--safe-t,0px) + 52px);z-index:2;display:flex;background:var(--bg);border-bottom:1px solid var(--border)}
+.up-tabs button{flex:1;padding:12px;background:none;border:0;border-bottom:3px solid transparent;color:var(--muted);font:inherit;font-weight:600;cursor:pointer}
+.up-tabs .on{color:var(--g);border-bottom-color:var(--g)}
+.up-pane{min-height:220px}.up-pane[hidden]{display:none}
+.up-none{padding:36px 10px;text-align:center;color:var(--muted);font-size:13px}
+.up-month{padding:12px 2px 6px;font-size:13px;font-weight:600;color:var(--muted)}
+.up-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:2px}
+.up-grid button{position:relative;aspect-ratio:1;padding:0;border:0;border-radius:4px;overflow:hidden;background:var(--g-10);cursor:pointer}
+.up-grid img,.up-grid video{width:100%;height:100%;object-fit:cover;display:block}
+.up-grid span{position:absolute;left:5px;bottom:5px;padding:2px 6px;border-radius:8px;background:rgba(0,0,0,.6);color:#fff;font-size:11px}
+.up-voice{position:relative;display:flex;align-items:center;gap:12px;width:100%;padding:10px 2px;background:none;border:0;border-bottom:1px solid var(--border);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.up-voice .up-play{flex:none;width:46px;height:46px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:var(--g);color:#fff;font-style:normal}
+.up-voice.round video{position:absolute;left:2px;width:46px;height:46px;border-radius:50%;object-fit:cover}
+.up-voice.round .up-play{position:relative;z-index:1;background:rgba(0,0,0,.35)}
+.up-voice.round .up-play:only-of-type{background-color:rgba(0,0,0,.35)}
+.up-voice b{display:block;font-size:14px}.up-voice small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
