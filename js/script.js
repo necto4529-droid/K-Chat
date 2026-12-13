@@ -2911,33 +2911,46 @@ async function markDelivered(msgId,peerId,isReadReceipt){
   }
   // Иначе — ✔✔ появится когда отправитель откроет чат (через syncDeliveredStatuses)
 }
-async function markVoiceListened(voiceMsgId,senderPid){if(!senderPid)return;await withChatLock(senderPid,async()=>{if(activePid===senderPid){for(let i=0;i<30;i++){const dot=document.querySelector(`.msg-row[data-msgid="${voiceMsgId}"] .voice-unread-dot`);if(dot){dot.classList.add('hidden');break;}await new Promise(r=>setTimeout(r,100));}}const msgs=await loadMsgs(senderPid);const m=msgs.find(m=>m.id===voiceMsgId);if(m&&m.voice&&!m.voiceListened){m.voiceListened=true;await saveMsgs(senderPid,msgs);}});}
+// Где лежит сообщение, которое прослушали/просмотрели: в личном чате с отправителем или в группе, где он участник.
+async function _listenedHome(msgId,from){
+  try{
+    if((await loadMsgs(from)).some(m=>m.id===msgId))return from;
+    for(const g of _groupsCache||[]){
+      if(!(g.groupMembers||[]).includes(from))continue;
+      if((await loadMsgs(g.groupId)).some(m=>m.id===msgId))return _groupPid(g.groupId);
+    }
+  }catch(e){}
+  return from;
+}
+async function _hideListenedUi(home,from,msgId,sel){
+  if(activePid!==home&&activePid!==from)return;
+  for(let i=0;i<30;i++){
+    const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);
+    if(row){row.querySelectorAll(sel).forEach(el=>el.classList.add('hidden'));break;}
+    await new Promise(r=>setTimeout(r,100));
+  }
+}
+async function markVoiceListened(voiceMsgId,senderPid){
+  if(!senderPid)return;
+  const home=await _listenedHome(voiceMsgId,senderPid);
+  await _hideListenedUi(home,senderPid,voiceMsgId,'.voice-unread-dot');
+  await withChatLock(home,async()=>{const msgs=await loadMsgs(home);const m=msgs.find(m=>m.id===voiceMsgId);if(m&&m.voice&&!m.voiceListened){m.voiceListened=true;await saveMsgs(home,msgs);}}).catch(()=>{});
+}
 
 // ── Получатель посмотрел видео-кружок — скрываем dot у отправителя ──
 async function markVnWatched(vnMsgId,fromPid){
   if(!fromPid)return;
-  // Скрываем ОБА индикатора в DOM немедленно:
-  // 1) .vn-unread-dot — точка в мета-строке под кружком
-  // 2) .vn-circle-unread-badge — бейдж прямо на кружке (снизу по центру)
-  if(activePid===fromPid){
-    for(let i=0;i<30;i++){
-      const row=document.querySelector(`.msg-row[data-msgid="${vnMsgId}"]`);
-      if(row){
-        const dot=row.querySelector('.vn-unread-dot');
-        const badge=row.querySelector('.vn-circle-unread-badge');
-        if(dot)dot.classList.add('hidden');
-        if(badge)badge.classList.add('hidden');
-        break;
-      }
-      await new Promise(r=>setTimeout(r,100));
-    }
-  }
-  // Сохраняем в IDB — помечаем как просмотренное
-  await withChatLock(fromPid,async()=>{
-    const msgs=await loadMsgs(fromPid);
+  const home=await _listenedHome(vnMsgId,fromPid);
+  // Скрываем ОБА индикатора: точку в мета-строке и бейдж на самом кружке
+  await _hideListenedUi(home,fromPid,vnMsgId,'.vn-unread-dot,.vn-circle-unread-badge');
+  await withChatLock(home,async()=>{
+    const msgs=await loadMsgs(home);
     const m=msgs.find(m=>m.id===vnMsgId);
-    if(m&&m.videoNote&&!m.voiceListened){m.voiceListened=true;await saveMsgs(fromPid,msgs);}
+    if(m&&m.videoNote&&!m.voiceListened){m.voiceListened=true;await saveMsgs(home,msgs);}
   }).catch(()=>{});
+  // Кружок мог быть перерисован уже после первого скрытия — повторяем, когда данные сохранены
+  await _hideListenedUi(home,fromPid,vnMsgId,'.vn-unread-dot,.vn-circle-unread-badge');
+  setTimeout(()=>_hideListenedUi(home,fromPid,vnMsgId,'.vn-unread-dot,.vn-circle-unread-badge'),700);
 }
 
 // ── Надёжная отправка vn-watched (работает офлайн) ──────────────────────────
@@ -5724,7 +5737,7 @@ setInterval(()=>{
   if(CALL&&!CALL.outgoing&&!CALL.seenSent&&!document.hidden&&wsUp){CALL.seenSent=true;wsSend({type:'call-seen',callId:CALL.id});}
 },1000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){_askPendingCall();setTimeout(_askPendingCall,2500);}});
-window.deleteGroupFromProfile=()=>_groupByPid(activePid).then(g=>g&&_showGroupDeleteChoices(g));
+window.deleteGroupFromProfile=()=>_gpGroup().then(g=>g&&_showGroupDeleteChoices(g));
 // ── Единый просмотр фото и видео ──
 setTimeout(()=>{
   let mv=null,lastId=null;
@@ -6013,7 +6026,27 @@ window.forgetPassword=()=>{
     }
   });
 };
-function formatText(text){if(!text)return'';let html=esc(text);html=html.replace(/(?<![\w\/=#.-])@?(bc-[a-z0-9]{2,4}-[a-z0-9]{2,4})(?![\w-])/gi,(m,id)=>`<span class="uid-link" data-uid="${id.toLowerCase()}">@${id}</span>`);html=html.replace(/\*([^*]+)\*/g,'<b>$1</b>');html=html.replace(/_([^_]+)_/g,'<i>$1</i>');html=html.replace(/~([^~]+)~/g,'<s>$1</s>');html=html.replace(/\|\|([^|]+)\|\|/g,'<span class="spoiler">$1</span>');html=html.replace(/(https?:\/\/[^\s<]+)/g,'<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');return html;}
+function formatText(text){
+  if(!text)return'';
+  let html=esc(text);
+  // Ссылки прячем в плейсхолдеры ДО форматирования: внутри ссылки *, _, ~, || ничего не меняют,
+  // поэтому ссылка (например, приглашение в группу) никогда не ломается.
+  const links=[];
+  html=html.replace(/https?:\/\/[^\s<]+/gi,m=>{
+    let url=m,tail='';
+    const t=url.match(/[.,!?;:)*~|]+$/);
+    if(t){tail=t[0];url=url.slice(0,-tail.length);}
+    if(!url||/^https?:\/\/$/i.test(url))return m;
+    links.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
+    return `\u0001${links.length-1}\u0002${tail}`;
+  });
+  html=html.replace(/(?<![\w\/=#.-])@?(bc-[a-z0-9]{2,4}-[a-z0-9]{2,4})(?![\w-])/gi,(m,id)=>`<span class="uid-link" data-uid="${id.toLowerCase()}">@${id}</span>`);
+  html=html.replace(/\*([^*]+)\*/g,'<b>$1</b>');
+  html=html.replace(/_([^_]+)_/g,'<i>$1</i>');
+  html=html.replace(/~([^~]+)~/g,'<s>$1</s>');
+  html=html.replace(/\|\|([^|]+)\|\|/g,'<span class="spoiler">$1</span>');
+  return html.replace(/\u0001(\d+)\u0002/g,(m,i)=>links[+i]);
+}
 
 async function forwardToFavorites(msgId){const msgs=await loadMsgs(activePid);const m=msgs.find(m=>m.id===msgId);if(!m)return;const newMsg={id:uid(),text:m.text||'',type:'sent',time:new Date().toISOString(),reactions:{},edited:false,delivered:true,forwarded:true};if(m.media){newMsg.media=m.media;newMsg.caption=m.caption;}if(m.voice){newMsg.voice=m.voice;newMsg.voiceDuration=m.voiceDuration;newMsg.voiceListened=true;}if(m.file){newMsg.file=m.file;}await upsertMsg(MY_ID,newMsg);const lastPreview=m.file?`${m.file.name}`:m.voice?'Голосовое':m.media?'Фото':(m.text||'').slice(0,28);await updateChat(MY_ID,{lastMsg:lastPreview,lastMsgTime:Date.now()});if(activePid===MY_ID)appendOrReloadMsg(MY_ID,newMsg);toast('Переслано в Избранное');}
 
@@ -7661,6 +7694,8 @@ function _groupNameRuns(){
     const sid=row.dataset.sender||(row.classList.contains('sent')?'__me':null);
     const nm=row.querySelector('.grp-sender');
     if(nm)nm.style.display=(sid&&sid===prev)?'none':'';
+    // Смена автора — отступ как в личных чатах (в группе все чужие сообщения «recv», CSS по :has() их не различает)
+    ch.classList.toggle('sender-change',!!(prev&&sid&&sid!==prev));
     prev=sid;
   }
 }
@@ -10318,7 +10353,7 @@ function buildVideoNoteBubble(m,isSent){
           const _pid=activePid;
           withChatLock(_pid,async()=>{const msgs=await loadMsgs(_pid);const mm=msgs.find(x=>x.id===m.id);if(mm){mm.voiceListened=true;await saveMsgs(_pid,msgs);}}).catch(()=>{});
           // Сигнал отправителю что видео просмотрено
-          if(activePid&&activePid!==MY_ID)sendVnWatched(activePid,m.id);
+          {const _t=String(activePid||'').startsWith('group:')?m.senderId:activePid;if(_t&&_t!==MY_ID)sendVnWatched(_t,m.id);}
         }
       }).catch(e=>{
         console.error('vn play error',e);
@@ -11015,7 +11050,7 @@ function buildVoiceBubble(m,isSent){
           if(mm){mm.voiceListened=true;await saveMsgs(pidForLock,msgs);}
         });
         dot.classList.add('hidden');
-        if(activePid!==MY_ID)sendVoiceListened(activePid,m.id);
+        {const _t=String(activePid||'').startsWith('group:')?m.senderId:activePid;if(_t&&_t!==MY_ID)sendVoiceListened(_t,m.id);}
       }
     }).catch(e=>console.error(e));
   }
@@ -11996,6 +12031,9 @@ function _saveGroups(){
   _groupsSaveChain=_groupsSaveChain.then(()=>_metaPut(GROUP_META_KEY,snapshot)).catch(e=>console.warn('[groups] save failed',e));
   return _groupsSaveChain;
 }
+let _gpOpenId='';
+// Профиль группы мог открыться раньше, чем activePid успел/смог сохраниться (возврат из выбора файла, перезагрузка WebView) — держим id отдельно.
+const _gpGroup=()=>_groupByPid(_gpOpenId||activePid);
 async function _groupByPid(pid){const id=String(pid||'').replace(/^group:/,'');return (await _groups()).find(g=>g.groupId===id)||null;}
 function _groupMember(g,id){return Array.isArray(g?.groupMembers)&&g.groupMembers.includes(String(id).toLowerCase());}
 function _groupRole(g,id){const key=String(id||'').toLowerCase();if(key===String(g?.groupOwner||'').toLowerCase())return 'owner';const r=g?.groupRoles||{};return String(r[key]||r[id]||'member').toLowerCase();}
@@ -12041,6 +12079,7 @@ function _groupLink(g){
 }
 function _parseInvite(text){
   let raw=String(text||'').trim();
+  {const u=raw.match(/https?:\/\/\S+/i);if(u)raw=u[0];}
   try{if(/^https?:\/\//i.test(raw))raw=new URL(raw).searchParams.get('join')||new URL(raw).hash||raw;}catch(_e){}
   try{raw=decodeURIComponent(raw);}catch(_e){}
   const m=raw.match(/(?:join[\/:=])?([A-Za-z0-9_-]{32,256})(?:[.:]([A-Za-z0-9_-]{40,}))?/i);
@@ -12053,7 +12092,7 @@ async function _groupKeyObj(g){
 }
 
 function _resizeGroupAvatar(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onerror=reject;r.onload=()=>{const im=new Image();im.onerror=reject;im.onload=()=>{const max=256,s=Math.min(1,max/im.width,max/im.height),c=document.createElement('canvas');c.width=Math.max(1,Math.round(im.width*s));c.height=Math.max(1,Math.round(im.height*s));c.getContext('2d').drawImage(im,0,0,c.width,c.height);resolve(c.toDataURL('image/jpeg',.78));};im.src=r.result;};r.readAsDataURL(file);});}
-async function handleGroupAvatarSelect(e){const f=e.target.files?.[0];e.target.value='';if(!f)return;try{const g=await _groupByPid(activePid);if(!g||!_groupCanAdmin(g)){toast('Нужны права администратора','err');return;}const data=await _resizeGroupAvatar(f);g.groupAvatar=data;g.avatar=data;await _groupPut(g);await _groupEnsureChat(g);renderGroupProfile(g);updateChatHeaderForGroup(g);renderChatList().catch(()=>{});if(wsUp)wsSend({type:'group-update',groupId:g.groupId,avatar:data});else toast('Аватар сохранён и будет отправлен при подключении','warn');}catch(err){console.warn('[groups] avatar',err);toast('Не удалось обработать аватар','err');}}
+async function handleGroupAvatarSelect(e){const f=e.target.files?.[0];e.target.value='';if(!f)return;try{const g=await _gpGroup();if(!g){toast('Группа не найдена, откройте её заново','err');return;}if(!_groupCanAdmin(g)){toast('Нужны права администратора','err');return;}const data=await _resizeGroupAvatar(f);g.groupAvatar=data;g.avatar=data;await _groupPut(g);await _groupEnsureChat(g);renderGroupProfile(g);updateChatHeaderForGroup(g);renderChatList().catch(()=>{});if(wsUp)wsSend({type:'group-update',groupId:g.groupId,avatar:data});else toast('Аватар сохранён и будет отправлен при подключении','warn');}catch(err){console.warn('[groups] avatar',err);toast('Не удалось обработать аватар','err');}}
 
 // ── Создание ──
 async function createGroupFromModal(){
@@ -12384,7 +12423,7 @@ function handleGroupEnvelope(){return;} // старый протокол рас�
 // ── Профиль группы и ссылка ──
 function renderGroupProfileIfOpen(){
   _renderGroupStatus();
-  if($('groupProfileModal')?.classList.contains('open'))_groupByPid(activePid).then(g=>g&&renderGroupProfile(g));
+  if($('groupProfileModal')?.classList.contains('open'))_gpGroup().then(g=>g&&renderGroupProfile(g));
 }
 function openUserProfile(id){
   id=String(id||'').toLowerCase();if(!id)return;
@@ -12405,7 +12444,7 @@ function openUserProfile(id){
 }
 document.addEventListener('click',e=>{const u=e.target.closest?.('.uid-link');if(!u)return;e.preventDefault();e.stopPropagation();openUserProfile(u.dataset.uid);},true);
 async function saveGroupInfo(){
-  const g=await _groupByPid(activePid);if(!g||!_groupCanAdmin(g))return;
+  const g=await _gpGroup();if(!g||!_groupCanAdmin(g))return;
   const title=$('groupEditName').value.trim(),about=$('groupEditAbout').value.trim();
   if(!title){toast('Введите название','err');return;}
   if(!wsUp){toast('Нет связи с сервером','err');return;}
@@ -12421,9 +12460,10 @@ async function openActiveGroupProfile(){
   $('groupProfileModal').classList.add('open');
   if(wsUp&&!g.inviteToken&&_groupMember(g,MY_ID))wsSend({type:'group-link-get',groupId:g.groupId});
 }
-function closeGroupProfile(){$('groupProfileModal')?.classList.remove('open');}
+function closeGroupProfile(){$('groupProfileModal')?.classList.remove('open');_gpOpenId='';}
 function closeGroupProfileOverlay(e){if(e.target.id==='groupProfileModal')closeGroupProfile();}
 function renderGroupProfile(g){
+  _gpOpenId=g.groupId;
   $('groupProfileTitle').textContent=g.groupName;
   $('groupCount').textContent='участников: '+(g.groupMembers||[]).length;
   $('groupDeleteBtn').hidden=!_groupCanAdmin(g);
@@ -12446,20 +12486,23 @@ function renderGroupProfile(g){
   const sec=(t,l)=>l.length?`<div class="gm-card"><div class="section-label">${t} — ${l.length}</div>${l.map(row).join('')}</div>`:'';
   $('groupMembersList').innerHTML=sec('В сети',on)+sec('Не в сети',off)||'<div class="group-modal-hint">Участников пока нет</div>';
 }
+// Текст приглашения: подпись + ссылка одним сообщением (как в мессенджерах). Сама ссылка подписи не содержит.
+function _groupInviteText(g,link){return `Приглашение в группу K-Chat «${g.groupName}»:\n${link}`;}
 async function copyGroupLink(){
-  const g=await _groupByPid(activePid);const link=_groupLink(g);
+  const g=await _gpGroup();const link=_groupLink(g);
   if(!link){toast('Ссылка ещё не готова','warn');if(wsUp&&g)wsSend({type:'group-link-get',groupId:g.groupId});return;}
-  if(navigator.share){try{await navigator.share({title:g.groupName,text:`Вступайте в группу «${g.groupName}» в K-Chat`,url:link});return;}catch(e){if(e&&e.name==='AbortError')return;}}
-  await copyToClipboard(link);toast('Ссылка скопирована');
+  const text=_groupInviteText(g,link);
+  if(navigator.share){try{await navigator.share({title:g.groupName,text});return;}catch(e){if(e&&e.name==='AbortError')return;}}
+  await copyToClipboard(text);toast('Приглашение скопировано');
 }
 async function resetGroupLink(){
-  const g=await _groupByPid(activePid);if(!g||g.groupOwner!==MY_ID)return;
+  const g=await _gpGroup();if(!g||g.groupOwner!==MY_ID)return;
   if(!confirm('Создать новую ссылку? Старая перестанет работать.'))return;
   if(!wsUp){toast('Нет соединения с сервером','err');return;}
   wsSend({type:'group-link-reset',groupId:g.groupId});
 }
 async function removeGroupMember(id){
-  const g=await _groupByPid(activePid);
+  const g=await _gpGroup();
   if(!g||!_groupCanAdmin(g)||_groupRole(g,id)==='owner'||!_groupMember(g,id))return;
   if(!wsUp){toast('Нет соединения с сервером','err');return;}
   wsSend({type:'group-member-remove',groupId:g.groupId,userId:id});
@@ -12494,7 +12537,7 @@ function _groupDeleteConfirm(g,all){showConfirm({title:all?'Удалить гр�
     _groupOp({type:'group-leave',groupId:g.groupId});await _groupCleanupLocal(g.groupId);}});}
 function _showGroupDeleteChoices(g){const overlay=$('confirmOverlay'),allBtn=$('confirmGroupAllBtn');$('confirmIcon').textContent='⚠';$('confirmTitle').textContent='Удалить группу';$('confirmText').textContent='Выберите, где удалить группу и её историю.';$('confirmYesBtn').textContent='Удалить у меня';$('confirmNoBtn').textContent='Отмена';if(allBtn){allBtn.textContent='Удалить у всех';allBtn.style.display=_groupCanAdmin(g)?'block':'none';}const close=()=>{overlay.classList.remove('open');if(allBtn)allBtn.style.display='none';};$('confirmYesBtn').onclick=()=>{close();_groupDeleteConfirm(g,false);};$('confirmNoBtn').onclick=()=>close();if(allBtn)allBtn.onclick=()=>{close();_groupDeleteConfirm(g,true);};overlay.onclick=e=>{if(e.target===overlay)close();};overlay.classList.add('open');}
 async function leaveGroup(){
-  const g=await _groupByPid(activePid);if(!g)return;
+  const g=await _gpGroup();if(!g)return;
   if(!confirm('Покинуть группу «'+g.groupName+'»?'))return;
   _groupOp({type:'group-leave',groupId:g.groupId});await _groupCleanupLocal(g.groupId);
 }
