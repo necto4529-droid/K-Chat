@@ -3295,7 +3295,7 @@ async function onWS(msg){
       if(eventId) wsSend({type:'ack-event',eventId});
       break;
     }
-    case 'pmusic-list':case 'pmusic-chunks':case 'pmusic-put-ready':case 'pmusic-put-done':case 'pmusic-error':{
+    case 'pmusic-links':case 'pmusic-list':case 'pmusic-chunks':case 'pmusic-put-ready':case 'pmusic-put-done':case 'pmusic-error':{
       _pmOnServer(msg);
       break;
     }
@@ -12743,6 +12743,7 @@ function _pmOnServer(msg){
       if(uid_!==MY_ID){const seen=lsGet(PM_SEEN_KEY,{});seen[uid_]=tr;lsSet(PM_SEEN_KEY,seen);}
       _pmResolve('list:'+uid_,tr);break;}
     case 'pmusic-chunks':_pmResolve(`get:${msg.userId}:${msg.trackId}:${msg.from}`,msg);break;
+    case 'pmusic-links':_pmResolve('links:'+msg.userId,msg);break;
     case 'pmusic-put-ready':_pmResolve('ready:'+msg.trackId,true);break;
     case 'pmusic-put-done':_pmResolve('done:'+msg.trackId,true);break;
     case 'pmusic-error':{
@@ -12923,6 +12924,12 @@ HTMLMediaElement.prototype.play=function(){
     if(this===PM.audio){GP.a=null;GP.key=null;}
     else if(this.tagName==='AUDIO'&&(this._gp||GP.pending)){
       this._gp=this._gp||GP.pending;GP.pending=null;GP.a=this;GP.key=this._gp.key;this.playbackRate=GP.rate;
+      try{
+        const ms=navigator.mediaSession,a=this;
+        ms.metadata=new MediaMetadata({title:a._gp.title||'Голосовое',album:'K-Chat'});
+        ms.setActionHandler('play',()=>a.play());ms.setActionHandler('pause',()=>a.pause());
+        ms.setActionHandler('previoustrack',null);ms.setActionHandler('nexttrack',null);
+      }catch(e){}
       if(!this._gpBound){this._gpBound=true;this.addEventListener('ended',()=>_gpAutoNext(this));for(const ev of ['play','pause','ended','timeupdate'])this.addEventListener(ev,()=>gpUpdate());}
     }
   }
@@ -12949,6 +12956,7 @@ async function pmPlay(owner,tracks,idx){
     PM.audio.src=PM.url;PM.loading=false;
     await PM.audio.play();
     _pmMediaSession();
+    _bgPrepare(owner);
   }catch(e){
     if(PM.token!==my)return;
     PM.loading=false;PM.err=true;
@@ -12956,6 +12964,40 @@ async function pmPlay(owner,tracks,idx){
   }
   pmRefreshUI(true);
 }
+// ── Нативный плеер Median: шторка и экран блокировки ──
+// Пока приложение открыто, играет веб-плеер. При сворачивании очередь передаётся
+// нативному плееру, при возврате забираем у него трек и позицию.
+const _bgLinks={};let _bgHand=null;
+const _bgApi=()=>window.median?.backgroundMedia;
+async function _bgPrepare(owner){
+  if(!IS_MEDIAN||!_bgApi())return;
+  try{
+    const r=await _pmReq('links:'+owner,{type:'pmusic-links',userId:owner},8000),base=SIGNAL_URL.replace(/^ws/,'http');
+    for(const [id,path] of Object.entries(r.links||{}))_bgLinks[owner+':'+id]=new URL(path,base).href;
+  }catch(e){console.warn('bg links',e);}
+}
+async function _bgHandOff(){
+  if(_bgHand||!_bgApi()||!pmPlaying())return;
+  const list=PM.tracks.map((t,i)=>({t,i,url:_bgLinks[PM.owner+':'+t.id]})).filter(x=>x.url),at=list.findIndex(x=>x.i===PM.idx);
+  if(at<0)return; // ссылки нет — остаётся веб-плеер
+  const h=_bgHand={list},time=PM.audio.currentTime;
+  const tracks=list.map((x,k)=>({url:x.url,title:x.t.title||'Трек',artist:x.t.artist||_pmOwnerName(PM.owner),album:'K-Chat',...(k===at?{time}:{})}));
+  PM.audio.pause();
+  try{const r=await _bgApi().streamPlaylist({currentTrackNumber:at,tracks});if(r&&r.success===false)throw new Error('refused');}
+  catch(e){console.warn('bg player',e);if(_bgHand===h){_bgHand=null;PM.audio.play().catch(()=>{});}}
+}
+async function _bgReturn(){
+  const h=_bgHand;if(!h)return;_bgHand=null;
+  let st=null;
+  try{st=await Promise.race([_bgApi().getPlayerStatus(),new Promise(r=>setTimeout(r,1500,null))]);}catch(e){}
+  try{_bgApi().stop();}catch(e){}
+  if(!st||PM.idx<0)return;
+  const x=h.list.find(x=>x.url===st.url)||h.list.find(x=>(x.t.title||'Трек')===st.title);
+  if(x&&x.i!==PM.idx)await pmPlay(PM.owner,PM.tracks,x.i);
+  if(st.currentTime>0)PM.audio.currentTime=st.currentTime/1000;
+  if(st.isPaused)PM.audio.pause();else PM.audio.play().catch(()=>{});
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)_bgHandOff();else _bgReturn();});
 function pmNext(){if(PM.idx<PM.tracks.length-1)pmPlay(PM.owner,PM.tracks,PM.idx+1);}
 function pmPrev(){if(PM.audio.currentTime>3){PM.audio.currentTime=0;return;}if(PM.idx>0)pmPlay(PM.owner,PM.tracks,PM.idx-1);}
 function pmToggle(){if(PM.idx<0)return;if(PM.err||!PM.audio.src){pmPlay(PM.owner,PM.tracks,PM.idx);return;}if(PM.audio.paused)PM.audio.play().catch(()=>{});else PM.audio.pause();}
