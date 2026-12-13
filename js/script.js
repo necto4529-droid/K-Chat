@@ -4373,7 +4373,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v5.8.0</span>
+          <span>v5.9.1</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -5424,6 +5424,7 @@ async function _callSig(c,kind,data={}){
 }
 const _CI={mic:'<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/>',
   off:'<path d="M9 9v2a3 3 0 0 0 5 2M15 9V6a3 3 0 0 0-6-1M5 11a7 7 0 0 0 11 5.7M19 11a7 7 0 0 1-.6 3M12 18v3M3 3l18 18"/>',
+  spk:'<path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',
   phone:'<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>'};
 function _callBtn(act,cls,icon,label){return `<div class="call-act"><button data-a="${act}" class="${cls}" aria-label="${label}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${_CI[icon]}</svg></button><span>${label}</span></div>`;}
 function _callUI(status){
@@ -5433,11 +5434,12 @@ function _callUI(status){
   if(status)c.status=status;
   const p=_memberProfile(c.peer),ringing=!c.outgoing&&!c.accepted;
   o.classList.toggle('waiting',!c.since);
-  o.innerHTML=`<div class="call-top">🔒 Сквозное шифрование<i class="call-bars"><b></b><b></b><b></b></i></div><div class="call-mid"><div class="call-ring"><div class="call-av">${avatarMarkup(p.avatar||'👤')}</div></div><div class="call-name">${esc(p.name||c.peer)}</div><div class="call-st">${esc(c.status)}</div></div><div class="call-btns">${ringing?_callBtn('end','no','phone','Отклонить')+_callBtn('accept','ok','phone','Принять'):_callBtn('mute',c.muted?'on':'',c.muted?'off':'mic',c.muted?'Включить':'Микрофон')+_callBtn('end','no','phone','Завершить')}</div>`;
+  o.innerHTML=`<div class="call-top">🔒 Сквозное шифрование<i class="call-bars"><b></b><b></b><b></b></i></div><div class="call-mid"><div class="call-ring"><div class="call-av">${avatarMarkup(p.avatar||'👤')}</div></div><div class="call-name">${esc(p.name||c.peer)}</div><div class="call-st">${esc(c.status)}</div></div><div class="call-btns">${ringing?_callBtn('end','no','phone','Отклонить')+_callBtn('accept','ok','phone','Принять'):_callBtn('mute',c.muted?'on':'',c.muted?'off':'mic',c.muted?'Включить':'Микрофон')+(c.canRoute?_callBtn('spk',c.speaker?'on':'','spk','Динамик'):'')+_callBtn('end','no','phone','Завершить')}</div>`;
   o.onclick=e=>{
     const a=e.target.closest('[data-a]')?.dataset.a;
     if(a==='accept')acceptCall();
     else if(a==='end')endCall(true);
+    else if(a==='spk')_callRoute(c,!c.speaker);
     else if(a==='mute'){c.muted=!c.muted;c.stream?.getAudioTracks().forEach(t=>t.enabled=!c.muted);_callUI();}
   };
 }
@@ -5453,7 +5455,7 @@ async function _opusSetup(c,send){
       const x=new Float32Array(ad.numberOfFrames);ad.copyTo(x,{planeIndex:0,format:'f32-planar'});
       const k=Math.max(1,Math.round(ad.sampleRate/24000)),y=new Float32Array(Math.floor(x.length/k));
       for(let i=0;i<y.length;i++)y[i]=x[i*k];
-      ad.close();c.node?.port.postMessage(y);
+      ad.close();if(y.some(v=>Math.abs(v)>.05))c.farAt=Date.now();c.node?.port.postMessage(y);
     },error:e=>{console.warn('opus dec',e);c.dec=null;}});
     c.dec.configure(cfg);
   }catch(e){console.warn('opus',e);c.enc=c.dec=null;}
@@ -5467,11 +5469,23 @@ function _callRing(c){const beep=()=>{navigator.vibrate?.(400);try{const x=c.ctx
 function _callQuiet(c){clearInterval(c.ring);navigator.vibrate?.(0);c.ctx?.close().catch(()=>{});c.ctx=null;}
 // Звонки идут только через наш сервер: голос зашифрован ключом чата.
 async function _callMic(c){
-  const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,...(c.devId?{deviceId:{exact:c.devId}}:{})}});
   if(CALL!==c){st.getTracks().forEach(t=>t.stop());throw new Error('ended');}
   st.getAudioTracks().forEach(t=>t.enabled=!c.muted);c.stream=st;_callWake();
 }
 // Микрофон отобрали (обычный звонок, смена гарнитуры): берём заново.
+async function _callRoute(c,speaker){
+  try{
+    const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
+    const ear=devs.find(d=>/earpiece|handset|receiver/i.test(d.label)),loud=devs.find(d=>/speakerphone/i.test(d.label));
+    const headset=devs.some(d=>/wired|bluetooth|usb/i.test(d.label));
+    if(CALL!==c||!ear||!loud||headset)return; // телефон не даёт выбирать или подключена гарнитура
+    c.devId=(speaker?loud:ear).deviceId;c.canRoute=true;c.speaker=speaker;
+    c.stream.getTracks().forEach(t=>t.stop());
+    await _callMic(c);c.src?.disconnect();c.src=c.actx.createMediaStreamSource(c.stream);c.src.connect(c.cap);
+    _callUI();
+  }catch(e){console.warn('call route',e);c.devId=null;c.canRoute=false;if(CALL===c)_callRemic(c);}
+}
 async function _callRemic(c){
   if(c.remic)return;c.remic=true;
   try{await _callMic(c);c.src?.disconnect();c.src=c.actx.createMediaStreamSource(c.stream);c.src.connect(c.cap);}catch(e){console.warn('call mic',e);}
@@ -5538,7 +5552,8 @@ function _recordCall(c,notify){
   })().catch(e=>console.warn('call log send',e));
 }
 function endCall(notify){
-  const c=CALL;if(!c)return;try{c.enc?.close();c.dec?.close();}catch(e){}
+  const c=CALL;if(!c)return;if(c.out){c.out.pause();c.out.srcObject=null;}
+  try{c.enc?.close();c.dec?.close();}catch(e){}
   CALL=null;_recordCall(c,notify);_callDone.add(c.id);_callQuiet(c);
   clearTimeout(c.noAnswer);clearInterval(c.stats);clearInterval(c.tone);c.wake?.release().catch(()=>{});
   c.stream?.getTracks().forEach(t=>t.stop());c.cap?.disconnect();c.node?.disconnect();c.actx?.close().catch(()=>{});
@@ -5547,7 +5562,10 @@ function endCall(notify){
 let _callChain=Promise.resolve();
 function onCallSignal(m){_callChain=_callChain.then(()=>_onCall(m)).catch(e=>console.warn('call signal',e));}
 async function _onCall(m){
-  const peer=m.from,key=await getKey(peer);if(!key||isContactBlocked(peer))return;
+  const peer=m.from;let key=await getKey(peer);
+  // приложение только что открыто по уведомлению: ключ может ещё загружаться
+  for(let i=0;!key&&i<10;i++){await new Promise(ok=>setTimeout(ok,500));key=await getKey(peer);}
+  if(!key||isContactBlocked(peer))return;
   // Собеседник не получил наше «завершить» и всё ещё на линии — повторяем.
   if(_callDone.has(m.callId)){if(m.kind==='answer')await _callSig({id:m.callId,peer},'end');return;}
   const d=JSON.parse(DEC.decode(await decData(base64ToArrayBuffer(m.payload),key)));
@@ -5652,6 +5670,7 @@ async function _relayStart(c){
     const caps=c.dec?128:0;
     if(c.muted){if(Date.now()-quietSent<2000)return;quietSent=Date.now();send(new Uint8Array([1|caps]));return;}
     const pcm=new Int16Array(e.data);
+    if((c.speaker||!c.canRoute)&&Date.now()-(c.farAt||0)<600&&pcm.every(v=>Math.abs(v)<12000))for(let k=0;k<pcm.length;k++)pcm[k]*=.25;
     if(c.peerOpus&&c.enc){
       c.encCfg(c.slow?16000:32000);
       const ad=new AudioData({format:'s16',sampleRate:24000,numberOfFrames:pcm.length,numberOfChannels:1,timestamp:ts,data:pcm});
@@ -5661,7 +5680,9 @@ async function _relayStart(c){
     if(c.slow){data=new Int16Array(pcm.length>>1);for(let k=0;k<data.length;k++)data[k]=(pcm[2*k]+pcm[2*k+1])>>1;}
     const body=_imaEncode(data,st),pkt=new Uint8Array(body.length+1);pkt[0]=(c.slow?4:2)|caps;pkt.set(body,1);send(pkt);
   }).catch(err=>console.warn('call send',err));};
-  src.connect(cap);cap.connect(ctx.destination);c.node.connect(ctx.destination);
+  src.connect(cap);cap.connect(ctx.destination);const dst=ctx.createMediaStreamDestination();c.node.connect(dst);c.out=new Audio();c.out.srcObject=dst.stream;
+  c.out.play().catch(()=>c.node.connect(ctx.destination));
+  _callRoute(c,false);
   c.stats=setInterval(()=>{
     const now=Date.now(),lag=now-c.last;
     if(lag>45000){toast('Связь потеряна','err');endCall(true);return;}
@@ -5688,11 +5709,19 @@ function onCallAudio(m){
     if(type===3){if(c.dec?.state==='configured')c.dec.decode(new EncodedAudioChunk({type:'key',timestamp:(c.rts=(c.rts||0)+60000),data:b.slice(1)}));return;}
     let pcm=_imaDecode(b.slice(1));
     if(type===4){const y=new Float32Array(pcm.length*2);for(let k=0;k<y.length;k++){const f=k/2,n=f|0;y[k]=pcm[n]+((pcm[n+1]??pcm[n])-pcm[n])*(f-n);}pcm=y;}
-    c.node.port.postMessage(pcm);
+    if(pcm.some(v=>Math.abs(v)>.05))c.farAt=Date.now();c.node.port.postMessage(pcm);
   }).catch(e=>console.warn('call audio',e));
 }
 
 window.startCall=startCall;
+// Забираем ожидающий звонок сами: после запуска, переподключения и возврата в приложение.
+let _askedCall=false;
+function _askPendingCall(){if(wsUp){wsSend({type:'call-pending'});_askedCall=true;}}
+setInterval(()=>{
+  if(!wsUp)_askedCall=false;else if(!_askedCall)setTimeout(_askPendingCall,1200),_askedCall=true;
+  if(CALL&&!CALL.outgoing&&!CALL.seenSent&&!document.hidden&&wsUp){CALL.seenSent=true;wsSend({type:'call-seen',callId:CALL.id});}
+},1000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){_askPendingCall();setTimeout(_askPendingCall,2500);}});
 window.deleteGroupFromProfile=()=>_groupByPid(activePid).then(g=>g&&_showGroupDeleteChoices(g));
 function _markFwd(ids=[]){
   const set=new Set(lsGet('bc_fwd_ids',[]));ids.forEach(x=>set.add(x));lsSet('bc_fwd_ids',[...set].slice(-3000));
