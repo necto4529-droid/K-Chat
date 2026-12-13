@@ -2384,3 +2384,9 @@ body.power-save #mediaViewer,body.power-save .mv-slide.anim,body.power-save .mv-
 #mediaViewer .mv-menu button[hidden]{display:none}
 .mv-menu svg{width:20px;height:20px;flex:none}
 body:has(#mediaViewer) .toast{z-index:16000}
+
+/* Перемотка удержанием полоски плеера */
+.gp-bar{touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.gp-bar .gp-line{pointer-events:none}
+.gp-bar.scrub .gp-line{height:5px;border-radius:0 3px 3px 0}
+.gp-bar.scrub .gp-sub{color:var(--g);font-weight:700}
