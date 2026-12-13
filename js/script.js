@@ -4382,7 +4382,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v6.3.0</span>
+          <span>v6.4.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -5749,7 +5749,7 @@ setTimeout(()=>{
   async function open(id,src,kind){
     mv?.close();
     let list=[];
-    if(id&&activePid)list=(await loadMsgs(activePid)).filter(m=>!m.videoNote&&part(m)&&(part(m).data||part(m).blobId)).map(m=>({m,kind:kindOf(m)}));
+    if(id&&(window._mvPid||activePid))list=(await loadMsgs(window._mvPid||activePid)).filter(m=>!m.videoNote&&part(m)&&(part(m).data||part(m).blobId)).map(m=>({m,kind:kindOf(m)}));
     let i=list.findIndex(x=>x.m.id===id&&x.kind===kind);
     if(i<0){list=[{src,kind}];i=0;}
     const o=document.createElement('div');o.id='mediaViewer';
@@ -5851,7 +5851,7 @@ setTimeout(()=>{
       setTimeout(()=>{busy=false;trim();syncChrome();activate();},300);
     }
     const close=()=>{
-      token++;slides.forEach(sl=>sl.w.querySelector('video')?.pause());
+      window._mvPid=null;token++;slides.forEach(sl=>sl.w.querySelector('video')?.pause());
       document.removeEventListener('keydown',key);mv=null;
       o.classList.add('closing');o.style.background='rgba(0,0,0,0)';
       setTimeout(()=>o.remove(),180);
@@ -5915,8 +5915,67 @@ setTimeout(()=>{
   }
   window.openChatPhotoViewer=(m,src)=>open(m.id,src,'photo');
   window.openLightbox=src=>open(null,src,'photo');
-  window.openVideoLightbox=src=>open(lastId,src,'video');
+  window.openVideoLightbox=(src,id)=>open(id||lastId,src,'video');
 },0);
+// ── Медиа и голосовые в профиле собеседника ──
+async function _sharedMedia(pid){
+  const box=$('upShared');if(!box)return;
+  const all=(await loadMsgs(pid)).slice().reverse();
+  const part=m=>m.media||(/^(video|image)\//.test(m.file?.type||'')?m.file:null);
+  const media=all.filter(m=>!m.videoNote&&!m.voice&&(part(m)?.data||part(m)?.blobId));
+  const voices=all.filter(m=>m.voice?.data||m.voice?.blobId||(m.videoNote&&(m.videoData||m.videoBlobId)));
+  const url=async(data,blobId,type)=>{if(data)return data;const b=await loadBlob(blobId);return b?URL.createObjectURL(new Blob([b],{type:type||''})):null;};
+  const time=t=>`${Math.floor((t||0)/60)}:${String(Math.round(t||0)%60).padStart(2,'0')}`;
+  const date=m=>m.time?new Date(m.time).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}):'';
+  const month=m=>m.time?new Date(m.time).toLocaleDateString('ru-RU',{month:'long',year:'numeric'}):'';
+  box.innerHTML=`<div class="up-tabs"><button class="on" data-tab="m">Медиа</button><button data-tab="v">Голосовые</button></div><div class="up-pane" data-pane="m"></div><div class="up-pane" data-pane="v" hidden></div>`;
+  box.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
+    box.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('on',x===b));
+    box.querySelectorAll('.up-pane').forEach(p=>p.hidden=p.dataset.pane!==b.dataset.tab);
+  });
+  const [mp,vp]=box.querySelectorAll('.up-pane');
+  if(!media.length)mp.innerHTML='<div class="up-none">Пока нет фото и видео</div>';
+  if(!voices.length)vp.innerHTML='<div class="up-none">Пока нет голосовых сообщений</div>';
+  let last='',grid;
+  for(const m of media){
+    if(month(m)!==last){last=month(m);mp.insertAdjacentHTML('beforeend',`<div class="up-month">${last}</div>`);grid=document.createElement('div');grid.className='up-grid';mp.appendChild(grid);}
+    const x=part(m),video=/^video/.test(x.type||''),cell=document.createElement('button');grid.appendChild(cell);
+    url(x.data||x._tempUrl,x.blobId,x.type).then(u=>{
+      if(!u)return;
+      cell.innerHTML=video?`<video muted playsinline preload="metadata" src="${u}#t=0.1"></video><span>▶${x.duration||m.duration?' '+time(x.duration||m.duration):''}</span>`:`<img loading="lazy" src="${u}" alt="">`;
+      cell.onclick=()=>{window._mvPid=pid;openChatPhotoViewer(m,u);if(video)openVideoLightbox(u,m.id);};
+    });
+  }
+  const rows=new Map();
+  const paint=()=>rows.forEach((row,id)=>{
+    const a=GP.key===id?GP.a:null,playing=a&&!a.paused;
+    row.querySelector('.up-play').textContent=playing?'❚❚':'▶';
+    row.querySelector('small').textContent=a?`${time(a.currentTime)} / ${row.dataset.dur}`:row.dataset.info;
+  });
+  for(const m of voices){
+    const who=m.type==='sent'?'Вы':_memberProfile(pid).name||pid,dur=time(m.voiceDuration||m.duration||m.voice?.duration);
+    const row=document.createElement('button');row.className='up-voice'+(m.videoNote?' round':'');
+    row.dataset.dur=dur;row.dataset.info=`${date(m)} · ${dur}`;
+    row.innerHTML=`<i class="up-play">▶</i><span><b>${esc(m.videoNote?'Видеосообщение':who)}</b><small>${row.dataset.info}</small></span>`;
+    vp.appendChild(row);
+    if(m.videoNote){
+      url(m.videoData,m.videoBlobId,m.videoMime||'video/webm').then(u=>{
+        if(!u)return;
+        row.insertAdjacentHTML('afterbegin',`<video muted playsinline preload="metadata" src="${u}#t=0.1"></video>`);
+        row.onclick=()=>{window._mvPid=pid;openVideoLightbox(u,m.id);};
+      });
+      continue;
+    }
+    rows.set(m.id,row);
+    row.onclick=async()=>{
+      if(GP.a&&GP.key===m.id){if(GP.a.paused)GP.a.play();else GP.a.pause();return;}
+      const u=await url(m.voice.data,m.voice.blobId,'audio/webm');if(!u)return toast('Файл недоступен','warn');
+      const a=new Audio(u);a._gp={key:m.id,pid,title:'Голосовое · '+who};
+      for(const ev of ['play','pause','timeupdate','ended'])a.addEventListener(ev,paint);
+      a.play().catch(()=>toast('Не удалось воспроизвести','err'));
+    };
+  }
+}
 function _markFwd(ids=[]){
   const set=new Set(lsGet('bc_fwd_ids',[]));ids.forEach(x=>set.add(x));lsSet('bc_fwd_ids',[...set].slice(-3000));
   document.querySelectorAll('.msg-row').forEach(row=>{if(ids.includes(row.dataset.msgid))_fwdLabel(row);});
@@ -12449,7 +12508,8 @@ function openUserProfile(id){
   let m=$('userProfileModal');
   if(!m){m=document.createElement('div');m.id='userProfileModal';m.className='modal-overlay page';document.body.appendChild(m);m.onclick=e=>{if(e.target===m)m.classList.remove('open');};}
   const p=_memberProfile(id),me=id===MY_ID,on=me||!!online[id],known=p.name&&p.name!==id;
-  m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">Профиль</div></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div><div id="pmProfileMusic" class="gm-card pm-card" hidden></div><div class="up-actions">${me?'':'<button class="up-act" data-act="write"><svg class="lucide-icon lucide lucide-message-circle" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg><span>Написать</span></button><button class="up-act" data-act="call"><svg class="lucide-icon lucide lucide-phone" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg><span>Позвонить</span></button>'}<button class="up-act" data-act="copy"><svg class="lucide-icon lucide lucide-copy" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></svg><span>Копировать ID</span></button></div><div class="gm-card up-info"><div class="up-field"><div class="up-about${p.about?'':' empty'}">${p.about?esc(p.about):'Не указано'}</div><span>Описание</span></div><div class="up-field" data-act="copy"><code>@${esc(id)}</code><span>ID</span></div></div></div>`;
+  m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">Профиль</div></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div><div id="pmProfileMusic" class="gm-card pm-card" hidden></div><div class="up-actions">${me?'':'<button class="up-act" data-act="write"><svg class="lucide-icon lucide lucide-message-circle" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg><span>Написать</span></button><button class="up-act" data-act="call"><svg class="lucide-icon lucide lucide-phone" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg><span>Позвонить</span></button>'}<button class="up-act" data-act="copy"><svg class="lucide-icon lucide lucide-copy" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></svg><span>Копировать ID</span></button></div><div class="gm-card up-info"><div class="up-field"><div class="up-about${p.about?'':' empty'}">${p.about?esc(p.about):'Не указано'}</div><span>Описание</span></div><div class="up-field" data-act="copy"><code>@${esc(id)}</code><span>ID</span></div></div>${me?'':'<div id="upShared"></div>'}</div>`;
+  if(!me)_sharedMedia(id).catch(e=>console.warn('shared media',e));
   m.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
     const a=b.dataset.act;
     if(a==='copy'){copyToClipboard('@'+id).then(()=>toast('ID скопирован'));return;}
