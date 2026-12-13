@@ -2281,3 +2281,39 @@ body.power-save #mediaViewer,body.power-save .mv-slide.anim,body.power-save .mv-
 
 .page .up-sheet .pm-card{margin:14px 0 0;padding:10px 14px!important;border:1px solid var(--border)!important;border-radius:16px;background:rgba(127,127,127,.08)!important}
 .page .up-sheet .pm-card[hidden]{display:none}
+
+/* ── Страницы на весь экран: группа, настройки, мой профиль ── */
+#settingsModal .settings-sheet,#profileModal .profile-sheet{width:100%;max-width:600px;height:100dvh;max-height:100dvh;margin:0 auto;border:0;border-radius:0;background:var(--bg);overflow-y:auto;box-sizing:border-box;padding:var(--safe-t,0px) 14px calc(24px + var(--safe-b,0px));transform:none}
+#settingsModal .profile-topbar,#profileModal .profile-topbar,#groupProfileModal .profile-topbar{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:8px;margin:0 -14px 8px;padding:10px 14px;background:var(--bg);border-bottom:1px solid var(--border);text-align:left}
+#settingsModal .back-btn,#profileModal .back-btn{background:none;border:0;cursor:pointer}
+#settingsModal .settings-card{border-radius:16px}
+#settingsModal .settings-profile-open{padding:16px;gap:14px}
+#settingsModal .settings-profile-avatar{width:64px;height:64px;font-size:30px;border-radius:50%;overflow:hidden}
+#settingsModal .settings-profile-name{font-size:18px;font-weight:700}
+.gp-hero,#profileModal .profile-editor>.profile-avatar-edit{text-align:center}
+.gp-hero{margin:0 -14px;padding:14px 14px 4px;background:linear-gradient(var(--g-10),transparent)}
+.page #groupCount{text-align:center}
+.page .gp-sheet .up-actions{margin:10px 0}
+.page .gp-sheet #groupEditBtn{margin:0;display:flex}
+.page .gp-sheet #groupEditBtn[hidden]{display:none}
+.page .gp-sheet .up-act{width:auto;margin:0;border:1px solid var(--border);background:var(--g-10);color:var(--g)}
+.gp-sheet:has(#groupInviteControls[style*="display: none"]) [data-inv]{display:none}
+.gp-sheet .gm-card .group-member-row+.group-member-row{border-top:1px solid var(--border)}
+#profileModal .profile-editor{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:0}
+#profileModal .profile-avatar-edit{align-self:center;position:relative;margin-top:14px;cursor:pointer}
+#profileModal #profileAvatarPreview{width:120px;height:120px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:54px;background:var(--g-20)}
+#profileModal #profileAvatarPreview img{width:100%;height:100%;object-fit:cover}
+#profileModal .profile-avatar-edit span{display:block;margin-top:8px;color:var(--g);font-weight:600;font-size:13px}
+#profileModal .gm-sub{text-align:center;margin-bottom:8px}
+.pf-card,#profileModal .pm-entry,#profileModal .profile-id-card{width:100%;box-sizing:border-box;margin:8px 0 0;padding:12px 14px;border:1px solid var(--border);border-radius:16px;background:rgba(127,127,127,.08)}
+.pf-card .section-label{display:block;margin:6px 0 2px;color:var(--g)}
+.pf-card .input{width:100%;margin:0;padding:6px 0;background:none;border:0;border-bottom:1px solid var(--border);border-radius:0;resize:none}
+.pf-card textarea.input{border-bottom:0}
+.pf-note{font-size:12px;color:var(--muted);padding:6px 14px}
+#profileModal #profileSaveBtn{position:sticky;bottom:calc(8px + var(--safe-b,0px));width:100%;margin-top:16px}
+#groupProfileModal .modal.gp-sheet{height:100dvh;max-height:100dvh}
+.gp-hero{width:auto;align-self:stretch}
+/* подпись «Изменить» под аватаром, а не поверх него */
+#groupProfileModal .group-avatar-picker,#profileModal .profile-avatar-edit{display:flex;flex-direction:column;align-items:center;width:auto;height:auto;overflow:visible;background:none;border:0;box-shadow:none;border-radius:0;margin-left:auto;margin-right:auto}
+#groupProfileModal .group-avatar-picker small,#profileModal .profile-avatar-edit span{position:static;inset:auto;width:auto;padding:0;margin-top:8px;background:none;color:var(--g);font-size:13px;font-weight:600;line-height:1.3}
+#groupProfileModal .group-avatar-picker small[hidden]{display:none}
