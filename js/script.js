@@ -3988,6 +3988,7 @@ applyEnergySave(lsGet('bc_energy_save', false));
 
 window.openSettings=()=>openSettingsModal();
 window.closeSettingsModal=()=>closeSettingsModal();
+window.closeSettingsModal=()=>closeSettingsModal();
 
 // Автоматическая регистрация FCM в K-Chat после авторизации WebSocket.
 // Токен сохраняем локально: если Median выдаёт его с задержкой или WS
@@ -4180,15 +4181,15 @@ function _refreshProfileSettingsCard(){
 function openProfileModal(){
   let modal=$('profileModal');
   if(!modal){
-    modal=document.createElement('div');modal.id='profileModal';modal.className='modal-overlay';
+    modal=document.createElement('div');modal.id='profileModal';modal.className='modal-overlay page';
     modal.innerHTML=`<div class="profile-sheet">
-      <div class="modal-handle"></div><div class="profile-topbar"><button class="back-btn" id="profileBackBtn">‹</button><div class="bar-title">Мой профиль</div></div>
+      <div class="profile-topbar"><button class="back-btn" id="profileBackBtn">‹</button><div class="bar-title">Мой профиль</div></div>
       <div class="profile-editor">
         <label class="profile-avatar-edit" for="profileAvatarInput"><div id="profileAvatarPreview">👤</div><span>Изменить</span></label>
         <input id="profileAvatarInput" type="file" accept="image/*" hidden>
-        <div class="profile-hint">Аватар сжимается до 480×480 и хранится на устройствах</div>
-        <label class="section-label" for="profileNameInput">Имя</label><input class="input" id="profileNameInput" maxlength="80" placeholder="Как вас будут видеть собеседники" autocomplete="name">
-        <label class="section-label" for="profileAboutInput">Описание</label><textarea class="input" id="profileAboutInput" maxlength="140" rows="3" placeholder="Расскажите о себе"></textarea>
+        <div class="up-name" id="profileHeroName"></div><div class="gm-sub on">в сети</div>
+        <div class="pf-card"><label class="section-label" for="profileNameInput">Имя</label><input class="input" id="profileNameInput" maxlength="80" placeholder="Как вас будут видеть собеседники" autocomplete="name">
+        <label class="section-label" for="profileAboutInput">Описание</label><textarea class="input" id="profileAboutInput" maxlength="140" rows="3" placeholder="Расскажите о себе"></textarea></div><div class="pf-note">Имя, фото и описание видят ваши собеседники.</div>
         <button class="pm-entry" id="profileMusicBtn" type="button"><span class="pm-entry-ic">♪</span><span class="pm-entry-tx"><b>Музыка в профиле</b><small id="pmEntrySub">Добавьте треки — их услышат в вашем профиле</small></span><span class="pm-entry-ar">›</span></button>
         <div class="profile-id-card"><div><div class="section-label">Мой ID</div><code id="profileMyId"></code></div><button class="settings-copy-pill" id="profileCopyId">Копировать</button></div>
         <button class="btn" id="profileSaveBtn">Сохранить профиль</button>
@@ -4220,7 +4221,8 @@ function openProfileModal(){
       if(wsUp)await _drainOutbox().catch(()=>{});
     };
   }
-  const p=getMyProfile();$('profileNameInput').value=p.name||'';$('profileMyId').textContent=MY_ID;
+  const p=getMyProfile();$('profileNameInput').value=p.name||'';$('profileMyId').textContent=MY_ID;$('profileHeroName').textContent=p.name||'Ваше имя';
+  $('profileNameInput').oninput=e=>{$('profileHeroName').textContent=e.target.value||'Ваше имя';};
   $('profileAboutInput').value=p.about;$('profileAvatarPreview').innerHTML=avatarMarkup(p.avatar||'👤');$('profileAvatarPreview').dataset.avatar=/^data:image\//.test(p.avatar||'')?p.avatar:'';
   try{const n=_pmOwn().length;$('pmEntrySub').textContent=n?`Треков: ${n}`:'Добавьте треки — их услышат в вашем профиле';}catch(e){}
   modal.classList.add('open');
@@ -4231,19 +4233,13 @@ function openSettingsModal(){
   if(!modal){
     modal = document.createElement('div');
     modal.id = 'settingsModal';
-    modal.className = 'modal-overlay';
+    modal.className = 'modal-overlay page';
     // Строим sheet с новым дизайном
     modal.innerHTML = `
       <div class="settings-sheet">
-        <div class="modal-handle" style="width:36px;height:4px;background:rgba(255,255,255,.15);border-radius:2px;margin:14px auto 0"></div>
+      <div class="profile-topbar"><button class="back-btn" onclick="closeSettingsModal()">‹</button><div class="bar-title">Настройки</div></div>
 
-        <!-- Header -->
-        <div class="settings-hdr">
-          <div class="settings-hdr-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /> </svg></div>
-          <span class="settings-hdr-title">Настройки</span>
-        </div>
-
-        <!-- Мой профиль -->
+      <!-- Мой профиль -->
         <div class="settings-sec">
           <div class="settings-card settings-profile-open" id="settingsProfileOpen">
             <div class="settings-profile-avatar" id="settingsProfileAvatar">👤</div>
@@ -4386,7 +4382,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v6.0.1</span>
+          <span>v6.2.0</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
