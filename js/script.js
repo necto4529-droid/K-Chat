@@ -387,7 +387,6 @@ function _migrateLegacyOutbox(){
     localStorage.removeItem('kchat_outbox');
   }catch(e){}
 }
-$('homeMyId').title=MY_ID+' — нажми чтобы скопировать';
 window.copyMyId=()=>copyToClipboard(MY_ID).then(()=>toast('ID скопирован ✓'));
 async function copyToClipboard(text){try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);return;}}catch(e){}const ta=document.createElement('textarea');ta.value=text;ta.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0';document.body.appendChild(ta);ta.focus();ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}
 
@@ -3547,6 +3546,8 @@ async function handleEnvelope(from,env){
     await handleInReaction(from,env.msgId,env.emoji);
   }else if(env.type==='edit'){
     await handleInEdit(from,env.msgId,env.newText,env.ts);
+  }else if(env.type==='chat-wipe'){
+    await handleInChatWipe(from);
   }else if(env.type==='delete'){
     await handleInDelete(from,env.msgId);
   }else if(env.type==='typing'){
@@ -4218,48 +4219,46 @@ function openProfileModal(){
   if(!modal){
     modal=document.createElement('div');modal.id='profileModal';modal.className='modal-overlay page';
     modal.innerHTML=`<div class="profile-sheet">
-      <div class="profile-topbar"><button class="back-btn" id="profileBackBtn">‹</button><div class="bar-title">Мой профиль</div></div>
+      <div class="profile-topbar"><button class="back-btn" id="profileBackBtn">‹</button><div class="bar-title">Изменить профиль</div></div>
       <div class="profile-editor">
-        <label class="profile-avatar-edit" for="profileAvatarInput"><div id="profileAvatarPreview">👤</div><span>Изменить</span></label>
+        <label class="profile-avatar-edit" for="profileAvatarInput"><div id="profileAvatarPreview">👤</div><span>Изменить фото</span></label>
         <input id="profileAvatarInput" type="file" accept="image/*" hidden>
-        <div class="up-name" id="profileHeroName"></div><div class="gm-sub on">в сети</div>
-        <div class="pf-card"><label class="section-label" for="profileNameInput">Имя</label><input class="input" id="profileNameInput" maxlength="80" placeholder="Как вас будут видеть собеседники" autocomplete="name">
-        <label class="section-label" for="profileAboutInput">Описание</label><textarea class="input" id="profileAboutInput" maxlength="140" rows="3" placeholder="Расскажите о себе"></textarea></div><div class="pf-note">Имя, фото и описание видят ваши собеседники.</div>
-        <button class="pm-entry" id="profileMusicBtn" type="button"><span class="pm-entry-ic">♪</span><span class="pm-entry-tx"><b>Музыка в профиле</b><small id="pmEntrySub">Добавьте треки — их услышат в вашем профиле</small></span><span class="pm-entry-ar">›</span></button>
-        <div class="profile-id-card"><div><div class="section-label">Мой ID</div><code id="profileMyId"></code></div><button class="settings-copy-pill" id="profileCopyId">Копировать</button></div>
-        <button class="btn" id="profileSaveBtn">Сохранить профиль</button>
+        <div class="pf-card"><label class="section-label" for="profileNameInput">Имя</label><input class="input" id="profileNameInput" maxlength="80" placeholder="Как вас будут видеть собеседники" autocomplete="off">
+        <label class="section-label" for="profileAboutInput">Описание</label><textarea class="input" id="profileAboutInput" maxlength="140" rows="3" placeholder="Расскажите о себе"></textarea><div class="pf-count"><span id="profileAboutCount">0</span>/140</div></div>
+        <div class="pf-note">Имя, фото и описание видят ваши собеседники. Описание передаётся вместе с текстовыми и голосовыми сообщениями.</div>
+        <button class="btn" id="profileSaveBtn">Сохранить</button>
       </div></div>`;
-    document.body.appendChild(modal);
-    $('profileBackBtn').onclick=()=>modal.classList.remove('open');
-    modal.addEventListener('click',e=>{if(e.target===modal)modal.classList.remove('open');});
-    $('profileAvatarInput').onchange=async e=>{try{$('profileAvatarPreview').innerHTML=avatarMarkup(await _resizeProfileAvatar(e.target.files[0]));$('profileAvatarPreview').dataset.avatar=$('profileAvatarPreview').querySelector('img')?.src||'';}catch(err){toast(err.message||'Не удалось обработать аватар','err');}};
-    $('profileMusicBtn').onclick=()=>pmOpenEditor();
-    $('profileCopyId').onclick=()=>copyToClipboard(MY_ID).then(()=>toast('ID скопирован ✓'));
-    $('profileSaveBtn').onclick=async()=>{
-      const p=getMyProfile(),name=$('profileNameInput').value.trim();
-      const img=$('profileAvatarPreview').dataset.avatar||p.avatar||'👤';
-      if(!name){toast('Введите имя','err');return;}
-      const next={name,avatar:img,about:$('profileAboutInput').value.trim(),version:(p.version||0)+1};lsSet(PROFILE_KEY,next);
-      const chats=await loadChats();for(const c of chats)lsSet(`bc_profile_sent_${c.peerId}`,false);
-      _refreshProfileSettingsCard();renderChatList();modal.classList.remove('open');toast('Профиль сохранён ✓');
-      // Синхронизируем не только существующие чаты, но и контакты без истории.
-      // Иначе профиль ждал бы следующего обычного сообщения.
-      const profilePeers=[...new Set(chats.filter(c=>!c.isGroup&&!String(c.peerId||'').startsWith('group:')).map(c=>c.peerId).concat(loadContacts().map(c=>c.id)))];
-      for(const pid of profilePeers){
-        if(pid===MY_ID)continue;
-        lsSet(`bc_profile_sent_${pid}`,false);
-        _queueProfileSync(pid);
-      }
-      // Не полагаемся только на setTimeout: пользователь может сразу закрыть
-      // приложение после сохранения. Durable-запись уже создана, а этот await
-      // даёт ей немедленную попытку уйти в открытый WebSocket.
-      if(wsUp)await _drainOutbox().catch(()=>{});
-    };
   }
-  const p=getMyProfile();$('profileNameInput').value=p.name||'';$('profileMyId').textContent=MY_ID;$('profileHeroName').textContent=p.name||'Ваше имя';
-  $('profileNameInput').oninput=e=>{$('profileHeroName').textContent=e.target.value||'Ваше имя';};
-  $('profileAboutInput').value=p.about;$('profileAvatarPreview').innerHTML=avatarMarkup(p.avatar||'👤');$('profileAvatarPreview').dataset.avatar=/^data:image\//.test(p.avatar||'')?p.avatar:'';
-  try{const n=_pmOwn().length;$('pmEntrySub').textContent=n?`Треков: ${n}`:'Добавьте треки — их услышат в вашем профиле';}catch(e){}
+  document.body.appendChild(modal);
+  $('profileBackBtn').onclick=()=>modal.classList.remove('open');
+  modal.onclick=e=>{if(e.target===modal)modal.classList.remove('open');};
+  $('profileAvatarInput').onchange=async e=>{try{$('profileAvatarPreview').innerHTML=avatarMarkup(await _resizeProfileAvatar(e.target.files[0]));$('profileAvatarPreview').dataset.avatar=$('profileAvatarPreview').querySelector('img')?.src||'';}catch(err){toast(err.message||'Не удалось загрузить фото','err');}e.target.value='';};
+  $('profileAboutInput').oninput=()=>{$('profileAboutCount').textContent=$('profileAboutInput').value.length;};
+  $('profileSaveBtn').onclick=async()=>{
+    const p=getMyProfile(),name=$('profileNameInput').value.trim();
+    const img=$('profileAvatarPreview').dataset.avatar||p.avatar||'👤';
+    if(!name){toast('Введите имя','err');return;}
+    const next={name,avatar:img,about:$('profileAboutInput').value.trim(),version:(p.version||0)+1};lsSet(PROFILE_KEY,next);
+    const chats=await loadChats();for(const c of chats)lsSet(`bc_profile_sent_${c.peerId}`,false);
+    _refreshProfileSettingsCard();renderChatList();
+    // Закрываем редактор и показываем обновлённую страницу профиля
+    modal.classList.remove('open');openUserProfile(MY_ID);toast('Профиль сохранён ✓');
+    // Синхронизируем не только существующие чаты, но и контакты без истории.
+    // Иначе профиль ждал бы следующего обычного сообщения.
+    const profilePeers=[...new Set(chats.filter(c=>!c.isGroup&&!String(c.peerId||'').startsWith('group:')).map(c=>c.peerId).concat(loadContacts().map(c=>c.id)))];
+    for(const pid of profilePeers){
+      if(pid===MY_ID)continue;
+      lsSet(`bc_profile_sent_${pid}`,false);
+      _queueProfileSync(pid);
+    }
+    // Не полагаемся только на setTimeout: пользователь может сразу закрыть
+    // приложение после сохранения. Durable-запись уже создана, а этот await
+    // даёт ей немедленную попытку уйти в открытый WebSocket.
+    if(wsUp)await _drainOutbox().catch(()=>{});
+  };
+  const p=getMyProfile();$('profileNameInput').value=p.name||'';
+  $('profileAboutInput').value=p.about||'';$('profileAboutCount').textContent=($('profileAboutInput').value||'').length;
+  $('profileAvatarPreview').innerHTML=avatarMarkup(p.avatar||'👤');$('profileAvatarPreview').dataset.avatar=/^data:image\//.test(p.avatar||'')?p.avatar:'';
   modal.classList.add('open');
 }
 window.openProfileModal=openProfileModal;
@@ -4434,7 +4433,7 @@ function openSettingsModal(){
 
   _refreshProfileSettingsCard();
   const profileOpen=document.getElementById('settingsProfileOpen');
-  if(profileOpen)profileOpen.onclick=openProfileModal;
+  if(profileOpen)profileOpen.onclick=()=>openUserProfile(MY_ID);
 
   const auditCount=document.getElementById('wsAuditCount');
   if(auditCount)auditCount.textContent=String(lsGet(WS_AUDIT_KEY,[]).length);
@@ -5072,29 +5071,7 @@ async function showChatCtx(pid,tx,ty){
     closeAll();
     if(pid===MY_ID){toast('Чат "Избранное" нельзя удалить','warn');return;}
     if(chat.isGroup){_groupByPid(pid).then(g=>g&&_showGroupDeleteChoices(g));return;}
-    showConfirm({
-      icon:'<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M10 11v6\" /> <path d=\"M14 11v6\" /> <path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\" /> <path d=\"M3 6h18\" /> <path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\" /> </svg>',
-      title:'Удалить чат?',
-      text:'История сообщений и ключ шифрования будут удалены с этого устройства. Собеседник не будет уведомлён.',
-      yesLabel:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg> Удалить чат',
-      noLabel:'Отмена',
-      onYes:async()=>{
-        if(activePid===pid){activePid='';stopPeerActivity();cancelEdit();cancelReply();resetMsgSearch();exitSelectionMode();closeAll();}
-        try{
-          const allMsgs=await loadMsgs(pid);
-          for(const m of allMsgs){
-            if(m.media?.blobId)deleteBlob(m.media.blobId);
-            if(m.voice?.blobId)deleteBlob(m.voice.blobId);
-            if(m.file?.blobId)deleteBlob(m.file.blobId);
-          }
-        }catch(e){}
-        await clearMsgs(pid);
-        await deleteChatData(pid);
-        await forgetKey(pid);
-        if(activePid===''&&document.getElementById('scr-chat')?.classList.contains('active'))goHome();
-        toast('Чат удалён');
-      }
-    });
+    _showChatDeleteChoices(pid);
   },true);
   document.body.appendChild(menu);_ctx=menu;
   requestAnimationFrame(()=>{
@@ -9060,29 +9037,72 @@ window.leaveChat=async()=>{
   const pb=$('pinnedBar');if(pb)pb.classList.remove('visible');
   goHome();
 };
+
+// ── Удаление личного чата: «у меня» или «у всех» (как в мессенджерах) ──
+async function _deleteChatLocal(pid,{wipeKey=true}={}){
+  const wasActive=activePid===pid;
+  if(wasActive){activePid='';stopPeerActivity();cancelEdit();cancelReply();resetMsgSearch();exitSelectionMode();closeAll();}
+  try{
+    const allMsgs=await loadMsgs(pid);
+    for(const m of allMsgs){
+      for(const id of [m.media?.blobId,m.voice?.blobId,m.file?.blobId,m.videoBlobId])if(id)deleteBlob(id);
+    }
+  }catch(e){}
+  await clearMsgs(pid);
+  await deleteChatData(pid);
+  if(wipeKey)await forgetKey(pid);
+  if(wasActive)goHome();
+}
+async function _sendChatWipe(pid){
+  const key=keyCache[pid]||await loadPersistedKey(pid);
+  if(!key||!wsUp)return false;
+  const enc=await encData(ENC.encode(JSON.stringify({type:'chat-wipe',ts:Date.now()})),key);
+  wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});
+  return true;
+}
+// Собеседник удалил чат у всех — чистим историю и у нас
+async function handleInChatWipe(from){
+  try{
+    await withChatLock(from,async()=>{
+      const allMsgs=await loadMsgs(from);
+      for(const m of allMsgs)for(const id of [m.media?.blobId,m.voice?.blobId,m.file?.blobId,m.videoBlobId])if(id)deleteBlob(id);
+      await clearMsgs(from);
+    });
+    const wasOpen=activePid===from;
+    if(wasOpen){activePid='';stopPeerActivity();cancelEdit();cancelReply();resetMsgSearch();exitSelectionMode();closeAll();}
+    await deleteChatData(from);
+    // ключ шифрования оставляем: если собеседник напишет снова, чат откроется заново без повторного обмена
+    if(wasOpen)goHome();
+    toast(`${_memberProfile(from).name||from} удалил(а) чат у всех`,'warn');
+  }catch(e){console.warn('chat-wipe',e);}
+}
+function _showChatDeleteChoices(pid){
+  if(!pid)return;
+  if(pid===MY_ID){toast('Чат "Избранное" нельзя удалить','warn');return;}
+  const overlay=$('confirmOverlay'),allBtn=$('confirmGroupAllBtn');
+  const name=(_memberProfile(pid).name||pid);
+  $('confirmIcon').textContent='⚠';$('confirmTitle').textContent='Удалить чат';
+  $('confirmText').textContent=`Выберите, где удалить переписку с «${name}».`;
+  $('confirmYesBtn').textContent='Удалить у меня';$('confirmNoBtn').textContent='Отмена';
+  if(allBtn){allBtn.textContent='Удалить у всех';allBtn.style.display='block';}
+  const close=()=>{overlay.classList.remove('open');if(allBtn)allBtn.style.display='none';};
+  $('confirmYesBtn').onclick=()=>{close();showConfirm({title:'Удалить чат у себя?',text:'История сообщений и ключ шифрования будут удалены с этого устройства. Собеседник не будет уведомлён.',yesLabel:'Удалить',noLabel:'Отмена',onYes:async()=>{await _deleteChatLocal(pid);toast('Чат удалён');}});};
+  $('confirmNoBtn').onclick=()=>close();
+  if(allBtn)allBtn.onclick=()=>{close();showConfirm({title:'Удалить чат у всех?',text:`Вся переписка будет безвозвратно удалена и у вас, и у «${name}».`,yesLabel:'Удалить у всех',noLabel:'Отмена',onYes:async()=>{
+    if(!wsUp){toast('Нет соединения с сервером — удалить у всех не получится','err');return;}
+    const ok=await _sendChatWipe(pid).catch(()=>false);
+    if(!ok){toast('Не удалось отправить запрос собеседнику','err');return;}
+    await _deleteChatLocal(pid);toast('Чат удалён у всех');}});};
+  overlay.onclick=e=>{if(e.target===overlay)close();};
+  overlay.classList.add('open');
+}
+window._showChatDeleteChoices=_showChatDeleteChoices;
+
 window.deleteChat=async()=>{
   if(!activePid)return;
   if(activePid===MY_ID){toast('Чат "Избранное" нельзя удалить','warn');return;}
   if(String(activePid).startsWith('group:')){const g=await _groupByPid(activePid);if(g){_showGroupDeleteChoices(g);return;}}
-  showConfirm({
-    icon:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg>',
-    title:'Удалить чат?',
-    text:'История сообщений и ключ шифрования будут удалены с этого устройства. Собеседник не будет уведомлён.',
-    yesLabel:'<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg> Удалить чат',
-    noLabel:'Отмена',
-    onYes: async()=>{
-      const pid=activePid;activePid='';stopPeerActivity();cancelEdit();cancelReply();resetMsgSearch();exitSelectionMode();closeAll();
-  // Удаляем все blobs сообщений чата
-  try{
-    const allMsgs=await loadMsgs(pid);
-    for(const m of allMsgs){
-      if(m.media?.blobId)deleteBlob(m.media.blobId);
-      if(m.voice?.blobId)deleteBlob(m.voice.blobId);
-      if(m.file?.blobId)deleteBlob(m.file.blobId);
-    }
-  }catch(e){}
-  await clearMsgs(pid);await deleteChatData(pid);await forgetKey(pid);goHome();toast('Чат удалён');}
-  });
+  _showChatDeleteChoices(activePid);
 };
 
 // ══════════════════════════════════════════════════════
@@ -12579,16 +12599,36 @@ function renderGroupProfileIfOpen(){
   _renderGroupStatus();
   if($('groupProfileModal')?.classList.contains('open'))_gpGroup().then(g=>g&&renderGroupProfile(g));
 }
+const _UPI=(d)=>`<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const UP_ICO={
+  write:_UPI('<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/>'),
+  call:_UPI('<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>'),
+  copy:_UPI('<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/>'),
+  edit:_UPI('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
+  music:_UPI('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>')
+};
 function openUserProfile(id){
   id=String(id||'').toLowerCase();if(!id)return;
   let m=$('userProfileModal');
-  if(!m){m=document.createElement('div');m.id='userProfileModal';m.className='modal-overlay page';document.body.appendChild(m);m.onclick=e=>{if(e.target===m)m.classList.remove('open');};}
+  if(!m){m=document.createElement('div');m.id='userProfileModal';m.className='modal-overlay page';m.onclick=e=>{if(e.target===m)m.classList.remove('open');};}
+  // каждый раз поднимаем наверх, чтобы страница открывалась поверх настроек/группы
+  document.body.appendChild(m);
   const p=_memberProfile(id),me=id===MY_ID,on=me||!!online[id],known=p.name&&p.name!==id;
-  m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">Профиль</div></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div><div id="pmProfileMusic" class="gm-card pm-card" hidden></div><div class="up-actions">${me?'':'<button class="up-act" data-act="write"><svg class="lucide-icon lucide lucide-message-circle" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg><span>Написать</span></button><button class="up-act" data-act="call"><svg class="lucide-icon lucide lucide-phone" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg><span>Позвонить</span></button>'}<button class="up-act" data-act="copy"><svg class="lucide-icon lucide lucide-copy" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></svg><span>Копировать ID</span></button></div><div class="gm-card up-info"><div class="up-field"><div class="up-about${p.about?'':' empty'}">${p.about?esc(p.about):'Не указано'}</div><span>Описание</span></div><div class="up-field" data-act="copy"><code>@${esc(id)}</code><span>ID</span></div></div>${me?'':'<div id="upShared"></div>'}</div>`;
+  const act=(a,ic,t)=>`<button class="up-act" data-act="${a}">${ic}<span>${t}</span></button>`;
+  const actions=me
+    ?act('edit',UP_ICO.edit,'Изменить')+act('music',UP_ICO.music,'Музыка')+act('copy',UP_ICO.copy,'Копировать ID')
+    :act('write',UP_ICO.write,'Написать')+act('call',UP_ICO.call,'Позвонить')+act('copy',UP_ICO.copy,'Копировать ID');
+  m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">${me?'Мой профиль':'Профиль'}</div></div>
+    <div class="up-hero"><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known||me?(p.name||id):id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div></div>
+    <div class="up-actions">${actions}</div>
+    <div id="pmProfileMusic" class="gm-card pm-card" hidden></div>
+    <div class="gm-card up-info"><div class="up-field"><div class="up-about${p.about?'':' empty'}">${p.about?esc(p.about):'Не указано'}</div><span>Описание</span></div><div class="up-field" data-act="copy"><code>@${esc(id)}</code><span>ID · нажмите, чтобы скопировать</span></div></div>${me?'':'<div id="upShared"></div>'}</div>`;
   if(!me)_sharedMedia(id).catch(e=>console.warn('shared media',e));
   m.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
     const a=b.dataset.act;
     if(a==='copy'){copyToClipboard('@'+id).then(()=>toast('ID скопирован'));return;}
+    if(a==='edit'){openProfileModal();return;}
+    if(a==='music'){pmOpenEditor();return;}
     if(a==='call'){m.classList.remove('open');closeGroupProfile();startChatWithContact(id).then(()=>startCall());return;}
     m.classList.remove('open');
     if(a==='write'){closeGroupProfile();startChatWithContact(id);}
@@ -12597,6 +12637,7 @@ function openUserProfile(id){
   try{pmMountProfile(id);}catch(e){}
   if(!me&&wsUp)_sendPresenceSubscriptions([id]);
 }
+window.openUserProfile=openUserProfile;
 document.addEventListener('click',e=>{const u=e.target.closest?.('.uid-link');if(!u)return;e.preventDefault();e.stopPropagation();openUserProfile(u.dataset.uid);},true);
 async function saveGroupInfo(){
   const g=await _gpGroup();if(!g||!_groupCanAdmin(g))return;
@@ -13140,19 +13181,57 @@ async function pmMountProfile(owner){
   if(!_pmMounted||_pmMounted.owner!==owner||!$('pmProfileMusic'))return;
   _pmMounted.tracks=list;_pmMounted.loaded=true;_pmRenderProfile();
 }
+function _pmTracksOf(owner){return owner===MY_ID?_pmOwn():((_pmMounted&&_pmMounted.owner===owner)?_pmMounted.tracks:(lsGet(PM_SEEN_KEY,{})[owner]||[]));}
+// В профиле — одна строка: трек, который играет сейчас, иначе последний добавленный. Все треки — по нажатию на строку.
 function _pmRenderProfile(){
   const box=$('pmProfileMusic');if(!box||!_pmMounted)return;
   const {owner}=_pmMounted,own=owner===MY_ID;
   const tracks=own?_pmOwn():_pmMounted.tracks;
   if(!tracks.length&&!own){box.hidden=true;box.innerHTML='';return;}
   box.hidden=false;
-  const playingHere=PM.owner===owner&&PM.idx>=0;
-  box.innerHTML=`<div class="pm-head"><div class="section-label" style="margin:0">Музыка${tracks.length?' — '+tracks.length:''}</div>${own?`<button class="pm-head-btn" data-act="manage">${PM_I.edit}<span>Изменить</span></button>`:''}</div>
-    ${playingHere?_pmNowHtml():''}
-    ${tracks.length?`<div class="pm-list">${tracks.map((t,i)=>_pmRowHtml(owner,t,i,false)).join('')}</div>`:`<div class="pm-empty">${PM_I.note}<span>Здесь появится ваша музыка</span></div>`}`;
-  box.querySelectorAll('.pm-row').forEach(r=>r.onclick=()=>{const i=+r.dataset.i;pmPlay(owner,tracks,i);});
-  const mg=box.querySelector('[data-act="manage"]');if(mg)mg.onclick=()=>pmOpenEditor();
-  _pmBindNow(box);
+  if(!tracks.length){
+    box.innerHTML=`<div class="pm-mini empty" data-act="manage"><span class="pm-mini-art">${PM_I.note}</span><div class="pm-info"><div class="pm-title">Добавить музыку</div><div class="pm-sub">Её услышат, кто откроет ваш профиль</div></div><span class="pm-mini-go">›</span></div>`;
+    box.querySelector('[data-act="manage"]').onclick=()=>pmOpenEditor();
+    return;
+  }
+  const curT=PM.owner===owner&&PM.idx>=0?PM.tracks[PM.idx]:null;
+  let i=curT?tracks.findIndex(t=>t.id===curT.id):-1;if(i<0)i=tracks.length-1;
+  const t=tracks[i];
+  const cur=!!curT&&curT.id===t.id,playing=cur&&pmPlaying(),loading=cur&&PM.loading;
+  const btn=loading?PM_I.spin:playing?_pmEq:PM_I.play;
+  let sub=esc(t.artist||'')||'Музыка в профиле';
+  if(loading)sub=PM.prog>0?`Загрузка ${Math.round(PM.prog*100)}%`:'Загрузка…';
+  box.innerHTML=`<div class="pm-mini${cur?' cur':''}${playing?' playing':''}"><button class="pm-mini-play" data-act="mplay" aria-label="Играть">${btn}</button>
+    <div class="pm-info" data-act="all"><div class="pm-title">${esc(t.title||'Без названия')}</div><div class="pm-sub">${sub}</div></div>
+    <button class="pm-mini-all" data-act="all"><span>${tracks.length>1?tracks.length+' '+(tracks.length<5?'трека':'треков'):'Музыка'}</span><i>›</i></button></div>`;
+  box.querySelector('[data-act="mplay"]').onclick=e=>{e.stopPropagation();if(cur)pmToggle();else pmPlay(owner,tracks,i);};
+  box.querySelectorAll('[data-act="all"]').forEach(x=>x.onclick=()=>pmOpenPlaylist(owner));
+}
+// ── Список всех треков профиля (лист, как в Telegram) ──
+let _pmPlOwner=null;
+function pmOpenPlaylist(owner){
+  _pmPlOwner=owner;
+  let m=$('pmListModal');
+  if(!m){
+    m=document.createElement('div');m.id='pmListModal';m.className='modal-overlay page';
+    m.innerHTML=`<div class="modal"><div class="profile-topbar"><button class="back-btn" id="pmPlBack">‹</button><div class="bar-title" id="pmPlTitle">Музыка</div></div><div class="pm-list pm-pl-list" id="pmPlList"></div></div>`;
+    document.body.appendChild(m);
+    $('pmPlBack').onclick=()=>{m.classList.remove('open');_pmPlOwner=null;};
+  }
+  document.body.appendChild(m);
+  m.classList.add('open');_pmRenderPlaylist();
+}
+function _pmRenderPlaylist(){
+  const m=$('pmListModal');if(!m||!m.classList.contains('open')||!_pmPlOwner)return;
+  const owner=_pmPlOwner,tracks=_pmTracksOf(owner);
+  $('pmPlTitle').textContent=owner===MY_ID?'Моя музыка':'Музыка · '+(_pmOwnerName(owner)||'');
+  const list=$('pmPlList');
+  list.innerHTML=tracks.length?tracks.map((t,i)=>_pmRowHtml(owner,t,i,false)).join(''):`<div class="pm-empty">${PM_I.note}<span>Нет треков</span></div>`;
+  list.querySelectorAll('.pm-sub').forEach(e=>{if(!e.textContent.replace(/\s/g,''))e.style.display='none';});
+  list.querySelectorAll('.pm-row').forEach(r=>{
+    const i=+r.dataset.i;
+    r.onclick=()=>{const t=tracks[i];if(PM.owner===owner&&PM.tracks[PM.idx]&&PM.tracks[PM.idx].id===t.id)pmToggle();else pmPlay(owner,tracks,i);};
+  });
 }
 // ── UI: редактор «Моя музыка» ──
 function pmOpenEditor(){
@@ -13303,6 +13382,7 @@ function pmRefreshUI(full){
   if(!full&&_pmRaf)return;
   const run=()=>{_pmRaf=0;
     if($('pmProfileMusic')&&_pmMounted)_pmRenderProfile();
+    _pmRenderPlaylist();
   
     _pmRenderEditor();_pmFloatUpdate();
   };
