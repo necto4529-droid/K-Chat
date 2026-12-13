@@ -4373,7 +4373,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v5.9.2</span>
+          <span>v6.0.1</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -5725,6 +5725,79 @@ setInterval(()=>{
 },1000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){_askPendingCall();setTimeout(_askPendingCall,2500);}});
 window.deleteGroupFromProfile=()=>_groupByPid(activePid).then(g=>g&&_showGroupDeleteChoices(g));
+// ── Единый просмотр фото и видео ──
+setTimeout(()=>{
+  let mv=null,lastId=null;
+  document.addEventListener('click',e=>{lastId=e.target.closest?.('.msg-row')?.dataset.msgid||null;},true);
+  const part=m=>m.media||(/^(video|image)\//.test(m.file?.type||'')?m.file:null);
+  const kindOf=m=>/^video/.test(part(m)?.type||'')?'video':'photo';
+  const srcOf=async it=>{
+    if(it.src)return it.src;
+    const x=part(it.m);let u=x.data||x._tempUrl;
+    if(!u){const b=await loadBlob(x.blobId);if(b)u=URL.createObjectURL(new Blob([b],{type:x.type||''}));}
+    return it.src=u;
+  };
+  async function open(id,src,kind){
+    mv?.close();
+    let list=[];
+    if(id&&activePid)list=(await loadMsgs(activePid)).filter(m=>!m.videoNote&&part(m)&&(part(m).data||part(m).blobId)).map(m=>({m,kind:kindOf(m)}));
+    let i=list.findIndex(x=>x.m.id===id&&x.kind===kind);
+    if(i<0){list=[{src,kind}];i=0;}
+    const o=document.createElement('div');o.id='mediaViewer';
+    o.innerHTML=`<div class="mv-stage"></div><div class="mv-top"><button data-a="close" aria-label="Назад">‹</button><div class="mv-title"><b></b><span></span></div></div><button class="mv-nav prev" data-a="prev">‹</button><button class="mv-nav next" data-a="next">›</button><div class="mv-caption"></div>`;
+    document.body.appendChild(o);
+    const stage=o.querySelector('.mv-stage');let el=null,s=1,x=0,y=0,token=0,start=null,dist=0,tap=0,moved=false;const pts=new Map();
+    const paint=()=>{if(el)el.style.transform=`translate(${x}px,${y}px) scale(${s})`;};
+    async function show(){
+      const t=++token,it=list[i],m=it.m;s=1;x=y=0;stage.querySelector('video')?.pause();stage.innerHTML='<div class="mv-load"></div>';el=null;
+      o.querySelector('.mv-title b').textContent=m?(m.type==='sent'?'Вы':m.senderId?_senderName(m.senderId):($('peerName')?.textContent||'')):'Просмотр';
+      o.querySelector('.mv-title span').textContent=[list.length>1?`${i+1} из ${list.length}`:'',m?.time?new Date(m.time).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''].filter(Boolean).join(' · ');
+      o.querySelector('.mv-caption').textContent=m?.caption||'';
+      o.querySelector('.prev').hidden=i===0;o.querySelector('.next').hidden=i===list.length-1;
+      const u=await srcOf(it).catch(()=>null);if(t!==token)return;
+      if(!u){stage.textContent='Файл недоступен';return;}
+      el=document.createElement(it.kind==='video'?'video':'img');
+      if(it.kind==='video'){el.controls=true;el.autoplay=true;el.playsInline=true;}
+      el.draggable=false;el.src=u;stage.innerHTML='';stage.appendChild(el);
+    }
+    const step=d=>{if(list[i+d]){i+=d;show();}};
+    const close=()=>{token++;stage.querySelector('video')?.pause();o.remove();document.removeEventListener('keydown',key);mv=null;};
+    const key=e=>{if(e.key==='Escape')close();else if(e.key==='ArrowLeft')step(-1);else if(e.key==='ArrowRight')step(1);};
+    document.addEventListener('keydown',key);mv={close};
+    o.onclick=e=>{const a=e.target.closest('[data-a]')?.dataset.a;if(a==='close')close();else if(a==='prev')step(-1);else if(a==='next')step(1);};
+    const gap=()=>{const [a,b]=[...pts.values()];return Math.hypot(a.x-b.x,a.y-b.y);};
+    stage.onpointerdown=e=>{
+      // нижнюю панель видео (перемотка) не перехватываем
+      if(e.target.tagName==='VIDEO'&&e.clientY>e.target.getBoundingClientRect().bottom-70)return;
+      pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+      if(pts.size===1){start={x:e.clientX,y:e.clientY,ox:x,oy:y};moved=false;}else dist=gap()/s;
+    };
+    stage.onpointermove=e=>{
+      if(!pts.has(e.pointerId))return;pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+      if(pts.size>1){if(el?.tagName==='IMG'){s=Math.max(1,Math.min(5,gap()/dist));moved=true;paint();}return;}
+      const dx=e.clientX-start.x,dy=e.clientY-start.y;if(Math.hypot(dx,dy)>8)moved=true;
+      if(!moved)return;
+      if(s>1){x=start.ox+dx;y=start.oy+dy;}else if(Math.abs(dx)>Math.abs(dy)){x=dx;y=0;}else{x=0;y=Math.max(0,dy);}
+      paint();
+    };
+    stage.onpointerup=stage.onpointercancel=e=>{
+      if(!pts.delete(e.pointerId))return;
+      if(pts.size){const p=[...pts.values()][0];start={x:p.x,y:p.y,ox:x,oy:y};return;}
+      if(s>1){if(!moved)dbl();return;}
+      const dx=x,dy=y;x=y=0;paint();
+      if(dy>110)close();else if(Math.abs(dx)>60)step(dx<0?1:-1);else if(!moved&&el?.tagName==='IMG')dbl();
+    };
+    function dbl(){
+      const now=Date.now();
+      if(now-tap<300){tap=0;s=s>1?1:2.5;x=y=0;o.classList.toggle('clean',s>1);paint();return;}
+      tap=now;setTimeout(()=>{if(tap===now){tap=0;o.classList.toggle('clean');}},300);
+    }
+    show();
+  }
+  window.openChatPhotoViewer=(m,src)=>open(m.id,src,'photo');
+  window.openLightbox=src=>open(null,src,'photo');
+  window.openVideoLightbox=src=>open(lastId,src,'video');
+},0);
 function _markFwd(ids=[]){
   const set=new Set(lsGet('bc_fwd_ids',[]));ids.forEach(x=>set.add(x));lsSet('bc_fwd_ids',[...set].slice(-3000));
   document.querySelectorAll('.msg-row').forEach(row=>{if(ids.includes(row.dataset.msgid))_fwdLabel(row);});
@@ -12229,10 +12302,11 @@ function openUserProfile(id){
   let m=$('userProfileModal');
   if(!m){m=document.createElement('div');m.id='userProfileModal';m.className='modal-overlay page';document.body.appendChild(m);m.onclick=e=>{if(e.target===m)m.classList.remove('open');};}
   const p=_memberProfile(id),me=id===MY_ID,on=me||!!online[id],known=p.name&&p.name!==id;
-  m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">Профиль</div></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div>${p.about?`<div class="gm-card"><div class="section-label">Описание</div><div class="up-about">${esc(p.about)}</div></div>`:''}<div id="pmProfileMusic" class="gm-card pm-card" hidden></div><button class="gm-card up-id" data-act="copy"><span class="section-label">ID · нажмите, чтобы скопировать</span><code>@${esc(id)}</code></button>${me?'':'<button class="btn" data-act="write">Написать</button>'}</div>`;
+  m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">Профиль</div></div><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known?p.name:id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div><div id="pmProfileMusic" class="gm-card pm-card" hidden></div><div class="up-actions">${me?'':'<button class="up-act" data-act="write"><svg class="lucide-icon lucide lucide-message-circle" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg><span>Написать</span></button><button class="up-act" data-act="call"><svg class="lucide-icon lucide lucide-phone" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg><span>Позвонить</span></button>'}<button class="up-act" data-act="copy"><svg class="lucide-icon lucide lucide-copy" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></svg><span>Копировать ID</span></button></div><div class="gm-card up-info"><div class="up-field"><div class="up-about${p.about?'':' empty'}">${p.about?esc(p.about):'Не указано'}</div><span>Описание</span></div><div class="up-field" data-act="copy"><code>@${esc(id)}</code><span>ID</span></div></div></div>`;
   m.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
     const a=b.dataset.act;
     if(a==='copy'){copyToClipboard('@'+id).then(()=>toast('ID скопирован'));return;}
+    if(a==='call'){m.classList.remove('open');closeGroupProfile();startChatWithContact(id).then(()=>startCall());return;}
     m.classList.remove('open');
     if(a==='write'){closeGroupProfile();startChatWithContact(id);}
   });
