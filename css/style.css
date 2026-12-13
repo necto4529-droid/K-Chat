@@ -2390,3 +2390,46 @@ body:has(#mediaViewer) .toast{z-index:16000}
 .gp-bar .gp-line{pointer-events:none}
 .gp-bar.scrub .gp-line{height:5px;border-radius:0 3px 3px 0}
 .gp-bar.scrub .gp-sub{color:var(--g);font-weight:700}
+
+/* ═══ Профиль v2: страница пользователя (своя и собеседника), музыка, редактор ═══ */
+.up-sheet .up-hero{margin:-16px -14px 0;padding:22px 14px 10px;background:linear-gradient(180deg,var(--g-15,var(--g-10)),transparent);text-align:center}
+.up-sheet .up-av{width:124px;height:124px;margin:0 auto 12px;font-size:56px;background:var(--g-20);border:2px solid var(--g-35);box-shadow:0 10px 30px rgba(0,0,0,.35),0 0 24px var(--g-15,transparent)}
+.up-sheet .up-name{font-size:22px;font-weight:700;line-height:1.2;word-break:break-word}
+.up-sheet .gm-sub{margin-top:4px;font-size:13px;color:var(--muted)}.up-sheet .gm-sub.on{color:var(--g)}
+.up-sheet .up-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0 10px}
+.up-sheet .up-act{min-width:0;padding:12px 4px 10px;border-radius:16px;font-weight:600;transition:transform .12s,background .15s}
+.up-sheet .up-act:active{transform:scale(.96);background:var(--g-20)}
+.up-sheet .up-act span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.up-sheet .gm-card{margin:0 0 10px;padding:4px 14px;background:rgba(127,127,127,.08);border:1px solid var(--border);border-radius:16px}
+.up-sheet .up-info .up-field{padding:12px 0;text-align:left}
+.up-sheet .up-about{font-size:15px;line-height:1.4;word-break:break-word;white-space:pre-wrap}
+.up-sheet #upShared{margin-top:6px}
+/* музыка: одна строка под кнопками */
+.up-sheet .pm-card{padding:0!important;background:rgba(127,127,127,.08)!important;border:1px solid var(--border)!important;border-radius:16px!important;overflow:hidden}
+.pm-mini{display:flex;align-items:center;gap:12px;padding:10px 12px;text-align:left}
+.pm-mini.empty{cursor:pointer}
+.pm-mini .pm-info{cursor:pointer}
+.pm-mini-play,.pm-mini-art{flex:none;width:44px;height:44px;border-radius:50%;border:0;display:flex;align-items:center;justify-content:center;background:var(--g-15,var(--g-10));color:var(--g);cursor:pointer}
+.pm-mini-art{border-radius:14px}
+.pm-mini-play svg,.pm-mini-art svg{width:20px;height:20px}
+.pm-mini.cur .pm-mini-play{background:var(--g);color:#06120c}
+.pm-mini-play:active{transform:scale(.92)}
+.pm-mini-all{flex:none;display:flex;align-items:center;gap:4px;border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;padding:6px 2px}
+.pm-mini-all i{font-style:normal;font-size:22px;line-height:1;color:var(--muted)}
+.pm-mini-go{color:var(--muted);font-size:22px}
+.pm-mini .pm-title{color:var(--text)}.pm-mini.cur .pm-title{color:var(--g)}
+.pm-pl-list{padding:0 2px}
+#pmListModal .pm-row{border-bottom:1px solid var(--border)}
+#pmListModal .pm-row:last-child{border-bottom:0}
+/* редактор профиля */
+#profileModal .profile-sheet{background:var(--bg);border:0;border-radius:0;box-shadow:none;max-height:none;min-height:100dvh}
+#profileModal .profile-editor{padding:6px 16px 90px}
+#profileModal .profile-avatar-edit{width:124px;height:auto;margin:8px auto 14px;background:none;border:0;overflow:visible;display:block;text-align:center}
+#profileModal #profileAvatarPreview{width:124px;height:124px;border:2px solid var(--g-35);margin:0 auto}
+#profileModal .profile-avatar-edit span{position:static;background:none;color:var(--g);margin-top:10px;font-size:14px;padding:0}
+.pf-count{text-align:right;font-size:11px;color:var(--muted);margin-top:2px}
+#profileModal .pf-note{padding:8px 4px 0;line-height:1.45}
+#profileModal #profileSaveBtn{margin-top:18px}
+/* страницы, открываемые поверх профиля пользователя (z-index 10000) */
+#profileModal,#pmEditorModal,#pmListModal{z-index:10001}
+.up-sheet .pm-card{margin-bottom:10px!important}
