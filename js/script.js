@@ -2564,6 +2564,18 @@ async function startDownload(fileId,senderId,opts){
   _driveDownload(ft);
 }
 
+// Автоматическая загрузка только тех типов, для которых это разрешено:
+// видеокружки и голосовые — в личных чатах и группах.
+// Фото имеют существующий отдельный pipeline и здесь не меняются.
+function _autoDownloadIncoming(m,senderId,kind,mime){
+  if(!m||!m.id)return;
+  const vnote=kind==='videoNote'||kind==='video_note'||m.videoNote||m._vnPending;
+  const voice=kind==='voice'||m._voicePending;
+  if(!vnote&&!voice)return;
+  const opts=vnote?{vnote:true,mime:m.videoMime||mime||'video/webm'}:{voice:true,mime:m.mime||mime||'audio/webm'};
+  setTimeout(()=>startDownload(m.id,senderId,opts).catch(e=>console.warn('[download] auto media failed',e)),0);
+}
+
 function downloadFileFromServer(fileId,senderId){return startDownload(fileId,senderId,{});}
 function _downloadVideoNote(fileId,senderId,videoMime){return startDownload(fileId,senderId,{vnote:true,mime:videoMime||'video/webm'});}
 
@@ -2657,6 +2669,10 @@ async function handleFileAvailable(msg){
         const updated=(await loadMsgs(senderId)).find(m=>m.id===fileId);
         if(updated){const row=document.querySelector(`.msg-row[data-msgid="${fileId}"]`);if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(updated));else appendOrReloadMsg(senderId,updated);}
       }
+      const updated=(await loadMsgs(senderId)).find(m=>m.id===fileId);
+      if(updated&&(updated.videoNote||updated._voicePending)){
+        _autoDownloadIncoming(updated,senderId,updated.videoNote?'videoNote':'voice',updated.videoMime||updated.fileAvailable?.mimeType);
+      }
       return true;
     }
     if(currentScreen==='scr-chat'&&activePid===senderId){
@@ -2688,6 +2704,7 @@ async function handleFileAvailable(msg){
       });
       toast(`${_vnToastName||senderId}: Видео-кружок`);
     }
+    _autoDownloadIncoming(vnMsg,senderId,'videoNote',vnMsg.videoMime);
     return true;
   }
 
@@ -2711,6 +2728,7 @@ async function handleFileAvailable(msg){
     });
     toast(`${_faToastName||senderId}: ${f.name}`);
   }
+  _autoDownloadIncoming(placeholderMsg,senderId,f.voice?'voice':null,f.mime);
   return true;
 }
 
@@ -2735,6 +2753,7 @@ async function _handleGroupFileAvailable(msg){
     // скачанное фото обратно в download-card и не должно ломать альбом.
     const alreadyDownloaded=!!(mm.media||mm.file||mm.videoBlobId||mm.voice?.blobId);
     if(!alreadyDownloaded){
+      if(msg.kind)mm.kind=msg.kind;
       _groupAttachFile(mm,gid,{name:msg.name,size:msg.size,mime:msg.mimeType,totalChunks:msg.totalChunks});
       mm.fileAvailable={...(mm.fileAvailable||{}),groupId:gid,senderId:_groupPid(gid),name:msg.name||mm.name||'Файл',size:msg.size||mm.size||0,mimeType:msg.mimeType||mm.mime||'application/octet-stream',totalChunks:msg.totalChunks||0,chunksReady:msg.chunksReady||msg.totalChunks||0};
     }
@@ -2750,6 +2769,9 @@ async function _handleGroupFileAvailable(msg){
   }
   if(fixed&&(fixed.kind==='media'||String(msg.mimeType||'').startsWith('image/'))){
     setTimeout(()=>startDownload(msg.fileId,`group:${gid}`,{photo:true}).catch(()=>{}),0);
+  }
+  if(fixed&&(fixed.kind==='videoNote'||fixed.kind==='voice'||msg.kind==='videoNote'||msg.kind==='voice')){
+    _autoDownloadIncoming(fixed,`group:${gid}`,fixed.kind,msg.mimeType);
   }
   return true;
 }
@@ -2786,6 +2808,14 @@ async function _resolvePendingFileMeta(pid){
       const m=msgs.find(x=>x.id===id);if(!m)continue;
       const row=document.querySelector(`.msg-row[data-msgid="${id}"]`);
       if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(m));
+    }
+  }
+  // Метаданные могли расшифроваться уже после file-available. В этот момент
+  // видеокружок получает полный тип и запускается тем же pipeline.
+  for(const id of changedIds){
+    const m=(await loadMsgs(pid)).find(x=>x.id===id);
+    if(m&&(m.videoNote||m._voicePending)){
+      _autoDownloadIncoming(m,pid,m.videoNote?'videoNote':'voice',m.videoMime||m.fileAvailable?.mimeType);
     }
   }
 }
@@ -3255,12 +3285,17 @@ async function onWS(msg){
         let fixed=null;
         await withChatLock(gid,async()=>{
           const items=await loadMsgs(gid),mm=items.find(x=>x.id===msg.fileId||x.groupFileId===msg.fileId);
-          if(!mm||mm.type!=='recv'||!_groupAttachFile(mm,gid,{name:msg.name,size:msg.size,mime:msg.mimeType,totalChunks:msg.totalChunks}))return;
+          if(!mm||mm.type!=='recv')return;
+          if(msg.kind)mm.kind=msg.kind;
+          if(!_groupAttachFile(mm,gid,{name:msg.name,size:msg.size,mime:msg.mimeType,totalChunks:msg.totalChunks}))return;
           await saveMsgs(gid,items);fixed=mm;
         });
         if(fixed&&activePid===_groupPid(gid)){const row=document.querySelector(`.msg-row[data-msgid="${fixed.id}"]`);if(row)(row.closest('.msg-row-outer')||row).replaceWith(buildRow(fixed));}
         if(fixed&&(fixed.kind==='media'||String(msg.mimeType||'').startsWith('image/'))){
           setTimeout(()=>startDownload(msg.fileId,`group:${gid}`,{photo:true}).catch(()=>{}),0);
+        }
+        if(fixed&&(fixed.kind==='videoNote'||fixed.kind==='voice'||msg.kind==='videoNote'||msg.kind==='voice')){
+          _autoDownloadIncoming(fixed,`group:${gid}`,fixed.kind,msg.mimeType);
         }
       }
       break;
@@ -12384,6 +12419,7 @@ async function _groupReceive(msg,eventId){
     if(env.fileId){existing.groupFileId=env.fileId;_groupAttachFile(existing,g.groupId,{name:existing.name,size:existing.size,mime:existing.mime,totalChunks:env.totalChunks});changed=true;}
     if(changed){await upsertMsg(g.groupId,existing);if(activePid===_groupPid(g.groupId)&&currentScreen==='scr-chat')appendOrReloadMsg(_groupPid(g.groupId),existing);}
     if(env.kind==='media'&&env.fileId)setTimeout(()=>startDownload(env.fileId,`group:${g.groupId}`,{photo:true}).catch(()=>{}),0);
+    if((env.kind==='videoNote'||env.kind==='voice')&&env.fileId)_autoDownloadIncoming(existing,`group:${g.groupId}`,env.kind,env.mime);
     return;
   }
   const ts=Number(env.ts)||Date.now();
@@ -12394,12 +12430,12 @@ async function _groupReceive(msg,eventId){
   const pid=_groupPid(g.groupId);
   const visible=activePid===pid&&currentScreen==='scr-chat';
   if(visible)appendOrReloadMsg(pid,m);
-  // Фото — единственный тип группового вложения с автоскачиванием. Оно
-  // запускается после сохранения сообщения, поэтому albumId/albumIndex уже
-  // доступны рендереру и фотографии не распадаются на отдельные сообщения.
+  // Фото сохраняют прежний album-pipeline. Остальные автоматические типы
+  // запускаются только после сохранения сообщения и его metadata.
   if(env.kind==='media'&&env.fileId){
     setTimeout(()=>startDownload(env.fileId,`group:${g.groupId}`,{photo:true}).catch(()=>{}),0);
   }
+  if((env.kind==='videoNote'||env.kind==='voice')&&env.fileId)_autoDownloadIncoming(m,`group:${g.groupId}`,env.kind,env.mime);
   const c=(await loadChats()).find(x=>x.peerId===pid);
   await updateChat(pid,{lastMsg:m.text.slice(0,28),lastMsgTime:Date.now(),unread:visible?0:((c&&c.unread)||0)+1});
 }
@@ -13285,4 +13321,3 @@ Object.assign(window,{
 });
 
 })();
-
