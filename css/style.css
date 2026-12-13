@@ -2209,12 +2209,32 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 #blockContactBtn::after{content:'Заблокировать';font-size:14px}
 #blockContactBtn.block-active::after{content:'Разблокировать'}
 #callBtn{color:var(--g);cursor:pointer}
-#callScreen{position:fixed;inset:0;z-index:20000;display:flex;flex-direction:column;align-items:center;background:var(--bg);color:var(--text);padding:calc(70px + var(--safe-t)) 20px calc(40px + env(safe-area-inset-bottom,0px))}
-.call-av{width:130px;height:130px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:60px;background:var(--g-20)}
+
+/* Экран звонка */
+#callScreen{position:fixed;inset:0;z-index:20000;display:flex;flex-direction:column;align-items:center;color:#fff;background:radial-gradient(circle at 50% 28%,#12372a 0%,#0a1712 55%,#050807 100%);padding:calc(18px + var(--safe-t,0px)) 20px calc(34px + var(--safe-b,0px));user-select:none}
+.call-top{display:flex;align-items:center;gap:10px;font-size:12px;color:rgba(255,255,255,.6)}
+.call-bars{display:flex;align-items:flex-end;gap:2px;height:12px}
+.call-bars b{width:3px;height:4px;border-radius:2px;background:var(--g)}
+.call-bars b:nth-child(2){height:8px}.call-bars b:nth-child(3){height:12px}
+#callScreen[data-q=mid] .call-bars b{background:#ffb648}#callScreen[data-q=mid] .call-bars b:nth-child(3),#callScreen[data-q=bad] .call-bars b:nth-child(n+2){opacity:.25}
+#callScreen[data-q=bad] .call-bars b{background:var(--err)}
+.call-mid{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%}
+.call-ring{position:relative;margin-bottom:30px}
+.call-ring::before,.call-ring::after{content:'';position:absolute;inset:0;border-radius:50%;border:2px solid var(--g);opacity:0}
+.waiting .call-ring::before{animation:callPulse 2.2s ease-out infinite}
+.waiting .call-ring::after{animation:callPulse 2.2s ease-out 1.1s infinite}
+@keyframes callPulse{from{transform:scale(1);opacity:.6}to{transform:scale(1.55);opacity:0}}
+@media (prefers-reduced-motion:reduce){.call-ring::before,.call-ring::after{animation:none!important}}
+.call-av{width:148px;height:148px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:68px;background:rgba(255,255,255,.08)}
 .call-av img{width:100%;height:100%;object-fit:cover}
-.call-name{margin-top:18px;font-size:24px;font-weight:700;text-align:center}
-.call-st{margin-top:6px;color:var(--muted)}
-.call-btns{margin-top:auto;display:flex;gap:16px}
-.call-btns button{min-width:130px;padding:16px;border-radius:30px;border:1px solid var(--border);background:var(--g-10);color:var(--text);font:inherit}
-.call-btns .ok{background:var(--g);color:#06120c}
-.call-btns .no{background:var(--err);color:#fff}
+.call-name{max-width:100%;font-size:28px;font-weight:700;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.call-st{margin-top:8px;font-size:15px;color:rgba(255,255,255,.65);font-variant-numeric:tabular-nums;text-align:center}
+.call-btns{display:flex;justify-content:space-evenly;width:100%;max-width:360px}
+.call-act{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:12px;color:rgba(255,255,255,.75)}
+.call-act button{width:70px;height:70px;border-radius:50%;border:0;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.14);color:#fff;cursor:pointer;transition:transform .12s}
+.call-act button:active{transform:scale(.92)}
+.call-act svg{width:30px;height:30px}
+.call-act .on{background:#fff;color:#0a1712}
+.call-act .ok{background:#22c55e}
+.call-act .no{background:#ef4444}
+.call-act .no svg{transform:rotate(135deg)}
