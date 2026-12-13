@@ -4373,7 +4373,7 @@ function openSettingsModal(){
 
         <!-- Версия -->
         <div class="settings-version">
-          <span>v5.9.1</span>
+          <span>v5.9.2</span>
           <div class="settings-version-dot"></div>
           <span>K-Chat E2EE</span>
         </div>
@@ -5514,12 +5514,12 @@ async function startCall(){
   if(!wsUp){toast('Нет связи с сервером','err');return;}
   if(isContactBlocked(peer)){toast('Контакт заблокирован','warn');return;}
   if(!(await getKey(peer))){toast('Сначала обменяйтесь сообщениями','warn');return;}
-  const c=CALL={id:'call_'+uid(),started:Date.now(),peer,outgoing:true,status:'Вызов…',actx:new AudioContext()};_callUI();
+  const c=CALL={id:'call_'+uid(),started:Date.now(),peer,outgoing:true,status:'Вызов…',actx:new AudioContext({latencyHint:'balanced'})};_callUI();
   c.noAnswer=setTimeout(()=>{toast('Нет ответа');endCall(true);},45000);
   try{await _callMic(c);await _callSig(c,'offer',{ts:Date.now()});c.offered=true;}catch(e){console.warn('call',e);if(CALL===c){toast('Не удалось позвонить: проверьте доступ к микрофону','err');endCall(true);}}
 }
 async function acceptCall(){
-  const c=CALL;if(!c||c.accepted)return;c.accepted=true;c.actx=new AudioContext();_callQuiet(c);clearTimeout(c.noAnswer);_callUI('Соединение…');
+  const c=CALL;if(!c||c.accepted)return;c.accepted=true;c.actx=new AudioContext({latencyHint:'balanced'});_callQuiet(c);clearTimeout(c.noAnswer);_callUI('Соединение…');
   try{await _callMic(c);await _callSig(c,'answer');await _relayStart(c);}catch(e){console.warn('call',e);if(CALL===c){toast('Нет доступа к микрофону','err');endCall(true);}}
 }
 // Запись о звонке в чате. id = id звонка, поэтому дубли невозможны.
@@ -5628,18 +5628,18 @@ class Cap extends AudioWorkletProcessor{
 }
 class Play extends AudioWorkletProcessor{
   constructor(){
-    super();this.r=new Float32Array(96000);this.w=0;this.p=0;this.on=false;this.target=4800;this.calm=0;
-    this.port.onmessage=e=>{for(const v of e.data)this.r[this.w++%96000]=v;if(this.w-this.p>this.target+14400)this.p=this.w-this.target;};
+    super();this.r=new Float32Array(96000);this.w=0;this.p=0;this.on=false;this.target=9600;this.calm=0;
+    this.port.onmessage=e=>{for(const v of e.data)this.r[this.w++%96000]=v;if(this.w-this.p>this.target+28800)this.p=this.w-this.target;};
   }
   process(_,out){
     const o=out[0][0],have=this.w-this.p;
     if(!this.on){if(have<this.target)return true;this.on=true;}
     const step=24000/sampleRate*(have>this.target+6000?1.05:1);
     for(let k=0;k<o.length;k++){
-      if(this.w-this.p<2){this.on=false;this.target=Math.min(19200,this.target+1200);this.calm=0;break;}
+      if(this.w-this.p<2){this.on=false;this.target=Math.min(24000,this.target+2400);this.calm=0;this.port.postMessage(this.target);break;}
       const i=Math.floor(this.p),f=this.p-i;o[k]=this.r[i%96000]*(1-f)+this.r[(i+1)%96000]*f;this.p+=step;
     }
-    if(++this.calm>sampleRate/12.8){this.calm=0;this.target=Math.max(4800,this.target-600);}
+    if(++this.calm>sampleRate/12.8){this.calm=0;this.target=Math.max(7200,this.target-600);}
     return true;
   }
 }
@@ -5656,6 +5656,7 @@ async function _relayStart(c){
   if(CALL!==c)return;
   const src=c.src=ctx.createMediaStreamSource(c.stream),cap=c.cap=new AudioWorkletNode(ctx,'k-cap');
   c.node=new AudioWorkletNode(ctx,'k-play',{numberOfInputs:0,outputChannelCount:[1]});
+  c.gaps=0;c.node.port.onmessage=e=>{c.gaps++;c.buffer=Math.round(e.data/24);};
   const st={p:0,i:0};let quietSent=0,chain=Promise.resolve(),out=Promise.resolve(),ts=0;c.last=Date.now();
   const send=pkt=>{out=out.then(async()=>{
     if(CALL!==c||ws?.readyState!==WebSocket.OPEN)return;
@@ -5692,6 +5693,7 @@ async function _relayStart(c){
     if(lag>3000&&wsUp&&now-(c.paired||0)>3000){c.paired=now;_callSig(c,'answer').catch(()=>{});_callProbe();}
     const t=Math.floor((now-c.since)/1000);
     c.status=!wsUp?'Нет связи, переподключаемся…':!c.since?'Соединение…':lag>3000?'Переподключение…':`${Math.floor(t/60)}:${String(t%60).padStart(2,'0')}${c.slow?' · слабая сеть':''}`;
+    if(c.gaps)c.status+=` · прерываний: ${c.gaps}`;
     const el=document.querySelector('#callScreen .call-st');if(el)el.textContent=c.status;
     const box=$('callScreen');if(box){box.dataset.q=!wsUp||lag>3000?'bad':c.slow?'mid':'good';box.classList.toggle('waiting',!c.since);}
   },1000);
