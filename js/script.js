@@ -1226,7 +1226,7 @@ const _netQuality = {
     switch(this.type) {
       // WiFi: фото идут без перекодирования, голос — 48 kHz Opus с максимальным
       // практически поддерживаемым MediaRecorder битрейтом.
-      case 'wifi': return { chunk: 512*1024, batch: 5, delay: 0,   imgW: 1920, imgH: 1080, imgQ: 0.82, voiceBr: 64000, videoBr: 4000000, vnW: 1080, vnH: 1080, vnFps: 30, vnTs: 200, mult: 0.8 };
+      case 'wifi': return { chunk: 512*1024, batch: 5, delay: 0,   imgW: 2560, imgH: 1440, imgQ: 0.92, voiceBr: 64000, videoBr: 4000000, vnW: 1080, vnH: 1080, vnFps: 30, vnTs: 200, mult: 0.8 };
       case '4g':   return { chunk: 256*1024, batch: 3, delay: 10,  imgW: 1280, imgH: 720,  imgQ: 0.72, voiceBr: 32000, videoBr: 800000,  vnW: 640, vnH: 640, vnFps: 30, vnTs: 300, mult: 1.0 };
       case 'hspa': return { chunk: 128*1024, batch: 2, delay: 30,  imgW: 1024, imgH: 720, imgQ: 0.65, voiceBr: 24000, videoBr: 500000,  vnW: 480, vnH: 480, vnFps: 24, vnTs: 500, mult: 1.3 };
       case '3g':   return { chunk: 64*1024,  batch: 2, delay: 60,  imgW: 800, imgH: 600, imgQ: 0.55, voiceBr: 24000,  videoBr: 350000,  vnW: 480, vnH: 480, vnFps: 20, vnTs: 600, mult: 1.6 };
@@ -6154,10 +6154,26 @@ async function forwardToFavorites(msgId){const msgs=await loadMsgs(activePid);co
 function compressImage(file,maxWidth,maxHeight,quality){
   // Адаптивные параметры сжатия по типу сети
   if(maxWidth===undefined||maxHeight===undefined||quality===undefined){
-    const p = _netQuality.getParams();
-    maxWidth = p.imgW; maxHeight = p.imgH||p.imgW; quality = p.imgQ;
+    const p=_netQuality.getParams();
+    maxWidth=p.imgW;maxHeight=p.imgH||p.imgW;quality=p.imgQ;
   }
-  return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=e=>{const img=new Image();img.onload=()=>{let w=img.width,h=img.height;if(w>maxWidth||h>maxHeight){const r=Math.min(maxWidth/w,maxHeight/h);w=Math.round(w*r);h=Math.round(h*r);}const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);resolve({dataURL:c.toDataURL('image/jpeg',quality),type:'image/jpeg',name:file.name});};img.onerror=reject;img.src=e.target.result;};reader.onerror=reject;reader.readAsDataURL(file);});}
+  // Пределы — для длинной и короткой стороны, чтобы вертикальные фото не ужимались сильнее горизонтальных.
+  const maxLong=Math.max(maxWidth,maxHeight),maxShort=Math.min(maxWidth,maxHeight);
+  const BUDGET=4000000; // символов data URL: после шифрования это ~5,4 МБ из 8 МБ лимита
+  return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=e=>{const img=new Image();img.onload=()=>{
+    let k=Math.min(1,maxLong/Math.max(img.width,img.height),maxShort/Math.min(img.width,img.height)),q=quality,data='';
+    const c=document.createElement('canvas');
+    for(let n=0;n<8;n++){
+      c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);
+      const g=c.getContext('2d');g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
+      g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(img,0,0,c.width,c.height);
+      data=c.toDataURL('image/jpeg',q);
+      if(data.length<=BUDGET)break;
+      if(q>.8)q-=.06;else k*=.85;
+    }
+    resolve({dataURL:data,type:'image/jpeg',name:file.name});
+  };img.onerror=reject;img.src=e.target.result;};reader.onerror=reject;reader.readAsDataURL(file);});
+}
 
 // В режиме WiFi сохраняем исходный файл: без canvas, resize и перекодирования.
 function readOriginalImage(file){
@@ -12976,22 +12992,41 @@ async function _bgPrepare(owner){
     for(const [id,path] of Object.entries(r.links||{}))_bgLinks[owner+':'+id]=new URL(path,base).href;
   }catch(e){console.warn('bg links',e);}
 }
+const _bgStatus=()=>Promise.race([_bgApi().getPlayerStatus(),new Promise(r=>setTimeout(r,1500,null))]).catch(()=>null);
 async function _bgHandOff(){
   if(_bgHand||!_bgApi()||!pmPlaying())return;
   const list=PM.tracks.map((t,i)=>({t,i,url:_bgLinks[PM.owner+':'+t.id]})).filter(x=>x.url),at=list.findIndex(x=>x.i===PM.idx);
   if(at<0)return; // ссылки нет — остаётся веб-плеер
-  const h=_bgHand={list},time=PM.audio.currentTime;
-  const tracks=list.map((x,k)=>({url:x.url,title:x.t.title||'Трек',artist:x.t.artist||_pmOwnerName(PM.owner),album:'K-Chat',...(k===at?{time}:{})}));
+  const time=PM.audio.currentTime,h=_bgHand={list,ready:false};
+  const meta=x=>({url:x.url,title:x.t.title||'Трек',artist:x.t.artist||_pmOwnerName(PM.owner),album:'K-Chat'});
   PM.audio.pause();
-  try{const r=await _bgApi().streamPlaylist({currentTrackNumber:at,tracks});if(r&&r.success===false)throw new Error('refused');}
-  catch(e){console.warn('bg player',e);if(_bgHand===h){_bgHand=null;PM.audio.play().catch(()=>{});}}
+  try{
+    const r=await _bgApi().streamPlaylist({currentTrackNumber:at,tracks:list.map(meta)});
+    if(r&&r.success===false)throw new Error('refused');
+    if(_bgHand!==h){_bgApi().stop();return;} // уже вернулись в приложение
+    await _bgSeek(h,{...meta(list[at]),time},time);
+  }catch(e){console.warn('bg player',e);if(_bgHand===h){_bgHand=null;PM.audio.play().catch(()=>{});}}
+}
+// Очередь в плагине всегда стартует с нуля, поэтому отдельно перематываем и проверяем результат.
+async function _bgSeek(h,track,time){
+  if(time<2){h.ready=true;return;}
+  _bgApi().playTrack(time);
+  for(let n=0;n<6;n++){
+    await new Promise(r=>setTimeout(r,500));if(_bgHand!==h)return;
+    const st=await _bgStatus();if(_bgHand!==h)return;
+    if(st&&st.currentTime/1000>=time-2){h.ready=true;return;}
+    _bgApi().playTrack(time);
+  }
+  // перемотка не сработала: запускаем один трек сразу с нужной секунды (без «вперёд/назад», зато с того же места)
+  await _bgApi().playTrack(track);if(_bgHand===h)h.ready=true;
 }
 async function _bgReturn(){
   const h=_bgHand;if(!h)return;_bgHand=null;
-  let st=null;
-  try{st=await Promise.race([_bgApi().getPlayerStatus(),new Promise(r=>setTimeout(r,1500,null))]);}catch(e){}
+  const st=await _bgStatus();
   try{_bgApi().stop();}catch(e){}
-  if(!st||PM.idx<0)return;
+  if(PM.idx<0)return;
+  // позиция не успела передаться — продолжаем с того места, где остановились сами
+  if(!st||!h.ready){PM.audio.play().catch(()=>{});return;}
   const x=h.list.find(x=>x.url===st.url)||h.list.find(x=>(x.t.title||'Трек')===st.title);
   if(x&&x.i!==PM.idx)await pmPlay(PM.owner,PM.tracks,x.i);
   if(st.currentTime>0)PM.audio.currentTime=st.currentTime/1000;
@@ -13126,6 +13161,34 @@ function _pmRenderEditor(){
 // ── ЕДИНЫЙ ПЛЕЕР: строка под шапкой (голосовые, музыка из чатов и профиля) ──
 var GP={a:null,key:null,pending:null,rate:1};
 const _gpNodes=new Map();
+function _gpScrub(f){
+  let id=null,timer=0,x0=0,y0=0,on=false,skip=false;
+  const media=()=>GP.a||(PM.idx>=0&&!PM.loading?PM.audio:null);
+  const seek=x=>{
+    const m=media(),d=m?_gpDur(m):0;if(!d)return;
+    const r=f.getBoundingClientRect(),p=Math.max(0,Math.min(1,(x-r.left-14)/(r.width-28)));
+    m.currentTime=Math.min(p*d,d-.2);
+    f.querySelector('.gp-line').style.width=p*100+'%';
+    f.querySelector('.gp-sub').textContent=`${_pmFmt(p*d)} / ${_pmFmt(d)}`;
+  };
+  const start=x=>{on=true;f.classList.add('scrub');try{f.setPointerCapture(id);}catch(e){}seek(x);};
+  const stop=()=>{clearTimeout(timer);id=null;if(!on)return;on=false;skip=true;setTimeout(()=>{skip=false;},300);f.classList.remove('scrub');gpUpdate();};
+  f.addEventListener('pointerdown',e=>{
+    if(e.target.closest('button')||!media())return;
+    id=e.pointerId;x0=e.clientX;y0=e.clientY;timer=setTimeout(()=>start(x0),250);
+  });
+  f.addEventListener('pointermove',e=>{
+    if(e.pointerId!==id)return;if(on){seek(e.clientX);return;}
+    const dx=Math.abs(e.clientX-x0),dy=Math.abs(e.clientY-y0);
+    if(dx>10&&dx>dy){clearTimeout(timer);start(e.clientX);}else if(dy>10){clearTimeout(timer);id=null;}
+  });
+  f.addEventListener('pointerup',stop);f.addEventListener('pointercancel',stop);
+  f.addEventListener('click',e=>{if(skip){skip=false;e.stopImmediatePropagation();}},true);
+  f.addEventListener('contextmenu',e=>e.preventDefault());
+  for(const ev of ['touchstart','touchmove'])f.addEventListener(ev,e=>e.stopPropagation(),{passive:true});
+}
+// У голосовых длительность бывает неизвестна (Infinity) — берём загруженный отрезок.
+function _gpDur(m){return isFinite(m.duration)&&m.duration?m.duration:m.buffered.length?m.buffered.end(m.buffered.length-1):0;}
 function _gpBars(){
   let bars=[...document.querySelectorAll('.gp-bar')];
   if(bars.length)return bars;
@@ -13134,7 +13197,7 @@ function _gpBars(){
     const f=document.createElement('div');f.className='gp-bar';f.hidden=true;
     f.innerHTML=`<button data-act="prev" aria-label="Назад">${PM_I.prev}</button><button data-act="toggle" aria-label="Пауза или продолжить"></button><button data-act="next" aria-label="Вперёд">${PM_I.next}</button><div class="gp-info" data-act="open"><div class="gp-title"></div><div class="gp-sub"></div></div><button data-act="rate" class="gp-rate"></button><button data-act="stop" aria-label="Закрыть">✕</button><i class="gp-line"></i>`;
     f.onclick=e=>gpAct(e.target.closest('[data-act]')?.dataset.act);
-    h.parentNode.insertBefore(f,h);return f;
+    h.parentNode.insertBefore(f,h);_gpScrub(f);return f;
   }).filter(Boolean);
 }
 function gpAct(act){
@@ -13155,13 +13218,13 @@ function gpAct(act){
 function gpUpdate(){
   const a=GP.a,t=a?null:pmCur();
   for(const f of _gpBars()){
-    f.hidden=!a&&!t;if(f.hidden)continue;
+    f.hidden=!a&&!t;if(f.hidden||f.classList.contains('scrub'))continue;
     const media=a||PM.audio,playing=a?!a.paused:pmPlaying();
     f.querySelector('[data-act="toggle"]').innerHTML=!a&&PM.loading?PM_I.spin:playing?PM_I.pause:PM_I.play;
     f.querySelector('.gp-title').textContent=a?a._gp.title:(t.title||'Трек');
     f.querySelector('.gp-sub').textContent=a?`${_pmFmt(a.currentTime)}${isFinite(a.duration)?' / '+_pmFmt(a.duration):''}`:(t.artist||_pmOwnerName(PM.owner));
     const rt=f.querySelector('.gp-rate');rt.hidden=!a;rt.textContent=GP.rate+'×';
-    f.querySelector('.gp-line').style.width=(isFinite(media.duration)&&media.duration?media.currentTime/media.duration*100:0)+'%';
+    f.querySelector('.gp-line').style.width=(_gpDur(media)?media.currentTime/_gpDur(media)*100:0)+'%';
   }
 }
 function _pmFloatUpdate(){gpUpdate();}
