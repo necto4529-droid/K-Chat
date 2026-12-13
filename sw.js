@@ -7,7 +7,7 @@
      • картинки/шрифты — Cache-First.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v110';
+const CACHE_NAME = 'kchat-v111';
 
 const STATIC_ASSETS = [
   './',
