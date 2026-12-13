@@ -5753,7 +5753,7 @@ setTimeout(()=>{
     let i=list.findIndex(x=>x.m.id===id&&x.kind===kind);
     if(i<0){list=[{src,kind}];i=0;}
     const o=document.createElement('div');o.id='mediaViewer';
-    o.innerHTML=`<div class="mv-stage"></div><div class="mv-top"><button data-a="close" aria-label="Назад">‹</button><div class="mv-title"><b></b><span></span></div></div><button class="mv-nav prev" data-a="prev">‹</button><button class="mv-nav next" data-a="next">›</button><div class="mv-caption"></div><button class="mv-big" aria-label="Пауза или продолжить"></button><div class="mv-player"><button class="pl" aria-label="Пауза или продолжить"></button><span class="cur">0:00</span><input type="range" min="0" max="1000" value="0" aria-label="Перемотка"><span class="dur">0:00</span><button class="snd" aria-label="Звук"></button><button class="spd" aria-label="Скорость"></button></div>`;
+    o.innerHTML=`<div class="mv-stage"></div><div class="mv-top"><button data-a="close" aria-label="Назад">‹</button><div class="mv-title"><b></b><span></span></div><button class="mv-more" data-a="menu" aria-label="Ещё">⋮</button><div class="mv-menu" hidden><button data-a="save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>Скачать</button><button data-a="show"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>Показать в чате</button></div></div><button class="mv-nav prev" data-a="prev">‹</button><button class="mv-nav next" data-a="next">›</button><div class="mv-caption"></div><button class="mv-big" aria-label="Пауза или продолжить"></button><div class="mv-player"><button class="pl" aria-label="Пауза или продолжить"></button><span class="cur">0:00</span><input type="range" min="0" max="1000" value="0" aria-label="Перемотка"><span class="dur">0:00</span><button class="snd" aria-label="Звук"></button><button class="spd" aria-label="Скорость"></button></div>`;
     document.body.appendChild(o);
     const stage=o.querySelector('.mv-stage');
     let s=1,x=0,y=0,token=0,start=null,dist=0,tap=0,moved=false,dragX=0,axis='',busy=false;const pts=new Map();
@@ -5830,6 +5830,7 @@ setTimeout(()=>{
       o.querySelector('.mv-title b').textContent=m?(m.type==='sent'?'Вы':m.senderId?_senderName(m.senderId):($('peerName')?.textContent||'')):'Просмотр';
       o.querySelector('.mv-title span').textContent=[list.length>1?`${i+1} из ${list.length}`:'',m?.time?new Date(m.time).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''].filter(Boolean).join(' · ');
       o.querySelector('.mv-caption').textContent=m?.caption||'';
+      o.querySelector('.mv-menu').hidden=true;o.querySelector('[data-a="show"]').hidden=!m;
       o.querySelector('.prev').hidden=i===0;o.querySelector('.next').hidden=i===list.length-1;
     }
     function show(){
@@ -5858,7 +5859,30 @@ setTimeout(()=>{
     };
     const key=e=>{if(e.key==='Escape')close();else if(e.key==='ArrowLeft')step(-1);else if(e.key==='ArrowRight')step(1);};
     document.addEventListener('keydown',key);mv={close};
-    o.onclick=e=>{const a=e.target.closest('[data-a]')?.dataset.a;if(a==='close')close();else if(a==='prev')step(-1);else if(a==='next')step(1);};
+    const save=async()=>{
+      const it=list[i],x=it.m?part(it.m):null;
+      const type=x?.type||(it.kind==='video'?'video/mp4':'image/jpeg');
+      const name=x?.name||`kchat_${Date.now()}.${type.split('/')[1].split(';')[0].replace('jpeg','jpg').replace('quicktime','mov')}`;
+      const stored=x&&!x.data&&x.blobId,from=stored?x.blobId:(x?.data||it.src);
+      if(!from){toast('Файл недоступен','err');return;}
+      await saveToGallery(from,type,name,!!stored);
+    };
+    const showInChat=async()=>{
+      const m=list[i].m,pid=window._mvPid||activePid;if(!m||!pid)return;
+      close();
+      document.querySelectorAll('.modal-overlay.open').forEach(el=>el.classList.remove('open'));
+      if(pid!==activePid||currentScreen!=='scr-chat')await window.openChatById(pid);
+      // альбом отрисован одной строкой, поэтому ищем и по id альбома
+      const find=()=>[...document.querySelectorAll('#messagesArea .msg-row[data-msgid]')].find(r=>r.dataset.msgid===String(m.id)||(m.albumId&&r.dataset.albumId===String(m.albumId)));
+      // старые сообщения ещё не отрисованы — догружаем историю, пока не найдём
+      for(let n=0;n<200&&!find()&&!_historyNoMore&&activePid===pid;n++){await loadOlderMessages();if(_loadingOlder)await new Promise(r=>setTimeout(r,50));}
+      const row=find();if(!row){toast('Сообщение не найдено','warn');return;}
+      row.scrollIntoView({block:'center'});setTimeout(()=>_doMsgRowHighlight(row),150);
+    };
+    o.onclick=e=>{const a=e.target.closest('[data-a]')?.dataset.a,menu=o.querySelector('.mv-menu');
+      if(a==='menu'){menu.hidden=!menu.hidden;return;}
+      menu.hidden=true;
+      if(a==='save')save();else if(a==='show')showInChat();else if(a==='close')close();else if(a==='prev')step(-1);else if(a==='next')step(1);};
     const gap=()=>{const [a,b]=[...pts.values()];return Math.hypot(a.x-b.x,a.y-b.y);};
     stage.onpointerdown=e=>{
       
