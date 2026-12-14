@@ -2,12 +2,14 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
   <title>K-Chat · E2EE + Push</title>
   <script src="https://cdn.jsdelivr.net/npm/argon2-browser@1.18.0/dist/argon2-bundled.min.js"></script>
   <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=4.9.0">
+  <link rel="stylesheet" href="css/style.css?v=4.11.3">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#101319">
   <meta name="mobile-web-app-capable" content="yes">
@@ -15,7 +17,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=6.5.0" defer></script>
+  <script src="js/script.js?v=6.8.3" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -96,6 +98,8 @@
 <div class="hdr-btn" id="searchToggleBtn" onclick="toggleMsgSearch()"><svg class="lucide-icon lucide lucide-search" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span>Поиск</span></div>
     <div class="hdr-btn" id="blockContactBtn" onclick="toggleBlockContact()"><svg class="lucide-icon lucide lucide-ban" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg><span>Блокировка</span></div>
     <div class="hdr-btn" id="autoDelBtn" onclick="openAutoDelSheet()" title="Автоудаление сообщений"><svg class="lucide-icon lucide lucide-timer" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg><span>Автоудаление</span></div>
+    <div class="hdr-btn" id="exportChatBtn" onclick="exportChat()"><svg class="lucide-icon lucide lucide-download" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg><span>Экспорт чата</span></div>
+    <div class="hdr-btn" id="muteChatBtn" onclick="toggleMuteChat()"></div>
     <div class="hdr-btn" style="color:var(--err)" onclick="deleteChat()"><svg class="lucide-icon lucide lucide-trash-2" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg><span>Удалить</span></div>
   </div>
 </div>
