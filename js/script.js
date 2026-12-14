@@ -364,7 +364,7 @@ async function saveToFiles(dataUrlOrBlobId,mimeType,fileName,isBlob){
 }
 
 // ── ID ──
-function mkId(){let id=localStorage.getItem('bc_my_id');if(!id){const h=()=>Math.random().toString(36).slice(2,6);id=`bc-${h()}-${h()}`;localStorage.setItem('bc_my_id',id);}return id.toLowerCase();}
+function mkId(){let id=localStorage.getItem('bc_my_id');if(!id){const h=()=>{const a=new Uint32Array(1);crypto.getRandomValues(a);return (a[0]%1679616).toString(36).padStart(4,'0');};id=`bc-${h()}-${h()}`;localStorage.setItem('bc_my_id',id);}return id.toLowerCase();}
 const MY_ID=mkId();
 // ── ОЧЕРЕДЬ ОТПРАВКИ (OUTBOX) ──
 // Раньше было две очереди: устаревшая kchat_outbox (которую никто не разбирал)
@@ -391,8 +391,71 @@ window.copyMyId=()=>copyToClipboard(MY_ID).then(()=>toast('ID скопирова
 async function copyToClipboard(text){try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);return;}}catch(e){}const ta=document.createElement('textarea');ta.value=text;ta.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0';document.body.appendChild(ta);ta.focus();ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}
 
 // ── STORAGE ──
-const lsGet=(k,fb)=>{try{return JSON.parse(localStorage.getItem(k)||'null')??fb;}catch{return fb;}};
-const lsSet=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
+// ══════════════════════════════════════════════════════
+// ── ЗАЩИЩЁННЫЙ localStorage ──
+// Ключи с текстом сообщений (очередь отправки, закрепы, журнал) хранятся
+// на диске только в зашифрованном виде (enc1:…). Расшифрованная копия живёт
+// в памяти, поэтому lsGet/lsSet остаются синхронными.
+// ══════════════════════════════════════════════════════
+var _vaultDEK=null,_vaultMeta=null,_vaultFailOpen=false;
+var _vaultResolve=null;
+var _vaultReady=new Promise(function(r){_vaultResolve=r;});
+const _SLS_PREFIXES=['bc_outbox_v2','bc_pinned_','bc_chats'];
+const _slsMem=new Map(),_slsChain=new Map();
+var _slsLoaded=false;
+const _slsIs=k=>typeof k==='string'&&_SLS_PREFIXES.some(p=>k===p||k.startsWith(p));
+function _slsPersist(k){
+  const prev=_slsChain.get(k)||Promise.resolve();
+  const next=prev.then(async()=>{
+    await _vaultReady;
+    const str=_slsMem.get(k);
+    try{
+      if(str===undefined){localStorage.removeItem(k);return;}
+      if(!_vaultDEK){localStorage.setItem(k,str);return;}   // хранилище недоступно — работаем как раньше
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:ENC.encode('ls:'+k)},_vaultDEK,ENC.encode(str));
+      const out=new Uint8Array(12+ct.byteLength);out.set(iv);out.set(new Uint8Array(ct),12);
+      localStorage.setItem(k,'enc1:'+arrayBufferToBase64(out.buffer));
+    }catch(e){console.warn('[sls] persist failed',k,e);}
+  }).catch(()=>{});
+  _slsChain.set(k,next);
+  return next;
+}
+async function _slsInit(){
+  const keys=[];
+  for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(_slsIs(k))keys.push(k);}
+  for(const k of keys){
+    if(_slsMem.has(k))continue;               // уже записано в этой сессии — новее диска
+    const raw=localStorage.getItem(k);
+    if(raw==null)continue;
+    if(raw.startsWith('enc1:')){
+      try{
+        const buf=new Uint8Array(base64ToArrayBuffer(raw.slice(5)));
+        const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:buf.slice(0,12),additionalData:ENC.encode('ls:'+k)},_vaultDEK,buf.slice(12));
+        _slsMem.set(k,DEC.decode(pt));
+      }catch(e){console.warn('[sls] decrypt failed',k);}
+    }else{                                      // старый открытый формат → шифруем
+      _slsMem.set(k,raw);_slsPersist(k);
+    }
+  }
+  _slsLoaded=true;
+}
+const lsGet=(k,fb)=>{
+  try{
+    if(_slsIs(k)){
+      const m=_slsMem.get(k);
+      if(m!==undefined)return JSON.parse(m)??fb;
+      if(!_slsLoaded){const raw=localStorage.getItem(k);if(raw&&!raw.startsWith('enc1:'))return JSON.parse(raw)??fb;}
+      return fb;
+    }
+    return JSON.parse(localStorage.getItem(k)||'null')??fb;
+  }catch{return fb;}
+};
+const lsSet=(k,v)=>{
+  if(_slsIs(k)){_slsMem.set(k,JSON.stringify(v));_slsPersist(k);return;}
+  localStorage.setItem(k,JSON.stringify(v));
+};
+const lsDel=k=>{if(_slsIs(k)){_slsMem.delete(k);_slsPersist(k);return;}localStorage.removeItem(k);};
 
 // ── WS AUDIT LOG ──
 // Журнал не содержит текстов сообщений, файлов, device-secret или ключей E2EE.
@@ -469,7 +532,7 @@ function _vib(style='impactLight'){
 }
 const DB_NAME='KChatMessages',STORE_NAME='messages';
 // IDB version 5: добавлено identity-хранилище для автоматического ECDH
-const DB_VERSION=6;
+const DB_VERSION=7;
 let db=null;
 let _dbOpenPromise=null;
 
@@ -516,29 +579,145 @@ function openMessagesDB(){
       // NEW в v5: приватный identity CryptoKey и публичный ключ устройства.
       if(!d.objectStoreNames.contains('identity'))
         d.createObjectStore('identity');
+      // NEW в v7: ключ шифрования данных на устройстве (vault)
+      if(!d.objectStoreNames.contains('vault'))
+        d.createObjectStore('vault');
     };
   });
   return _dbOpenPromise;
 }
 
-// ── Вспомогательные IDB-операции ──
+// ══════════════════════════════════════════════════════
+// ── VAULT: шифрование данных на устройстве ──
+// Сообщения, вложения, список чатов и ключи групп хранятся в IndexedDB только
+// в зашифрованном виде (AES-256-GCM, привязка записи к её ключу через AAD).
+//   • DEK — случайный ключ данных. На диске лежит только в «обёрнутом» виде.
+//   • Режим «device»: обёртка — неэкспортируемый CryptoKey браузера.
+//   • Режим «pin»: обёртка выводится из пароля приложения (PBKDF2-SHA256,
+//     600 000 итераций) — без пароля данные не расшифровать.
+// ══════════════════════════════════════════════════════
+const VAULT_PBKDF2_ITER=600000;
+async function _vaultRawGet(k){const d=await openMessagesDB();return new Promise((res,rej)=>{const r=d.transaction('vault','readonly').objectStore('vault').get(k);r.onsuccess=()=>res(r.result||null);r.onerror=()=>rej(r.error);});}
+async function _vaultRawPut(k,v){const d=await openMessagesDB();return new Promise((res,rej)=>{const tx=d.transaction('vault','readwrite');tx.objectStore('vault').put(v,k);tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error||new Error('vault put aborted'));});}
+const _vImport=raw=>crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt','decrypt']);
+async function _vPinKek(pin,salt,iter){
+  const base=await crypto.subtle.importKey('raw',ENC.encode(String(pin)),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:iter,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function _vWrap(kek,dekRaw){const iv=crypto.getRandomValues(new Uint8Array(12));const wrapped=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:ENC.encode('vault-dek')},kek,dekRaw);return {iv,wrapped};}
+async function _vUnwrap(kek,rec){return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:rec.iv,additionalData:ENC.encode('vault-dek')},kek,rec.wrapped));}
+// Расшифровка «сырого» DEK нужна только на время смены режима; после использования буфер обнуляется.
+async function _vaultRawDek(pin){
+  const rec=await _vaultRawGet('master');if(!rec)throw new Error('no-vault');
+  if(rec.mode==='device')return _vUnwrap(rec.kek,rec);
+  return _vUnwrap(await _vPinKek(pin,rec.salt,rec.iter),rec);
+}
+// Атомарное создание master-записи: если две вкладки стартуют одновременно,
+// побеждает первая, вторая использует уже записанный ключ (иначе данные первой стали бы нечитаемыми).
+function _vaultCreateIfAbsent(rec){
+  return openMessagesDB().then(d=>new Promise((res,rej)=>{
+    const tx=d.transaction('vault','readwrite'),os=tx.objectStore('vault');let out=null;
+    const g=os.get('master');
+    g.onsuccess=()=>{if(g.result){out=g.result;}else{os.put(rec,'master');out=rec;}};
+    tx.oncomplete=()=>res(out);tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error||new Error('vault create aborted'));
+  }));
+}
+async function _vaultBootOnce(){
+  let rec=await _vaultRawGet('master');
+  let dek=null;
+  if(!rec){
+    const cand=crypto.getRandomValues(new Uint8Array(32));
+    const kek=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    const w=await _vWrap(kek,cand);
+    const mine={ver:1,mode:'device',kek,iv:w.iv,wrapped:w.wrapped,migrated:false,created:Date.now()};
+    rec=await _vaultCreateIfAbsent(mine);
+    if(rec===mine)dek=cand;else cand.fill(0);
+  }
+  if(!dek){
+    if(rec.mode==='device')dek=await _vUnwrap(rec.kek,rec);
+    else dek=await _vaultUnlockUI(rec);
+  }
+  _vaultDEK=await _vImport(dek);dek.fill(0);
+  _vaultMeta=rec;
+  return rec;
+}
+async function _vaultBoot(){
+  let rec=null,lastErr=null;
+  // Временная ошибка IndexedDB не должна отключать шифрование: пробуем несколько раз.
+  for(let i=0;i<4&&!rec;i++){
+    try{rec=await _vaultBootOnce();}
+    catch(e){lastErr=e;db=null;_dbOpenPromise=null;await new Promise(r=>setTimeout(r,250*(i+1)));}
+  }
+  if(!rec){
+    // Хранилище недоступно (приватный режим, повреждён ключ): работаем без шифрования новых данных,
+    // но уже зашифрованные записи НЕ перезаписываются (см. _idbPut/_metaPut).
+    console.warn('[vault] unavailable, fail-open',lastErr);
+    _vaultFailOpen=true;_vaultDEK=null;_slsLoaded=true;_vaultResolve();
+    return;
+  }
+  try{
+    await _slsInit();
+  }catch(e){console.warn('[vault] sls init',e);_slsLoaded=true;}
+  _vaultResolve();
+  try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist();}catch(e){}
+  if(!rec.migrated)setTimeout(()=>_vaultMigrate().catch(e=>console.warn('[vault] migrate',e)),2500);
+}
+async function _vk(){await _vaultReady;return _vaultDEK;}
+async function _vSeal(bytes,aad){
+  const k=await _vk();if(!k)return null;
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:ENC.encode(aad)},k,bytes);
+  return {iv,ct};
+}
+async function _vOpen(rec,aad){
+  const k=await _vk();if(!k)throw new Error('vault-locked');
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:rec.iv,additionalData:ENC.encode(aad)},k,rec.ct);
+}
+const _vIsEnc=r=>!!r&&typeof r==='object'&&r.__v===1&&r.ct;
+async function _vSealJson(value,aad){const r=await _vSeal(ENC.encode(JSON.stringify(value)),aad);return r?{__v:1,iv:r.iv,ct:r.ct}:null;}
+async function _vOpenJson(rec,aad){return JSON.parse(DEC.decode(await _vOpen(rec,aad)));}
+async function _vSealBlob(buffer,aad){
+  let kind='ab',type='',bytes;
+  if(typeof Blob!=='undefined'&&buffer instanceof Blob){kind='blob';type=buffer.type||'';bytes=await buffer.arrayBuffer();}
+  else if(ArrayBuffer.isView(buffer)){kind='u8';bytes=buffer.buffer.slice(buffer.byteOffset,buffer.byteOffset+buffer.byteLength);}
+  else bytes=buffer;
+  const r=await _vSeal(bytes,aad);return r?{__v:1,iv:r.iv,ct:r.ct,k:kind,type}:null;
+}
+async function _vOpenBlob(rec,aad){
+  const pt=await _vOpen(rec,aad);
+  if(rec.k==='blob')return new Blob([pt],{type:rec.type||''});
+  if(rec.k==='u8')return new Uint8Array(pt);
+  return pt;
+}
+
+// ── Вспомогательные IDB-операции (с шифрованием) ──
 async function _idbGet(peerId){
   const d=await openMessagesDB();
-  return new Promise((res,rej)=>{
+  const rec=await new Promise((res,rej)=>{
     const tx=d.transaction(STORE_NAME,'readonly');
     const req=tx.objectStore(STORE_NAME).get(peerId);
-    req.onsuccess=()=>res(req.result?req.result.messages:[]);
+    req.onsuccess=()=>res(req.result||null);
     req.onerror=()=>rej(req.error);
     tx.onerror=()=>rej(tx.error);
     tx.onabort=()=>rej(new Error('tx aborted'));
   });
+  if(!rec)return [];
+  if(_vIsEnc(rec)){
+    try{return await _vOpenJson(rec,'m:'+peerId);}
+    catch(e){console.warn('[vault] messages decrypt failed',peerId);throw e;}
+  }
+  return rec.messages||[];
 }
 
 async function _idbPut(peerId,messages){
+  const sealed=await _vSealJson(messages,'m:'+peerId);
   const d=await openMessagesDB();
   return new Promise((res,rej)=>{
     const tx=d.transaction(STORE_NAME,'readwrite');
-    const req=tx.objectStore(STORE_NAME).put({peerId,messages});
+    const os=tx.objectStore(STORE_NAME);
+    const rec=sealed?{peerId,...sealed}:{peerId,messages};
+    const req=sealed?os.put(rec):os.get(peerId);
+    if(!sealed)req.onsuccess=()=>{if(_vIsEnc(req.result)){tx.abort();}else os.put(rec);};   // не затираем зашифрованную историю открытым текстом
     req.onerror=()=>rej(req.error);
     tx.oncomplete=()=>res();
     tx.onerror=()=>rej(tx.error);
@@ -559,26 +738,63 @@ async function _idbDelete(peerId){
 // ── META store (для чатов и других ключ→значение данных) ──
 async function _metaGet(key){
   const d=await openMessagesDB();
-  return new Promise((res,rej)=>{
+  const v=await new Promise((res,rej)=>{
     const tx=d.transaction('meta','readonly');
     const req=tx.objectStore('meta').get(key);
     req.onsuccess=()=>res(req.result!==undefined?req.result:null);
     req.onerror=()=>rej(req.error);
     tx.onerror=()=>rej(tx.error);
   });
+  if(_vIsEnc(v)){try{return await _vOpenJson(v,'meta:'+key);}catch(e){console.warn('[vault] meta decrypt failed',key);throw e;}}
+  return v;
 }
 
 async function _metaPut(key,value){
+  const sealed=await _vSealJson(value,'meta:'+key);
   const d=await openMessagesDB();
   return new Promise((res,rej)=>{
     const tx=d.transaction('meta','readwrite');
-    const req=tx.objectStore('meta').put(value,key);
+    const os=tx.objectStore('meta');
+    const req=sealed?os.put(sealed,key):os.get(key);
+    if(!sealed)req.onsuccess=()=>{if(_vIsEnc(req.result)){tx.abort();}else os.put(value,key);};
     req.onerror=()=>rej(req.error);
     tx.oncomplete=()=>res();
     tx.onerror=()=>rej(tx.error);
     tx.onabort=()=>rej(new Error('tx aborted'));
   });
 }
+
+// Фоновое шифрование данных, сохранённых старой версией (в открытом виде).
+// Запись заменяется только если за это время её никто не успел перезаписать.
+async function _vaultMigrate(){
+  if(!_vaultDEK)return;
+  const d=await openMessagesDB();
+  const keysOf=store=>new Promise((res,rej)=>{const r=d.transaction(store,'readonly').objectStore(store).getAllKeys();r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+  const getRaw=(store,k)=>new Promise((res,rej)=>{const r=d.transaction(store,'readonly').objectStore(store).get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+  const putIfLegacy=(store,k,sealed,legacyTest)=>new Promise((res)=>{
+    const tx=d.transaction(store,'readwrite'),os=tx.objectStore(store),g=os.get(k);
+    g.onsuccess=()=>{if(g.result!==undefined&&legacyTest(g.result)){os.put(store===STORE_NAME?{peerId:k,...sealed}:sealed,store===STORE_NAME?undefined:k);}};
+    tx.oncomplete=()=>res(true);tx.onerror=()=>res(false);tx.onabort=()=>res(false);
+  });
+  const idle=()=>new Promise(r=>setTimeout(r,25));
+  let n=0;
+  for(const k of await keysOf(STORE_NAME)){
+    const rec=await getRaw(STORE_NAME,k);if(!rec||_vIsEnc(rec)||!rec.messages)continue;
+    const sealed=await _vSealJson(rec.messages,'m:'+k);if(sealed&&await putIfLegacy(STORE_NAME,k,sealed,r=>!_vIsEnc(r)))n++;await idle();
+  }
+  for(const k of await keysOf('meta')){
+    const rec=await getRaw('meta',k);if(rec===undefined||rec===null||_vIsEnc(rec))continue;
+    const sealed=await _vSealJson(rec,'meta:'+k);if(sealed&&await putIfLegacy('meta',k,sealed,r=>!_vIsEnc(r)))n++;await idle();
+  }
+  for(const k of await keysOf('blobs')){
+    const rec=await getRaw('blobs',k);if(rec==null||_vIsEnc(rec))continue;
+    const size=rec.size??rec.byteLength??0;if(size>120*1024*1024)continue;   // огромные файлы не держим целиком в памяти
+    const sealed=await _vSealBlob(rec,'b:'+k);if(sealed&&await putIfLegacy('blobs',k,sealed,r=>!_vIsEnc(r)))n++;await idle();
+  }
+  const m=await _vaultRawGet('master');if(m){m.migrated=true;await _vaultRawPut('master',m);_vaultMeta=m;}
+  console.log('[vault] migrated records:',n);
+}
+_vaultBoot();
 
 // Единое время сообщения для сортировки. Офлайн-события могут прийти
 // позже старых событий, поэтому порядок массива нельзя определять по
@@ -686,12 +902,14 @@ function _blobStore(mode){
 }
 
 async function saveBlob(blobId,buffer){
+  let sealedBlob=null;
+  try{sealedBlob=await _vSealBlob(buffer,'b:'+blobId);}catch(e){console.warn('[vault] blob seal failed',e);}
   for(let i=0;i<2;i++){
     try{
       const d=await openMessagesDB();
       await new Promise((res,rej)=>{
         const tx=d.transaction('blobs','readwrite');
-        tx.objectStore('blobs').put(buffer,blobId);
+        tx.objectStore('blobs').put(sealedBlob||buffer,blobId);
         tx.oncomplete=()=>res();
         tx.onerror=()=>rej(tx.error);
       });
@@ -713,6 +931,7 @@ async function loadBlob(blobId){
         req.onsuccess=()=>res(req.result);
         req.onerror=()=>rej(req.error);
       });
+      if(_vIsEnc(buf)){try{return await _vOpenBlob(buf,'b:'+blobId);}catch(e){console.warn('[vault] blob decrypt failed',blobId);return null;}}
       return buf||null;
     }catch(e){db=null;_dbOpenPromise=null;if(i===0)await new Promise(r=>setTimeout(r,80));}
   }
@@ -837,14 +1056,20 @@ function getMyProfile(){
 }
 function avatarMarkup(value,extraClass=''){
   const v=String(value||'👤');
-  if(/^data:image\/(png|jpe?g|webp);base64,/i.test(v)){
-    return `<img class="${extraClass}" src="${v}" alt="" draggable="false">`;
+  if(/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+\/]+={0,2}$/i.test(v)){
+    return `<img class="${esc(extraClass)}" src="${v}" alt="" draggable="false">`;
   }
   return esc(v.slice(0,8));
 }
 function _validRemoteProfile(p){
-  return !!p && typeof p==='object' && (typeof p.name==='string'||typeof p.avatar==='string') &&
-    String(p.name||'').length<=80 && String(p.avatar||'').length<=180000 && String(p.about||'').length<=140;
+  if(!p||typeof p!=='object')return false;
+  if(!(typeof p.name==='string'||typeof p.avatar==='string'))return false;
+  if(String(p.name||'').length>80||String(p.about||'').length>140)return false;
+  const av=String(p.avatar||'');
+  if(av.length>180000)return false;
+  // аватар: короткий текст/эмодзи либо строго base64-картинка (иначе можно «выйти» из атрибута src)
+  if(av.length>8&&!/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+\/]+={0,2}$/i.test(av))return false;
+  return true;
 }
 const REMOTE_PROFILE_PREFIX='bc_remote_profile_v1_';
 const _remoteProfileKey=pid=>REMOTE_PROFILE_PREFIX+encodeURIComponent(String(pid||'').toLowerCase());
@@ -1095,6 +1320,13 @@ async function _getAutoChatKey(pid){
   const identity=await _ensureIdentity();
   const peer=await _requestPublicKey(pid);
   if(!peer?.publicKey)return null;
+  // Закрепляем ключ собеседника при первом знакомстве. Если сервер потом отдаёт другой — спрашиваем, а не доверяем молча.
+  const _pinned=lsGet(_peerPubKey(pid),null);
+  if(_pinned&&_pinned.pub!==peer.publicKey){
+    const v=await _secPrompt({title:'Ключ собеседника изменился',text:`Ключ шифрования «${_memberProfile(pid).name||pid}» отличается от того, что был раньше. Это бывает после переустановки приложения, но может быть и подменой. Откройте профиль → «Код безопасности» и сверьте код с собеседником. Принять новый ключ?`,fields:[],ok:'Принять',danger:true});
+    if(!v)return null;
+  }
+  lsSet(_peerPubKey(pid),{pub:peer.publicKey,ts:Date.now()});
   const raw=base64ToArrayBuffer(peer.publicKey);
   const publicKey=await crypto.subtle.importKey('raw',raw,{name:'ECDH',namedCurve:'P-256'},false,[]);
   const key=await crypto.subtle.deriveKey({name:'ECDH',public:publicKey},identity.privateKey,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
@@ -1583,6 +1815,13 @@ let _medianWakeProbe = null;
 function _probeMedianWebSocket(){
   if(!IS_MEDIAN||_authFailed)return;
   if(!ws||ws.readyState!==WebSocket.OPEN||!wsUp){wsAudit('median_wake_no_open_socket');ensureWS();return;}
+  // Сокет молчал дольше интервала пинга — после сна он почти наверняка мёртв:
+  // не ждём таймаут пробы, а сразу переподключаемся (сообщения придут по delta-sync).
+  if(Date.now()-_lastPong>35000){
+    wsAudit('median_wake_stale_fast_reconnect',{silentMs:Date.now()-_lastPong});
+    try{ws.close();}catch(e){}
+    return;
+  }
   const probe={before:_lastPong};
   _medianWakeProbe=probe;
   wsAudit('median_wake_probe_start',{lastPong:new Date(probe.before).toISOString()});
@@ -1596,7 +1835,7 @@ function _probeMedianWebSocket(){
       wsAudit('median_wake_probe_timeout');
       try{ws.close();}catch(e){}
     }
-  },6000);
+  },2500);
 }
 // Сервер закрыл это соединение, потому что тот же аккаунт подключился из другого
 // окна/вкладки/приложения (код 1000 «New session started»). Раньше оба окна сразу
@@ -1628,6 +1867,14 @@ function _requestForegroundSync(reason='foreground'){
       const sinceId=Number(lsGet('bc_last_event_id',0))||0;
       wsSend({type:'delta-sync',sinceId});
       wsAudit('foreground_delta_sync',{reason,sinceId});
+      // Повторные запросы: при открытии по тапу на пуш связь поднимается не мгновенно,
+      // а delta-sync идемпотентен (сервер отдаёт только события новее sinceId).
+      if(/visibility|focus|median-resumed|pageshow|online/.test(reason)){
+        [1500,4000].forEach(ms=>setTimeout(()=>{
+          if(document.visibilityState==='hidden'||!(ws&&ws.readyState===WebSocket.OPEN&&wsUp))return;
+          wsSend({type:'delta-sync',sinceId:Number(lsGet('bc_last_event_id',0))||0});
+        },ms));
+      }
       if(activePid&&currentScreen==='scr-chat')_sendChatReadReceipt(activePid).catch(()=>{});
     }else{
       wsAudit('foreground_sync_waiting',{reason});
@@ -1639,10 +1886,13 @@ document.addEventListener('visibilitychange',()=>{
   wsAudit('visibility_change',{state:document.visibilityState});
   if(document.visibilityState==='visible'){
     _wsTakeOver();
+    if(ws&&ws.readyState===WebSocket.OPEN&&wsUp&&Date.now()-_lastPong>35000){wsAudit('visible_stale_socket');try{ws.close();}catch(e){}}
     _requestForegroundSync('visibility');
     setTimeout(_sendActiveChatState,300);
   }
 });
+window.addEventListener('pageshow',e=>{if(e.persisted){wsAudit('pageshow_persisted');_wsTakeOver();ensureWS();_requestForegroundSync('pageshow');}});
+window.addEventListener('online',()=>{wsAudit('net_online');ensureWS();_requestForegroundSync('online');});
 window.addEventListener('focus',()=>{
   wsAudit('window_focus');
   _wsTakeOver();
@@ -3116,6 +3366,7 @@ async function onWS(msg){
     case 'registered':
       _groupOnRegistered();
       _publishIdentity().catch(()=>{});
+      setTimeout(_syncMuted,700);
       setTimeout(()=>{try{_pmSyncOwn();}catch(e){}},1500);
       updateSendBtn();
       // ИСПРАВЛЕНИЕ: немедленно сбрасываем "Переподключение..."/"Соединение..." после успешной регистрации.
@@ -3396,10 +3647,29 @@ async function onWS(msg){
 
 async function decryptAndStore(from,payload,key){try{const buf=typeof payload==='string'?base64ToArrayBuffer(payload):new Uint8Array(payload).buffer;const pt=DEC.decode(await decData(buf,key));await handleEnvelope(from,JSON.parse(pt));}catch(e){console.warn('decrypt fail',e);}}
 
+// Идентификаторы из чужих конвертов попадают в селекторы и атрибуты — пропускаем только безопасный формат.
+const _SAFE_ID=/^[A-Za-z0-9_.:@-]{1,128}$/;
+function _envIdsSafe(env){
+  if(!env||typeof env!=='object')return false;
+  for(const f of ['id','msgId','fileId','albumId','groupId','targetId']){
+    if(env[f]!==undefined&&env[f]!==null&&!(typeof env[f]==='string'&&_SAFE_ID.test(env[f])))return false;
+  }
+  if(env.ctl&&typeof env.ctl==='object'){
+    const c=env.ctl;
+    if(c.msgId!==undefined&&!(typeof c.msgId==='string'&&_SAFE_ID.test(c.msgId)))return false;
+    if(Array.isArray(c.ids)&&!c.ids.every(x=>typeof x==='string'&&_SAFE_ID.test(x)))return false;
+  }
+  if(Array.isArray(env.deleteIds)&&!env.deleteIds.every(x=>typeof x==='string'&&_SAFE_ID.test(x)))return false;
+  return true;
+}
 async function handleEnvelope(from,env){
+  if(!_envIdsSafe(env)){wsAudit('envelope_rejected',{from,reason:'unsafe-id'});return;}
   if(env?.type==='group-key'){
     const g=await _groupByPid(_groupPid(env.groupId));
-    if(g&&env.groupKey){
+    // Ключ группы принимаем только от её владельца (или от участника, если владелец ещё неизвестен):
+    // иначе любой собеседник мог бы подменить ключ чужой группы.
+    const _owner=String(g?.groupOwner||'').toLowerCase();
+    if(g&&(_owner?from===_owner:_groupMember(g,from))&&env.groupKey){
       wsAudit('group_key_received',{groupId:g.groupId,groupEpoch:Number(env.groupEpoch)||1,groupKeyVersion:Number(env.groupKeyVersion)||1});
       g.groupKey=String(env.groupKey);g.groupEpoch=Number(env.groupEpoch)||g.groupEpoch||1;
       g.groupKeyVersion=Number(env.groupKeyVersion)||g.groupKeyVersion||1;
@@ -3545,11 +3815,12 @@ async function handleEnvelope(from,env){
   }else if(env.type==='reaction'){
     await handleInReaction(from,env.msgId,env.emoji);
   }else if(env.type==='edit'){
-    await handleInEdit(from,env.msgId,env.newText,env.ts);
+    // Собеседник может править только СВОИ сообщения, а не те, что отправил я
+    if((await loadMsgs(from)).some(m=>m.id===env.msgId&&m.type==='recv'))await handleInEdit(from,env.msgId,String(env.newText??'').slice(0,20000),env.ts);
   }else if(env.type==='chat-wipe'){
     await handleInChatWipe(from);
   }else if(env.type==='delete'){
-    await handleInDelete(from,env.msgId);
+    if((await loadMsgs(from)).some(m=>m.id===env.msgId&&m.type==='recv'))await handleInDelete(from,env.msgId);
   }else if(env.type==='typing'){
     if(from===activePid&&currentScreen==='scr-chat')handleTyping(env.isTyping);
   }else if(env.type==='last-seen'){
@@ -4271,7 +4542,7 @@ function openSettingsModal(){
     // Строим sheet с новым дизайном
     modal.innerHTML = `
       <div class="settings-sheet">
-      <div class="profile-topbar"><button class="back-btn" onclick="closeSettingsModal()">‹</button><div class="bar-title">Настройки</div></div>
+      <div class="profile-topbar"><button class="back-btn" onclick="settingsBack()">‹</button><div class="bar-title" id="settingsBarTitle">Настройки</div></div>
 
       <!-- Мой профиль -->
         <div class="settings-sec">
@@ -4285,23 +4556,75 @@ function openSettingsModal(){
           </div>
         </div>
 
-        <!-- Акцентный цвет -->
+        <div class="sp-main">
         <div class="settings-sec">
-          <div class="settings-sec-label">Акцентный цвет</div>
           <div class="settings-card">
-            <div class="settings-accent-grid" id="settingsAccentGrid"></div>
+            <div class="settings-tog-row sp-nav" data-go="notif">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
+              <div class="settings-tog-info"><div class="settings-tog-title">Уведомления и звуки</div><div class="settings-tog-desc">Push-уведомления, вибрация</div></div>
+              <span class="settings-profile-chevron">›</span>
+            </div>
+            <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
+            <div class="settings-tog-row sp-nav" data-go="priv">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+              <div class="settings-tog-info"><div class="settings-tog-title">Конфиденциальность</div><div class="settings-tog-desc">Время захода, биометрия</div></div>
+              <span class="settings-profile-chevron">›</span>
+            </div>
+            <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
+            <div class="settings-tog-row sp-nav" data-go="sec">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg></span>
+              <div class="settings-tog-info"><div class="settings-tog-title">Безопасность</div><div class="settings-tog-desc">Шифрование, пароль, автоблокировка</div></div>
+              <span class="settings-profile-chevron">›</span>
+            </div>
           </div>
         </div>
-
-        <!-- Тип сети -->
         <div class="settings-sec">
-          <div class="settings-sec-label">Тип сети</div>
           <div class="settings-card">
-            <div class="settings-net-grid" id="settingsNetGrid"></div>
+            <div class="settings-tog-row sp-nav" data-go="look">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.4-4.5-8-10-8z"/></svg></span>
+              <div class="settings-tog-info"><div class="settings-tog-title">Оформление</div><div class="settings-tog-desc">Цвет, энергосбережение</div></div>
+              <span class="settings-profile-chevron">›</span>
+            </div>
+            <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
+            <div class="settings-tog-row sp-nav" data-go="data">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg></span>
+              <div class="settings-tog-info"><div class="settings-tog-title">Данные и сеть</div><div class="settings-tog-desc">Резервная копия, тип сети</div></div>
+              <span class="settings-profile-chevron">›</span>
+            </div>
           </div>
         </div>
-
-        <!-- Уведомления -->
+        <div class="settings-sec">
+          <div class="settings-card">
+            <div class="settings-tog-row sp-nav" data-go="diag">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg></span>
+              <div class="settings-tog-info"><div class="settings-tog-title">Диагностика</div><div class="settings-tog-desc">Журнал соединения, очереди</div></div>
+              <span class="settings-profile-chevron">›</span>
+            </div>
+          </div>
+        </div>
+        <!-- Опасная зона -->
+        <div class="settings-sec">
+          <div class="settings-sec-label">Опасная зона</div>
+          <div class="settings-danger-card">
+            <div class="settings-danger-row" id="settingsDangerRow">
+              <span class="settings-danger-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg></span>
+              <div class="settings-danger-info">
+                <div class="settings-danger-title">Стереть все данные</div>
+                <div class="settings-danger-desc">Удаление необратимо — восстановление невозможно</div>
+              </div>
+              <span class="settings-danger-chevron" id="settingsDangerChevron">›</span>
+            </div>
+            <div id="settingsDangerConfirm" style="display:none" class="settings-danger-confirm">
+              <div class="settings-danger-confirm-text">Все сообщения, контакты и ключи шифрования будут удалены без возможности восстановления. Вы уверены?</div>
+              <div class="settings-danger-confirm-btns">
+                <button class="settings-dcbtn-cancel" id="settingsDcCancel">Отмена</button>
+                <button class="settings-dcbtn-yes" id="settingsDcYes">Удалить</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        </div>
+        <div class="sp-page" data-sp="notif">
         <div class="settings-sec">
           <div class="settings-sec-label">Уведомления</div>
           <div class="settings-card">
@@ -4313,10 +4636,19 @@ function openSettingsModal(){
               </div>
               <div class="settings-tog-sw" id="notificationsSw"><div class="settings-tog-knob"></div></div>
             </div>
+            <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
+            <div class="settings-tog-row" id="hapticsRow">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m2 8 2 2-2 2 2 2-2 2" /> <path d="m22 8-2 2 2 2-2 2 2 2" /> <rect width="8" height="14" x="8" y="5" rx="1" /> </svg></span>
+              <div class="settings-tog-info">
+                <div class="settings-tog-title">Вибрация</div>
+                <div class="settings-tog-desc">Тактильный отклик на действия: запись, отправка, кнопки</div>
+              </div>
+              <div class="settings-tog-sw" id="hapticsSw"><div class="settings-tog-knob"></div></div>
+            </div>
           </div>
         </div>
-
-        <!-- Конфиденциальность -->
+        </div>
+        <div class="sp-page" data-sp="priv">
         <div class="settings-sec">
           <div class="settings-sec-label">Конфиденциальность</div>
           <div class="settings-card">
@@ -4329,24 +4661,6 @@ function openSettingsModal(){
               <div class="settings-tog-sw" id="lastSeenSw"><div class="settings-tog-knob"></div></div>
             </div>
             <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
-            <div class="settings-tog-row" id="energySaveRow">
-              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" /> </svg></span>
-              <div class="settings-tog-info">
-                <div class="settings-tog-title">Энергосбережение</div>
-                <div class="settings-tog-desc">Отключает тяжёлые анимации — экономит батарею</div>
-              </div>
-              <div class="settings-tog-sw" id="energySaveSw"><div class="settings-tog-knob"></div></div>
-            </div>
-            <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
-            <div class="settings-tog-row" id="hapticsRow">
-              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m2 8 2 2-2 2 2 2-2 2" /> <path d="m22 8-2 2 2 2-2 2 2 2" /> <rect width="8" height="14" x="8" y="5" rx="1" /> </svg></span>
-              <div class="settings-tog-info">
-                <div class="settings-tog-title">Вибрация</div>
-                <div class="settings-tog-desc">Тактильный отклик на действия: запись, отправка, кнопки</div>
-              </div>
-              <div class="settings-tog-sw" id="hapticsSw"><div class="settings-tog-knob"></div></div>
-            </div>
-            <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
             <div class="settings-tog-row" id="bioLockRow" style="display:none">
               <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4" /> <path d="M14 13.12c0 2.38 0 6.38-1 8.88" /> <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02" /> <path d="M2 12a10 10 0 0 1 18-6" /> <path d="M2 16h.01" /> <path d="M21.8 16c.2-2 .131-5.354 0-6" /> <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2" /> <path d="M8.65 22c.21-.66.45-1.32.57-2" /> <path d="M9 6.8a6 6 0 0 1 9 5.2v2" /> </svg></span>
               <div class="settings-tog-info">
@@ -4357,8 +4671,99 @@ function openSettingsModal(){
             </div>
           </div>
         </div>
+        </div>
+        <div class="sp-page" data-sp="sec">
+          <div class="sec-hero">
+            <div class="sec-hero-ic" id="secHeroIc"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></div>
+            <div class="sec-hero-title" id="secHeroTitle">Данные защищены</div>
+            <div class="sec-hero-sub">Сообщения, фото и файлы на этом устройстве хранятся в зашифрованном виде (AES-256)</div>
+          </div>
+          <div class="settings-sec">
+            <div class="settings-card">
+              <div class="settings-tog-row" id="secPinRow">
+                <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg></span>
+                <div class="settings-tog-info"><div class="settings-tog-title">Пароль приложения</div></div>
+                <span class="sec-val" id="secPinVal">Выкл.</span>
+                <span class="settings-profile-chevron">›</span>
+              </div>
+              
+              <div class="settings-tog-row" id="secAutoLockRow" style="display:none">
+                <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg></span>
+                <div class="settings-tog-info"><div class="settings-tog-title">Автоблокировка</div></div>
+                <span class="sec-val" id="secAutoLockVal"></span>
+                <span class="settings-profile-chevron">›</span>
+              </div>
+            </div>
+            <div class="sec-foot" id="secPinFoot"></div>
+          </div>
+          <div class="settings-sec">
+            <div class="settings-card">
+              <div class="settings-tog-row" id="secVerify">
+                <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg></span>
+                <div class="settings-tog-info"><div class="settings-tog-title">Проверка данных</div></div>
+                <span class="settings-profile-chevron">›</span>
+              </div>
+              <div class="sec-sep"></div>
+              <div class="settings-tog-row sec-accent" id="secLockNow">
+                <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+                <div class="settings-tog-info"><div class="settings-tog-title">Заблокировать сейчас</div></div>
+              </div>
+            </div>
+            <div class="sec-foot">Проверка прочитает все чаты и файлы и покажет, нет ли повреждённых записей. Код безопасности для сверки ключей с собеседником находится в его профиле.</div>
+          </div>
+        </div>
+        <div class="sp-page" data-sp="look">
+<!-- Акцентный цвет -->
+        <div class="settings-sec">
+          <div class="settings-sec-label">Акцентный цвет</div>
+          <div class="settings-card">
+            <div class="settings-accent-grid" id="settingsAccentGrid"></div>
+          </div>
+        </div>
 
-        <!-- Диагностика соединения -->
+        <div class="settings-sec">
+          <div class="settings-sec-label">Производительность</div>
+          <div class="settings-card">
+            <div class="settings-tog-row" id="energySaveRow">
+              <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" /> </svg></span>
+              <div class="settings-tog-info">
+                <div class="settings-tog-title">Энергосбережение</div>
+                <div class="settings-tog-desc">Отключает тяжёлые анимации — экономит батарею</div>
+              </div>
+              <div class="settings-tog-sw" id="energySaveSw"><div class="settings-tog-knob"></div></div>
+            </div>
+          </div>
+        </div>
+        </div>
+        <div class="sp-page" data-sp="data">
+<!-- Тип сети -->
+        <div class="settings-sec">
+          <div class="settings-sec-label">Тип сети</div>
+          <div class="settings-card">
+            <div class="settings-net-grid" id="settingsNetGrid"></div>
+          </div>
+        </div>
+
+        <div class="settings-sec">
+          <div class="settings-sec-label">Резервная копия</div>
+          <div class="settings-card">
+            <div class="settings-tog-row" id="backupExportRow">
+              <span class="settings-tog-icon">📤</span>
+              <div class="settings-tog-info"><div class="settings-tog-title">Экспорт резервной копии</div><div class="settings-tog-desc">Все чаты и контакты в один файл. Файл не зашифрован</div></div>
+              <span class="settings-profile-chevron">›</span>
+            </div>
+            <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
+            <div class="settings-tog-row" id="backupImportRow">
+              <span class="settings-tog-icon">📥</span>
+              <div class="settings-tog-info"><div class="settings-tog-title">Импорт резервной копии</div><div class="settings-tog-desc">Добавить чаты и контакты из файла</div></div>
+              <span class="settings-profile-chevron">›</span>
+            </div>
+            <input type="file" id="backupImportInput" accept=".json,application/json" hidden>
+          </div>
+        </div>
+        </div>
+        <div class="sp-page" data-sp="diag">
+<!-- Диагностика соединения -->
         <div class="settings-sec">
           <div class="settings-sec-label">Диагностика соединения</div>
           <div class="settings-card">
@@ -4392,38 +4797,12 @@ function openSettingsModal(){
           </div>
         </div>
 
-        <!-- Опасная зона -->
-        <div class="settings-sec">
-          <div class="settings-sec-label">Опасная зона</div>
-          <div class="settings-danger-card">
-            <div class="settings-danger-row" id="settingsDangerRow">
-              <span class="settings-danger-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg></span>
-              <div class="settings-danger-info">
-                <div class="settings-danger-title">Стереть все данные</div>
-                <div class="settings-danger-desc">Удаление необратимо — восстановление невозможно</div>
-              </div>
-              <span class="settings-danger-chevron" id="settingsDangerChevron">›</span>
-            </div>
-            <div id="settingsDangerConfirm" style="display:none" class="settings-danger-confirm">
-              <div class="settings-danger-confirm-text">Все сообщения, контакты и ключи шифрования будут удалены без возможности восстановления. Вы уверены?</div>
-              <div class="settings-danger-confirm-btns">
-                <button class="settings-dcbtn-cancel" id="settingsDcCancel">Отмена</button>
-                <button class="settings-dcbtn-yes" id="settingsDcYes">Удалить</button>
-              </div>
-            </div>
-          </div>
         </div>
 
-        <!-- Версия -->
-        <div class="settings-version">
-          <span>v6.4.0</span>
-          <div class="settings-version-dot"></div>
-          <span>K-Chat E2EE</span>
-        </div>
 
-        <!-- Кнопка закрыть -->
-        <div style="padding:4px 14px 0">
-          <button class="btn btn-ghost" onclick="closeSettingsModal()" style="margin:0;border-radius:12px;font-size:14px;padding:12px">Закрыть</button>
+        <!-- Кнопка закрыть: прикреплена к низу страницы -->
+        <div class="settings-footer">
+          <button class="btn btn-ghost" onclick="closeSettingsModal()">Закрыть</button>
         </div>
       </div>
     `;
@@ -4580,6 +4959,7 @@ function openSettingsModal(){
   // Toggle "Push-уведомления" — включены по умолчанию.
   const notifSaved=areNotificationsEnabled();
   const notifSw=document.getElementById('notificationsSw');
+  _secBindSettings();
   const notifRow=document.getElementById('notificationsRow');
   const notifDesc=document.getElementById('notificationsDesc');
   if(notifSw)notifSw.classList.toggle('on',notifSaved);
@@ -4755,7 +5135,30 @@ function openSettingsModal(){
     openDangerConfirmDialog(); // открываем финальный sheet
   };
 
+  _settingsNavBind(modal);
+  _spShow('');
   modal.classList.add('open');
+}
+
+// ── Навигация по группам настроек ──
+const _SP_TITLES={notif:'Уведомления и звуки',priv:'Конфиденциальность',sec:'Безопасность',look:'Оформление',data:'Данные и сеть',diag:'Диагностика'};
+let _spCur='';
+function _spShow(name){
+  const m=document.getElementById('settingsModal');if(!m)return;
+  _spCur=name||'';
+  m.querySelector('.sp-main')?.classList.toggle('off',!!_spCur);
+  m.querySelectorAll('.sp-page').forEach(p=>p.classList.toggle('on',p.dataset.sp===_spCur));
+  const pr=document.getElementById('settingsProfileOpen')?.closest('.settings-sec');if(pr)pr.classList.toggle('off',!!_spCur);
+  const t=document.getElementById('settingsBarTitle');if(t)t.textContent=_spCur?_SP_TITLES[_spCur]:'Настройки';
+  const sh=m.querySelector('.settings-sheet');if(sh)sh.scrollTop=0;
+  if(_spCur==='sec'){try{_secRefresh();}catch(e){}}
+}
+window.settingsBack=()=>{if(_spCur)_spShow('');else closeSettingsModal();};
+function _settingsNavBind(modal){
+  modal.querySelectorAll('.sp-nav').forEach(el=>{el.onclick=()=>_spShow(el.dataset.go);});
+  const ex=document.getElementById('backupExportRow');if(ex)ex.onclick=()=>exportAllData();
+  const im=document.getElementById('backupImportRow'),inp=document.getElementById('backupImportInput');
+  if(im&&inp){im.onclick=()=>inp.click();inp.onchange=importAllData;}
 }
 
 function openDangerConfirmDialog(){
@@ -4859,6 +5262,7 @@ window._closeDangerDialog = _closeDangerDialog;
 function closeSettingsModal(){
   const modal = document.getElementById('settingsModal');
   if(modal) modal.classList.remove('open');
+  try{_spShow('');}catch(e){}
 }
 
 
@@ -4889,7 +5293,7 @@ async function exportAllData(){
     a.href=url;a.download=`kchat-backup-${Date.now()}.json`;
     document.body.appendChild(a);a.click();document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    toast('Экспорт завершён ✓');
+    toast('Экспорт завершён. Файл НЕ зашифрован — храните его в надёжном месте','warn');
   }catch(e){toast('Ошибка экспорта','err');console.error(e);}
 }
 
@@ -5025,6 +5429,10 @@ async function showChatCtx(pid,tx,ty){
     renderChatList();
   });
   add('<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>','Переименовать',()=>{closeAll();renameChat(pid);});
+  if(pid!==MY_ID){
+    const _mm=isChatMuted(pid);
+    add(_mm?_BELL:_BELL_OFF,_mm?'Включить уведомления':'Выключить уведомления',()=>{closeAll();setChatMuted(pid,!_mm);toast(!_mm?'Уведомления выключены':'Уведомления включены');renderChatList();});
+  }
   // Заблокировать / Разблокировать
   if(pid!==MY_ID){
     if(isBlocked){
@@ -5126,12 +5534,14 @@ async function renderChatList(){
     const blockBadge=isBlocked?'<span class="chat-pin-badge" style="opacity:.5"><svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M4.929 4.929 19.07 19.071\" /> </svg></span>':'';
     // Если есть реальные непрочитанные — показываем цифру
     // Если только пометка (marked) — показываем пустой кружок
+    const _isMuted=c.peerId!==MY_ID&&isChatMuted(c.peerId);
     const badge=c.unread>0
-      ?'<span class="chat-badge">'+c.unread+'</span>'
+      ?'<span class="chat-badge'+(_isMuted?' muted':'')+'">'+c.unread+'</span>'
       :(c.marked?'<span class="chat-badge dot"></span>':'');
+    const muteBadge=(c.peerId!==MY_ID&&isChatMuted(c.peerId))?'<span class="chat-pin-badge chat-mute-badge">'+_BELL_OFF+'</span>':'';
     let _hh=0;const _hs=String(c.peerId||c.peerName||'');for(let i=0;i<_hs.length;i++)_hh=(_hh*31+_hs.charCodeAt(i))>>>0;
     item.innerHTML='<div class="chat-avatar '+(c.isGroup?'is-group':'')+'" style="--av:'+(_hh%360)+'">'+avatarMarkup(c.avatar||'👥')+(c.isGroup?'':'<span class="presence-dot'+(on?' online':'')+'"></span>')+'</div>'
-      +'<div class="chat-info"><div class="chat-name-row"><span class="chat-name">'+nameHtml+'</span>'+pinBadge+blockBadge+'</div>'
+      +'<div class="chat-info"><div class="chat-name-row"><span class="chat-name">'+nameHtml+'</span>'+pinBadge+muteBadge+blockBadge+'</div>'
       +'<div class="chat-last-msg">'+lastHtml+'</div></div>'
       +'<div class="chat-meta"><span class="chat-time">'+fmtTime(c.lastMsgTime)+'</span>'+badge+'</div>';
     // Long-press / contextmenu → контекстное меню
@@ -5318,10 +5728,11 @@ function openShareScreen(){
   goScreen('scr-share');
 }
 
-function renderShareTargets(query){
+async function renderShareTargets(query){
   const q=(query||'').toLowerCase();
   let chats=[];
-  try{chats=lsGet('bc_chats',[]);}catch(e){}
+  try{chats=await loadChats();}catch(e){}
+  chats=chats.slice().sort((a,b)=>(b.lastMsgTime||0)-(a.lastMsgTime||0));
   let contacts=loadContacts();
   // Объединяем существующие чаты и контакты без чатов, плюс "Избранное"
   const seen=new Set();
@@ -5340,10 +5751,10 @@ function renderShareTargets(query){
   list.innerHTML=filtered.map(t=>{
     const sel=t.peerId===_shareSelectedPid;
     return `<div class="share-target-item${sel?' selected':''}" data-pid="${esc(t.peerId)}" onclick="selectShareTarget('${esc(t.peerId)}')">
-      <div class="contact-avatar">${t.avatar||'👤'}</div>
+      <div class="contact-avatar">${avatarMarkup(t.avatar||(t.isGroup?'👥':'👤'))}</div>
       <div class="contact-info" style="cursor:default">
         <div class="contact-name">${esc(t.peerName||t.peerId)}</div>
-        <div class="contact-id">${esc(t.peerId)}</div>
+        <div class="contact-id">${t.isGroup?'Группа':esc(t.peerId)}</div>
       </div>
       <div class="share-target-check"></div>
     </div>`;
@@ -5534,6 +5945,13 @@ async function startCall(){
   const peer=activePid;if(CALL||!peer||peer===MY_ID||String(peer).startsWith('group:'))return;
   if(!wsUp){toast('Нет связи с сервером','err');return;}
   if(isContactBlocked(peer)){toast('Контакт заблокирован','warn');return;}
+  if(window._callAsking)return;
+  window._callAsking=true;
+  let okCall=null;
+  try{okCall=await _secPrompt({title:'Позвонить?',text:`Голосовой звонок: ${($('peerName')?.textContent||peer).trim()}`,ok:'Позвонить'});}
+  finally{window._callAsking=false;}
+  if(!okCall||CALL||activePid!==peer)return;
+  if(!wsUp){toast('Нет связи с сервером','err');return;}
   if(!(await getKey(peer))){toast('Сначала обменяйтесь сообщениями','warn');return;}
   const c=CALL={id:'call_'+uid(),started:Date.now(),peer,outgoing:true,status:'Вызов…',actx:new AudioContext({latencyHint:'balanced'})};_callUI();
   c.noAnswer=setTimeout(()=>{toast('Нет ответа');endCall(true);},45000);
@@ -5762,20 +6180,25 @@ setTimeout(()=>{
     mv?.close();
     let list=[];
     if(id&&(window._mvPid||activePid))list=(await loadMsgs(window._mvPid||activePid)).filter(m=>!m.videoNote&&part(m)&&(part(m).data||part(m).blobId)).map(m=>({m,kind:kindOf(m)}));
+    // Из профиля собеседника список идёт «как в Telegram»: от новых к старым (свайп влево → старее).
+    // Из самого чата — по порядку переписки (свайп влево → новее, вправо → старее).
+    if(list.length&&window._mvPid)list.reverse();
     let i=list.findIndex(x=>x.m.id===id&&x.kind===kind);
     if(i<0){list=[{src,kind}];i=0;}
     const o=document.createElement('div');o.id='mediaViewer';
     o.innerHTML=`<div class="mv-stage"></div><div class="mv-top"><button data-a="close" aria-label="Назад">‹</button><div class="mv-title"><b></b><span></span></div><button class="mv-more" data-a="menu" aria-label="Ещё">⋮</button><div class="mv-menu" hidden><button data-a="save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>Скачать</button><button data-a="show"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>Показать в чате</button></div></div><button class="mv-nav prev" data-a="prev">‹</button><button class="mv-nav next" data-a="next">›</button><div class="mv-caption"></div><button class="mv-big" aria-label="Пауза или продолжить"></button><div class="mv-player"><button class="pl" aria-label="Пауза или продолжить"></button><span class="cur">0:00</span><input type="range" min="0" max="1000" value="0" aria-label="Перемотка"><span class="dur">0:00</span><button class="snd" aria-label="Звук"></button><button class="spd" aria-label="Скорость"></button></div>`;
     document.body.appendChild(o);
     const stage=o.querySelector('.mv-stage');
-    let s=1,x=0,y=0,token=0,start=null,dist=0,tap=0,moved=false,dragX=0,axis='',busy=false;const pts=new Map();
+    let s=1,x=0,y=0,token=0,start=null,dist=0,tap=0,moved=false,dragX=0,axis='',busy=false,stepT=0,baseX=0;const pts=new Map();
     const slides=new Map(); // индекс → {w,el}
     const W=()=>stage.clientWidth||window.innerWidth;
     const curEl=()=>slides.get(i)?.el||null;
     const place=(anim)=>{
       const w=W();
       slides.forEach((sl,k)=>{
-        sl.w.classList.toggle('anim',!!anim);
+        // anim===undefined — только обновить позицию, не трогая режим анимации:
+        // иначе подгрузка соседнего слайда сбрасывала transition и листание «прыгало» без анимации.
+        if(anim!==undefined)sl.w.classList.toggle('anim',!!anim);
         sl.w.style.transform=`translate3d(${(k-i)*w+dragX}px,0,0)`;
       });
     };
@@ -5818,13 +6241,13 @@ setTimeout(()=>{
       const w=document.createElement('div');w.className='mv-slide';
       w.innerHTML='<div class="mv-load"></div>';
       stage.appendChild(w);
-      const sl={w,el:null};slides.set(k,sl);place(false);
+      const sl={w,el:null};slides.set(k,sl);place();
       const u=await srcOf(it).catch(()=>null);
       if(slides.get(k)!==sl)return;
       if(!u){w.textContent='Файл недоступен';return;}
       const e=document.createElement(it.kind==='video'?'video':'img');
       if(it.kind==='video'){e.playsInline=true;e.preload='metadata';e.muted=k!==i;}
-      e.draggable=false;e.src=u;
+      e.draggable=false;e.decoding='async';e.src=u;
       w.innerHTML='';w.appendChild(e);sl.el=e;
       if(k===i)activate();
     }
@@ -5834,7 +6257,7 @@ setTimeout(()=>{
     }
     function trim(){
       for(const [k,sl] of [...slides]){
-        if(Math.abs(k-i)>1){sl.w.querySelector('video')?.pause();sl.w.remove();slides.delete(k);}
+        if(Math.abs(k-i)>2){sl.w.querySelector('video')?.pause();sl.w.remove();slides.delete(k);}
       }
     }
     function header(){
@@ -5848,7 +6271,7 @@ setTimeout(()=>{
     function show(){
       token++;s=1;x=y=0;dragX=0;
       slides.forEach((sl,k)=>{if(k!==i)sl.w.querySelector('video')?.pause();});
-      build(i);build(i-1);build(i+1);trim();
+      build(i);build(i-1);build(i+1);build(i+2);build(i-2);trim();
       header();syncChrome();place(false);setBg(1);
       if(curEl())activate();
     }
@@ -5859,9 +6282,12 @@ setTimeout(()=>{
       curEl()?.tagName==='VIDEO'&&curEl().pause();
       const prevEl=curEl();if(prevEl){s=1;x=y=0;paint(true);}
       i+=d;dragX=0;s=1;x=y=0;
-      build(i);build(i-1);build(i+1);
+      // Порядок важен: place(true) должен идти ДО build(). build() читает ширину экрана,
+      // из-за этого браузер применял новые позиции без transition — фото «перескакивало».
       header();place(true);
-      setTimeout(()=>{busy=false;trim();syncChrome();activate();},300);
+      build(i);build(i-1);build(i+1);build(i+2);build(i-2);
+      clearTimeout(stepT);
+      stepT=setTimeout(()=>{busy=false;trim();syncChrome();activate();},260);
     }
     const close=()=>{
       window._mvPid=null;token++;slides.forEach(sl=>sl.w.querySelector('video')?.pause());
@@ -5897,8 +6323,13 @@ setTimeout(()=>{
       if(a==='save')save();else if(a==='show')showInChat();else if(a==='close')close();else if(a==='prev')step(-1);else if(a==='next')step(1);};
     const gap=()=>{const [a,b]=[...pts.values()];return Math.hypot(a.x-b.x,a.y-b.y);};
     stage.onpointerdown=e=>{
-      
-      if(busy)return;
+      // Новый жест можно начинать, не дожидаясь конца анимации: слайд подхватывается на лету.
+      baseX=0;
+      if(busy){
+        clearTimeout(stepT);busy=false;
+        try{const sl=slides.get(i);if(sl){baseX=new DOMMatrix(getComputedStyle(sl.w).transform).m41||0;}}catch(_){}
+        dragX=baseX;place(false);trim();syncChrome();activate();
+      }
       pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
       try{stage.setPointerCapture(e.pointerId);}catch(_){}
       if(pts.size===1){start={x:e.clientX,y:e.clientY,ox:x,oy:y,t:Date.now()};moved=false;axis='';}else dist=gap()/s;
@@ -5914,7 +6345,7 @@ setTimeout(()=>{
       if(axis==='h'){
         // на краях — «резиновое» сопротивление
         const edge=(dx>0&&i===0)||(dx<0&&i===list.length-1);
-        dragX=edge?dx/3:dx;place(false);
+        dragX=(edge?dx/3:dx)+baseX;place(false);
       }else if(axis==='v'){
         y=Math.max(0,dy);x=0;paint(false);setBg(Math.max(.2,1-y/450));
         o.classList.toggle('dragging',y>10);
@@ -5940,7 +6371,7 @@ setTimeout(()=>{
         else{dragX=0;place(true);}
         return;
       }
-      if(!moved)dbl();
+      if(!moved){if(dragX){dragX=0;place(true);}dbl();}
     };
     function dbl(){
       const now=Date.now(),el=curEl();
@@ -5957,6 +6388,12 @@ setTimeout(()=>{
 async function _sharedMedia(pid){
   const box=$('upShared');if(!box)return;
   const all=(await loadMsgs(pid)).slice().reverse();
+  // «Проверить шифрование» появляется по тому же правилу, что и «Медиа / Голосовые».
+  const safety=box.closest('.up-sheet')?.querySelector('[data-act="safety"]');
+  if(safety)safety.hidden=!all.length;
+  // Как в Telegram: пока в чате нет ни одного сообщения, блок «Медиа / Голосовые» не показываем.
+  if(!all.length){box.innerHTML='';box.style.display='none';return;}
+  box.style.display='';
   const part=m=>m.media||(/^(video|image)\//.test(m.file?.type||'')?m.file:null);
   const media=all.filter(m=>!m.videoNote&&!m.voice&&(part(m)?.data||part(m)?.blobId));
   const voices=all.filter(m=>m.voice?.data||m.voice?.blobId||(m.videoNote&&(m.videoData||m.videoBlobId)));
@@ -6083,6 +6520,7 @@ window.openChatById=async function(pid){
   const banner=$('blockedBanner');
   if(banner)banner.innerHTML='<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M4.929 4.929 19.07 19.071\" /> </svg> Контакт заблокирован — отправка сообщений недоступна';
   updateBlockUI(pid);
+  _updateMuteUI(pid);
   if(lsGet(`bc_blocked_by_${pid}`,false)&&!isContactBlocked(pid)){
     setPeerStatus('blocked','Вы заблокированы');
     const inputBar=$('chatInputBar');
@@ -9123,6 +9561,31 @@ function setContactBlocked(pid,block){
   lsSet('bc_blocked_contacts',blocked);
 }
 
+
+// ── Уведомления отдельных чатов ──
+// Список хранится локально и передаётся серверу (set-muted): пуши приходят с сервера,
+// поэтому заглушить их можно только там. Для групп ключ — 'group:<id>'.
+const MUTED_KEY='bc_muted_chats';
+const _BELL_OFF='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/></svg>';
+const _BELL='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
+const _muteKey=pid=>{pid=String(pid||'');return pid.startsWith('group:')?pid:pid.toLowerCase();};
+const _mutedSet=()=>{let a=lsGet(MUTED_KEY,[]);return new Set(Array.isArray(a)?a:[]);};
+const isChatMuted=pid=>_mutedSet().has(_muteKey(pid));
+function _syncMuted(){if(wsUp)wsSend({type:'set-muted',ids:[..._mutedSet()].slice(0,500)});}
+function setChatMuted(pid,on){const s=_mutedSet(),k=_muteKey(pid);on?s.add(k):s.delete(k);lsSet(MUTED_KEY,[...s]);_syncMuted();_updateMuteUI(pid);}
+function _updateMuteUI(pid){
+  const b=$('muteChatBtn');if(!b||pid!==activePid)return;
+  const m=isChatMuted(pid);
+  b.style.display=(pid===MY_ID)?'none':'flex';
+  b.innerHTML=(m?_BELL:_BELL_OFF)+'<span>'+(m?'Включить уведомления':'Выключить уведомления')+'</span>';
+}
+window.toggleMuteChat=function(){
+  const pid=activePid;if(!pid||pid===MY_ID)return;
+  const m=!isChatMuted(pid);setChatMuted(pid,m);
+  toast(m?'Уведомления этого чата выключены':'Уведомления этого чата включены');
+  renderChatList();
+};
+
 function updateBlockUI(pid){
   const btn=$('blockContactBtn');
   if(!btn)return;
@@ -11581,11 +12044,9 @@ async function migrateLocalStorageMessages(){
     for(const k of keys){
       const pid=k.replace('bc_msgs_','');
       try{
-        const existing=await new Promise((res,rej)=>{
-          const req=d.transaction(STORE_NAME,'readonly').objectStore(STORE_NAME).get(pid);
-          req.onsuccess=()=>res(req.result);req.onerror=()=>rej(req.error);
-        });
-        if(!existing||!existing.messages||!existing.messages.length){
+        const existingMsgs=await _idbGet(pid).catch(()=>null);
+        if(existingMsgs===null)continue;   // не удалось прочитать — ничего не затираем
+        if(!existingMsgs.length){
           const msgs=JSON.parse(localStorage.getItem(k)||'[]');
           if(msgs.length){
             await saveMsgs(pid,msgs);
@@ -12038,37 +12499,90 @@ document.addEventListener('focusin',e=>{
   }catch(_){}
 });
 
-// ── Статус-бар Median: один раз при старте ──────────────────────────────────
-// Не переключаем fullscreen/overlay на каждый фокус и клавиатуру — это
-// вызывало гонку с нативным поведением Median («то работает, то нет»).
-// Один раз настраиваем так, как было в ранних версиях: статус-бар видим,
-// контент начинается под ним.
-(function initMedianSystemBars(){
-  let applied=false;
+// ── Статус-бар: цвет повторяет верх текущей страницы ───────────────────────
+// Берём цвет того, что реально нарисовано под статус-баром (шапка, страница,
+// затемнение модалки, просмотр фото), и передаём его в Median.
+// overlay всегда false и не переключается — меняются только цвет и значки.
+(function initDynamicStatusBar(){
+  const FALLBACK=[16,19,25]; // #101319
+  let last='',screenSet=false,timer=0,lateTimer=0;
+
+  const parse=str=>{
+    let m=/rgba?\(([^)]+)\)/.exec(str||'');
+    if(m){const v=m[1].split(/[\s,\/]+/).filter(Boolean).map(parseFloat);return [v[0],v[1],v[2],v.length>3?v[3]:1];}
+    m=/color\(srgb ([^)]+)\)/.exec(str||'');
+    if(m){const v=m[1].split(/[\s\/]+/).filter(Boolean).map(parseFloat);return [v[0]*255,v[1]*255,v[2]*255,v.length>3?v[3]:1];}
+    return null;
+  };
+  // Фон одного элемента: сначала слои градиента, под ними background-color.
+  const layersOf=el=>{
+    const cs=getComputedStyle(el),out=[];
+    let opacity=1;
+    for(let n=el;n&&n.nodeType===1;n=n.parentElement)opacity*=parseFloat(getComputedStyle(n).opacity);
+    const img=cs.backgroundImage;
+    if(img&&img.startsWith('linear-gradient')){
+      const c=parse(img);if(c)out.push(c);
+    }
+    const bg=parse(cs.backgroundColor);if(bg)out.push(bg);
+    return out.map(c=>[c[0],c[1],c[2],c[3]*opacity]).filter(c=>c[3]>0.01);
+  };
+  const topColor=()=>{
+    const layers=[];
+    for(const el of document.elementsFromPoint(3,1)){ // сверху вниз
+      let solid=false;
+      for(const c of layersOf(el)){layers.push(c);if(c[3]>=0.99){solid=true;break;}}
+      if(solid)break;
+    }
+    let rgb=FALLBACK.slice();
+    for(let k=layers.length-1;k>=0;k--){
+      const [r,g,b,a]=layers[k];
+      rgb=[r*a+rgb[0]*(1-a),g*a+rgb[1]*(1-a),b*a+rgb[2]*(1-a)];
+    }
+    return rgb.map(v=>Math.max(0,Math.min(255,Math.round(v))));
+  };
   const apply=()=>{
-    if(applied || !window.median) return;
+    const rgb=topColor();
+    const hex=rgb.map(v=>v.toString(16).padStart(2,'0')).join('');
+    const bar=window.median&&window.median.statusbar;
+    const key=hex+(bar&&typeof bar.set==='function'?':native':':web');
+    if(key===last)return;
+    const meta=document.querySelector('meta[name="theme-color"]');
+    if(meta)meta.content='#'+hex;
     try{
-      const m=window.median;
-      const canScreen=!!(m.android && m.android.screen && typeof m.android.screen.normal === 'function');
-      const canStatus=!!(m.statusbar && typeof m.statusbar.set === 'function');
-      if(!canScreen && !canStatus) return; // мост ещё не готов — повторим позже
-      applied=true;
-      if(canScreen) m.android.screen.normal();
-      if(canStatus) m.statusbar.set({ overlay:false, style:'dark', color:'ff101319' });
+      if(!screenSet&&window.median?.android?.screen?.normal){window.median.android.screen.normal();screenSet=true;}
+      if(bar&&typeof bar.set==='function'){
+        const light=(0.299*rgb[0]+0.587*rgb[1]+0.114*rgb[2])>150;
+        // style:'dark' — белые значки, 'light' — чёрные
+        bar.set({overlay:false,style:light?'light':'dark',color:'ff'+hex});
+      }
+      last=key;
     }catch(e){}
   };
-  apply();
-  let tries=0;
-  const iv=setInterval(()=>{
-    if(window.median){ apply(); clearInterval(iv); }
-    else if(++tries>20) clearInterval(iv);
-  },250);
-  window.addEventListener('load', ()=>setTimeout(apply,600), {once:true});
+  // Не чаще раза в 100 мс + повторная проверка после окончания анимаций.
+  const schedule=()=>{
+    if(!timer)timer=setTimeout(()=>{timer=0;apply();},100);
+    clearTimeout(lateTimer);lateTimer=setTimeout(apply,450);
+  };
+  const force=()=>{last='';schedule();};
+
+  new MutationObserver(schedule).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden']});
+  for(const ev of ['transitionend','animationend','scroll'])document.addEventListener(ev,schedule,{capture:true,passive:true});
+  window.addEventListener('resize',schedule,{passive:true});
+  window.addEventListener('load',()=>setTimeout(force,600),{once:true});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)force();});
+  const prevResumed=window.gonative_app_resumed;
+  window.gonative_app_resumed=function(){
+    try{if(typeof prevResumed==='function')prevResumed.apply(this,arguments);}catch(e){}
+    force();
+  };
   const prevReady=window.median_library_ready;
   window.median_library_ready=function(){
-    try{ if(typeof prevReady==='function') prevReady.apply(this,arguments); }catch(e){}
-    apply();
+    try{if(typeof prevReady==='function')prevReady.apply(this,arguments);}catch(e){}
+    force();
   };
+  let tries=0;
+  const iv=setInterval(()=>{if(window.median||++tries>20){clearInterval(iv);force();}},250);
+  schedule();
 })();
 
 // Запускаем с небольшой задержкой (Median API должен загрузиться)
@@ -12400,9 +12914,10 @@ async function _groupReceive(msg,eventId){
   if(!g||!g.groupKey||!_groupMember(g,MY_ID))return;
   const key=await _groupKeyObj(g);
   const env=JSON.parse(DEC.decode(await decData(base64ToArrayBuffer(msg.payload),key)));
-  const from=String(msg.from||env.senderId||'').toLowerCase();
+  const from=String(msg.from||'').toLowerCase()||String(env.senderId||'').toLowerCase();
   const id=msg.msgId||env.id||env.msgId;
   if(!id||from===MY_ID)return;
+  if(!_envIdsSafe(env)||!_SAFE_ID.test(String(id))||!_SAFE_ID.test(from)){wsAudit('envelope_rejected',{from,reason:'unsafe-id'});return;}
   if(_validRemoteProfile(env.profile)){lsSet(_remoteProfileKey(from),env.profile);await applyRemoteProfile(from,env.profile,false);_refreshGroupNames(from);}
   // Квитанция «доставлено» отправителю — по ней у него появится вторая галочка.
   if(wsUp)wsSend({type:'group-delivered',groupId:g.groupId,msgId:id,to:from});
@@ -12622,12 +13137,13 @@ function openUserProfile(id){
     <div class="up-hero"><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known||me?(p.name||id):id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div></div>
     <div class="up-actions">${actions}</div>
     <div id="pmProfileMusic" class="gm-card pm-card" hidden></div>
-    <div class="gm-card up-info"><div class="up-field"><div class="up-about${p.about?'':' empty'}">${p.about?esc(p.about):'Не указано'}</div><span>Описание</span></div><div class="up-field" data-act="copy"><code>@${esc(id)}</code><span>ID · нажмите, чтобы скопировать</span></div></div>${me?'':'<div id="upShared"></div>'}</div>`;
+    <div class="gm-card up-info"><div class="up-field"><div class="up-about${p.about?'':' empty'}">${p.about?esc(p.about):'Не указано'}</div><span>Описание</span></div><div class="up-field" data-act="copy"><code>@${esc(id)}</code><span>ID · нажмите, чтобы скопировать</span></div>${me?'':'<div class="up-field" data-act="safety" hidden><code>Проверить шифрование</code><span>Код безопасности</span></div>'}</div>${me?'':'<div id="upShared"></div>'}</div>`;
   if(!me)_sharedMedia(id).catch(e=>console.warn('shared media',e));
   m.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
     const a=b.dataset.act;
     if(a==='copy'){copyToClipboard('@'+id).then(()=>toast('ID скопирован'));return;}
     if(a==='edit'){openProfileModal();return;}
+    if(a==='safety'){openSafetyCode(id);return;}
     if(a==='music'){pmOpenEditor();return;}
     if(a==='call'){m.classList.remove('open');closeGroupProfile();startChatWithContact(id).then(()=>startCall());return;}
     m.classList.remove('open');
@@ -13390,6 +13906,305 @@ function pmRefreshUI(full){
 }
 PM.audio.addEventListener('timeupdate',()=>gpUpdate());
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&PM.idx>=0)pmRefreshUI(true);});
+
+
+// ═══════════════════════════════════════════════════════════════
+// ── БЕЗОПАСНОСТЬ: блокировка, пароль приложения, код безопасности ──
+// ═══════════════════════════════════════════════════════════════
+const VAULT_FAIL_KEY='bc_vault_fail',VAULT_AUTOLOCK_KEY='bc_vault_autolock';
+function _vaultWipeEverything(){
+  try{localStorage.clear();}catch(e){}
+  try{db&&db.close();}catch(e){}
+  try{indexedDB.deleteDatabase(DB_NAME);}catch(e){}
+  try{caches&&caches.keys().then(ks=>ks.forEach(k=>caches.delete(k)));}catch(e){}
+  setTimeout(()=>location.reload(),300);
+}
+// Экран разблокировки (режим «пароль приложения»): возвращает сырой DEK после верного пароля.
+function _vaultUnlockUI(rec){
+  return new Promise(resolve=>{
+    const box=document.createElement('div');box.id='vaultLock';
+    box.innerHTML=`<div class="vl-box"><div class="vl-ico"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+      <div class="vl-title">K-Chat заблокирован</div><div class="vl-sub">Введите пароль приложения</div>
+      <input class="input vl-input" id="vlPin" type="password" autocomplete="current-password" placeholder="Пароль" autocapitalize="off" spellcheck="false">
+      <div class="vl-err" id="vlErr"></div>
+      <button class="btn" id="vlGo">Разблокировать</button>
+      <button class="vl-reset" id="vlReset">Забыли пароль? Стереть данные</button></div>`;
+    document.body.appendChild(box);
+    const inp=box.querySelector('#vlPin'),err=box.querySelector('#vlErr'),go=box.querySelector('#vlGo');
+    let busy=false;
+    const fail=()=>JSON.parse(localStorage.getItem(VAULT_FAIL_KEY)||'{"n":0,"until":0}');
+    const tick=()=>{const f=fail(),left=Math.ceil((f.until-Date.now())/1000);if(left>0){err.textContent=`Слишком много попыток. Подождите ${left} с.`;go.disabled=true;setTimeout(tick,500);}else{go.disabled=false;if(err.textContent.startsWith('Слишком'))err.textContent='';}};
+    const submit=async()=>{
+      if(busy)return;const f=fail();if(f.until>Date.now()){tick();return;}
+      const pin=inp.value;if(!pin)return;
+      busy=true;go.disabled=true;err.textContent='';go.textContent='Проверка…';
+      try{
+        const kek=await _vPinKek(pin,rec.salt,rec.iter||VAULT_PBKDF2_ITER);
+        const dek=await _vUnwrap(kek,rec);
+        localStorage.removeItem(VAULT_FAIL_KEY);
+        box.remove();resolve(dek);return;
+      }catch(e){
+        const n=(f.n||0)+1,wait=n>=3?Math.min(Math.pow(2,n-3)*1000,300000):0;
+        localStorage.setItem(VAULT_FAIL_KEY,JSON.stringify({n,until:Date.now()+wait}));
+        err.textContent='Неверный пароль';inp.value='';
+      }
+      busy=false;go.textContent='Разблокировать';go.disabled=false;tick();inp.focus();
+    };
+    go.onclick=submit;inp.onkeydown=e=>{if(e.key==='Enter')submit();};
+    box.querySelector('#vlReset').onclick=()=>{if(confirm('Все чаты, файлы и ключи на этом устройстве будут удалены без возможности восстановления. Продолжить?'))_vaultWipeEverything();};
+    tick();setTimeout(()=>inp.focus(),150);
+  });
+}
+// Автоблокировка: после ухода в фон на заданное время страница перезагружается и снова просит пароль.
+(function(){
+  let hiddenAt=0;
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){hiddenAt=Date.now();return;}
+    if(!hiddenAt||_vaultMeta?.mode!=='pin')return;
+    const sec=Number(localStorage.getItem(VAULT_AUTOLOCK_KEY)??60);
+    if(sec<0)return;                                    // «никогда»
+    if(Date.now()-hiddenAt>=sec*1000){
+      Promise.allSettled([..._slsChain.values()]).then(()=>location.reload());
+    }
+    hiddenAt=0;
+  });
+})();
+// Смена режима: пароль приложения включается/меняется/выключается без перешифровки данных (меняется только «обёртка» ключа).
+async function vaultSetPin(newPin,oldPin){
+  const rec=await _vaultRawGet('master');if(!rec)throw new Error('no-vault');
+  const raw=await _vaultRawDek(oldPin);
+  try{
+    const salt=crypto.getRandomValues(new Uint8Array(16));
+    const kek=await _vPinKek(newPin,salt,VAULT_PBKDF2_ITER);
+    const w=await _vWrap(kek,raw);
+    const next={ver:1,mode:'pin',salt,iter:VAULT_PBKDF2_ITER,iv:w.iv,wrapped:w.wrapped,migrated:rec.migrated,created:rec.created};
+    await _vaultRawPut('master',next);_vaultMeta=next;
+  }finally{raw.fill(0);}
+}
+async function vaultDisablePin(pin){
+  const rec=await _vaultRawGet('master');
+  const raw=await _vaultRawDek(pin);
+  try{
+    const kek=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    const w=await _vWrap(kek,raw);
+    const next={ver:1,mode:'device',kek,iv:w.iv,wrapped:w.wrapped,migrated:rec.migrated,created:rec.created};
+    await _vaultRawPut('master',next);_vaultMeta=next;
+  }finally{raw.fill(0);}
+}
+// Небольшое модальное окно с полями ввода. Возвращает объект значений или null при отмене.
+function _secPrompt({title,text='',fields=[],ok='ОК',danger=false,extra=''}){
+  return new Promise(resolve=>{
+    const o=document.createElement('div');o.className='modal-overlay open';o.style.zIndex=10050;
+    o.innerHTML=`<div class="modal"><div class="modal-handle"></div><div class="modal-title">${esc(title)}</div>${text?`<div class="sec-dlg-text">${esc(text)}</div>`:''}${extra}
+      ${fields.map(f=>`<div><div class="section-label">${esc(f.label)}</div><input class="input" data-f="${esc(f.id)}" type="${f.type||'password'}" autocomplete="off" ${f.mode?`inputmode="${f.mode}"`:''}></div>`).join('')}
+      <button class="btn${danger?' sec-danger':''}" data-ok>${esc(ok)}</button><button class="btn btn-ghost" data-no>Отмена</button></div>`;
+    document.body.appendChild(o);
+    const done=v=>{o.remove();resolve(v);};
+    o.querySelector('[data-no]').onclick=()=>done(null);
+    o.onclick=e=>{if(e.target===o)done(null);};
+    const submit=()=>{const v={};o.querySelectorAll('[data-f]').forEach(i=>v[i.dataset.f]=i.value);done(v);};
+    o.querySelector('[data-alt]')&&(o.querySelector('[data-alt]').onclick=()=>done({alt:true}));
+    o.querySelector('[data-ok]').onclick=submit;
+    o.querySelectorAll('input').forEach(i=>i.onkeydown=e=>{if(e.key==='Enter')submit();});
+    setTimeout(()=>o.querySelector('input')?.focus(),120);
+  });
+}
+const _AUTOLOCK_OPTS=[[0,'Сразу'],[60,'Через 1 минуту'],[300,'Через 5 минут'],[1800,'Через 30 минут'],[-1,'Никогда']];
+function _secRefresh(){
+  const pin=_vaultMeta?.mode==='pin';
+  const ht=$('secHeroTitle'),hi=$('secHeroIc'),v=$('secPinVal'),f=$('secPinFoot'),al=$('secAutoLockRow'),av=$('secAutoLockVal'),ln=$('secLockNow');
+  if(ht)ht.textContent=_vaultFailOpen?'Шифрование недоступно':(pin?'Данные защищены паролем':'Данные зашифрованы');
+  if(hi)hi.classList.toggle('bad',!!_vaultFailOpen);
+  if(v){v.textContent=pin?'Включён':'Выключен';v.classList.toggle('on',pin);}
+  if(f)f.textContent=pin?'Без пароля данные не открыть. Если забудете пароль, восстановить их будет невозможно.':'Без пароля ключ шифрования хранится в браузере устройства. Включите пароль, чтобы защитить данные, если телефон попадёт в чужие руки.';
+  if(al)al.style.display=pin?'':'none';
+  if(ln)ln.style.display=pin?'':'none';
+  if(av){const sec=Number(localStorage.getItem(VAULT_AUTOLOCK_KEY)??60);av.textContent=(_AUTOLOCK_OPTS.find(o=>o[0]===sec)||_AUTOLOCK_OPTS[1])[1];}
+}
+async function _secPinFlow(){
+  if(_vaultFailOpen){toast('Безопасное хранилище недоступно в этом браузере','err');return;}
+  const pin=_vaultMeta?.mode==='pin';
+  const checkNew=v=>{
+    if((v.p1||'').length<6){toast('Пароль — минимум 6 символов','err');return false;}
+    if(v.p1!==v.p2){toast('Пароли не совпадают','err');return false;}
+    return true;
+  };
+  const warn='Если вы забудете пароль, восстановить данные будет невозможно. Чем длиннее пароль, тем надёжнее защита.';
+  if(!pin){
+    const v=await _secPrompt({title:'Пароль приложения',text:warn,fields:[{id:'p1',label:'Новый пароль (от 6 символов)'},{id:'p2',label:'Повторите пароль'}],ok:'Включить'});
+    if(!v||!checkNew(v))return;
+    try{toast('Включаем защиту…');await vaultSetPin(v.p1,null);toast('Пароль приложения включён ✓');}catch(e){console.warn(e);toast('Не удалось включить пароль','err');}
+    _secRefresh();return;
+  }
+  const choice=await _secPrompt({title:'Пароль приложения',text:'Введите текущий пароль и выберите действие.',fields:[{id:'old',label:'Текущий пароль'}],ok:'Продолжить'});
+  if(!choice)return;
+  try{await _vaultRawDek(choice.old);}catch(e){toast('Неверный пароль','err');return;}
+  const act=await _secPrompt({title:'Что сделать?',text:'Оставьте поля пустыми и нажмите «Отключить пароль» либо введите новый пароль.',fields:[{id:'p1',label:'Новый пароль (от 6 символов)'},{id:'p2',label:'Повторите новый пароль'}],ok:'Сменить пароль',extra:'<button class="btn btn-ghost sec-danger-ghost" data-alt>Отключить пароль</button>'});
+  if(!act)return;
+  if(act.alt||!(act.p1||act.p2)){
+    try{await vaultDisablePin(choice.old);toast('Пароль отключён');}catch(e){toast('Не удалось отключить пароль','err');}
+  }else if(act.p1||act.p2){
+    if(!checkNew(act))return;
+    try{await vaultSetPin(act.p1,choice.old);toast('Пароль изменён ✓');}catch(e){toast('Не удалось изменить пароль','err');}
+  }
+  _secRefresh();
+}
+async function _secAutoLockFlow(){
+  const cur=Number(localStorage.getItem(VAULT_AUTOLOCK_KEY)??60);
+  const idx=_AUTOLOCK_OPTS.findIndex(o=>o[0]===cur);
+  const next=_AUTOLOCK_OPTS[(idx+1)%_AUTOLOCK_OPTS.length];
+  localStorage.setItem(VAULT_AUTOLOCK_KEY,String(next[0]));_secRefresh();
+  toast('Автоблокировка: '+next[1].toLowerCase());
+}
+function _secBindSettings(){
+  _secRefresh();
+  const a=$('secPinRow');if(a)a.onclick=_secPinFlow;
+  const b=$('secAutoLockRow');if(b)b.onclick=_secAutoLockFlow;
+  const v=$('secVerify');if(v)v.onclick=()=>vaultVerifyUI();
+  const c=$('secLockNow');if(c)c.onclick=()=>{if(_vaultMeta?.mode==='pin'){Promise.allSettled([..._slsChain.values()]).then(()=>location.reload());}else toast('Включите пароль приложения, чтобы блокировать вручную','warn');};
+}
+
+
+// ── Проверка целостности хранилища ──
+// Читает «сырые» записи IndexedDB и пробует расшифровать каждую. Ничего не изменяет.
+async function _vaultVerify(){
+  await _vaultReady;
+  const rep={master:false,mode:_vaultMeta?.mode||null,chats:0,msgs:0,badChats:[],plain:0,metaBad:0,blobs:0,blobBad:0,blobSkipped:0,lsBad:0,failOpen:!!_vaultFailOpen};
+  rep.master=!!await _vaultRawGet('master').catch(()=>null);
+  const d=await openMessagesDB();
+  const keysOf=st=>new Promise((res,rej)=>{const r=d.transaction(st,'readonly').objectStore(st).getAllKeys();r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+  const getRaw=(st,k)=>new Promise((res,rej)=>{const r=d.transaction(st,'readonly').objectStore(st).get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+  const idle=()=>new Promise(r=>setTimeout(r,0));
+  for(const k of await keysOf(STORE_NAME)){
+    const rec=await getRaw(STORE_NAME,k);if(!rec)continue;
+    if(_vIsEnc(rec)){
+      try{const a=await _vOpenJson(rec,'m:'+k);if(!Array.isArray(a))throw 0;rep.chats++;rep.msgs+=a.length;}
+      catch(e){rep.badChats.push(String(k));}
+    }else if(Array.isArray(rec.messages)){rep.chats++;rep.msgs+=rec.messages.length;rep.plain++;}
+    await idle();
+  }
+  for(const k of await keysOf('meta')){
+    const rec=await getRaw('meta',k);if(rec==null)continue;
+    if(_vIsEnc(rec)){try{await _vOpenJson(rec,'meta:'+k);}catch(e){rep.metaBad++;}}else rep.plain++;
+    await idle();
+  }
+  for(const k of await keysOf('blobs')){
+    const rec=await getRaw('blobs',k);if(rec==null)continue;
+    if(_vIsEnc(rec)){
+      try{await _vOpen(rec,'b:'+k);rep.blobs++;}catch(e){rep.blobBad++;}
+    }else{rep.blobs++;rep.plain++;}
+    await idle();
+  }
+  for(let i=0;i<localStorage.length;i++){
+    const k=localStorage.key(i);
+    if(_slsIs(k)&&String(localStorage.getItem(k)||'').startsWith('enc1:')&&!_slsMem.has(k))rep.lsBad++;
+  }
+  return rep;
+}
+async function vaultVerifyUI(){
+  toast('Проверяю данные…');
+  let r;
+  try{r=await _vaultVerify();}catch(e){console.error(e);toast('Не удалось выполнить проверку','err');return;}
+  const nm=id=>{const c=(_chatsCache||[]).find(x=>x.peerId===id||x.peerId==='group:'+id);return (c&&c.peerName&&c.peerName!==id)?c.peerName:id;};
+  const bad=r.badChats.length+r.metaBad+r.blobBad+r.lsBad;
+  const L=[];
+  L.push(`Чатов проверено: ${r.chats}, сообщений: ${r.msgs}`);
+  L.push(`Файлов и медиа: ${r.blobs}`);
+  L.push(r.failOpen?'Шифрование: НЕДОСТУПНО в этом браузере':(r.master?`Шифрование: включено (${r.mode==='pin'?'с паролем':'ключ устройства'})`:'Ключ шифрования: НЕ НАЙДЕН'));
+  if(r.plain)L.push(`Не зашифровано (старые данные): ${r.plain}`);
+  if(bad){
+    L.push('');L.push('Не удалось прочитать:');
+    if(r.badChats.length)L.push(`• чаты: ${r.badChats.slice(0,8).map(nm).join(', ')}${r.badChats.length>8?' и ещё '+(r.badChats.length-8):''}`);
+    if(r.metaBad)L.push(`• служебные записи: ${r.metaBad}`);
+    if(r.blobBad)L.push(`• файлы и медиа: ${r.blobBad}`);
+    if(r.lsBad)L.push(`• очередь и закрепы: ${r.lsBad}`);
+    L.push('');L.push('Это бывает, если данные сайта были частично очищены. Восстановить такие записи можно только из резервной копии.');
+  }else if(!r.plain&&r.master&&!r.failOpen)L.push('','Всё в порядке: все данные читаются.');
+  const fixable=r.plain>0&&!r.failOpen;
+  const ans=await _secPrompt({title:bad?'Найдены проблемы':'Проверка данных',text:L.join('\n'),ok:fixable?'Зашифровать сейчас':'Готово'});
+  if(ans&&fixable){
+    toast('Шифрую старые данные…');
+    try{await _vaultMigrate();toast('Готово: данные зашифрованы');}catch(e){console.error(e);toast('Не удалось завершить шифрование','err');}
+  }
+}
+window.vaultVerifyUI=vaultVerifyUI;
+
+// ── Экспорт текущего чата в текстовый файл ──
+async function exportChat(){
+  const pid=activePid;if(!pid){return;}
+  const ans=await _secPrompt({title:'Экспорт чата',text:'Переписка будет сохранена в обычный текстовый файл. Файл НЕ зашифрован: любой, кто его получит, сможет прочитать чат. Фото и файлы в экспорт не входят — только их названия.',ok:'Экспортировать'});
+  if(!ans)return;
+  try{
+    const name=($('peerName')?.textContent||pid).trim()||pid;
+    const group=String(pid).startsWith('group:')||!!document.getElementById('hdrMenu')?.classList.contains('is-group');
+    const msgs=await loadMsgs(pid);
+    if(!msgs.length){toast('В чате нет сообщений','warn');return;}
+    const fmt=ms=>{const d=new Date(ms);const p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;};
+    const dur=x=>{x=Math.round(Number(x)||0);return x?` ${Math.floor(x/60)}:${String(x%60).padStart(2,'0')}`:'';};
+    const out=[`Чат K-Chat: ${name}`,`Экспортировано: ${fmt(Date.now())}`,`Сообщений: ${msgs.length}`,''];
+    for(const m of msgs){
+      const who=m.type==='sent'?'Вы':(group&&m.senderId?_senderName(m.senderId):name);
+      const parts=[];
+      if(m.videoNote)parts.push('[Видеокружок'+dur(m.voiceDuration||m.duration)+']');
+      else if(m.voice)parts.push('[Голосовое'+dur(m.voiceDuration||m.duration)+']');
+      if(m.sticker)parts.push('[Стикер '+m.sticker+']');
+      if(m.media)parts.push('[Фото]');
+      const f=m.file||m.fileAvailable;if(f)parts.push('[Файл: '+(f.name||'без названия')+']');
+      const t=(m.text||'')+(m.caption&&m.media?(m.text?'\n':'')+m.caption:'');
+      if(t)parts.push(t);
+      if(!parts.length)parts.push('[Сообщение]');
+      const body=parts.join(' ').split('\n').join('\n    ');
+      out.push(`[${fmt(_messageTimeMs(m))}] ${who}: ${m.forwarded?'(пересланное) ':''}${body}${m.edited?' (изменено)':''}`);
+    }
+    const blob=new Blob(['﻿'+out.join('\n')+'\n'],{type:'text/plain;charset=utf-8'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    const safe=name.replace(/[\\/:*?"<>|\s]+/g,'_').slice(0,40)||'chat';
+    a.href=url;a.download=`kchat-${safe}-${new Date().toISOString().slice(0,10)}.txt`;
+    document.body.appendChild(a);a.click();document.body.removeChild(a);
+    setTimeout(()=>URL.revokeObjectURL(url),4000);
+    toast('Чат экспортирован. Файл не зашифрован — храните его аккуратно','warn');
+  }catch(e){console.error(e);toast('Не удалось экспортировать чат','err');}
+}
+window.exportChat=exportChat;
+
+// ── Код безопасности: сверка ключей собеседника вне сервера ──
+async function _safetyCode(pubA,pubB){
+  const [a,b]=[pubA,pubB].sort();
+  const data=ENC.encode(a+'|'+b);
+  const parts=[];
+  for(const salt of [1,2]){
+    const h=new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array([salt,...data])));
+    for(let i=0;i<30;i+=5){let n=0;for(let j=0;j<5;j++)n=(n*256+h[i+j])%100000;parts.push(String(n).padStart(5,'0'));}
+  }
+  return parts;
+}
+const _peerPubKey=pid=>'bc_peerpub_'+pid;
+async function openSafetyCode(pid){
+  pid=String(pid||'').toLowerCase();
+  try{
+    const identity=await _ensureIdentity();
+    let pinned=lsGet(_peerPubKey(pid),null);
+    let live=null;
+    if(wsUp){const r=await _requestPublicKey(pid);live=r?.publicKey||null;}
+    if(!pinned&&live){pinned={pub:live,ts:Date.now()};lsSet(_peerPubKey(pid),pinned);}
+    if(!pinned){toast('Не удалось получить ключ собеседника','err');return;}
+    const changed=!!live&&live!==pinned.pub;
+    const code=await _safetyCode(identity.publicKey,pinned.pub);
+    const grid=code.map(x=>`<span>${x}</span>`).join('');
+    const name=_memberProfile(pid).name||pid;
+    const v=await _secPrompt({title:'Код безопасности',
+      text:changed?`Ключ шифрования «${name}» изменился с момента первого общения. Это бывает при переустановке приложения, но может означать и подмену. Сверьте код с собеседником лично или по звонку.`:`Сверьте этот код с «${name}» лично или по звонку. Если коды совпадают — переписка защищена от подмены сервером.`,
+      extra:`<div class="safety-grid${changed?' changed':''}">${grid}</div>`,
+      fields:[],ok:changed?'Принять новый ключ':'Готово',danger:changed});
+    if(v&&changed){
+      lsSet(_peerPubKey(pid),{pub:live,ts:Date.now()});
+      await forgetKey(pid);        // новая переписка пойдёт с обновлённым ключом
+      toast('Новый ключ принят');
+    }
+  }catch(e){console.warn('safety code',e);toast('Не удалось получить код','err');}
+}
+window.openSafetyCode=openSafetyCode;
 
 // HTML использует inline onclick — выставляем точки входа явно.
 Object.assign(window,{
