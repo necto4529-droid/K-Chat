@@ -5931,6 +5931,16 @@ async function _callRoute(c,speaker){
     _callUI();
   }catch(e){console.warn('call route',e);c.devId=null;c.canRoute=false;if(CALL===c)_callRemic(c);}
 }
+async function _callDetectRoute(c){
+  try{
+    const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
+    const ear=devs.find(d=>/earpiece|handset|receiver/i.test(d.label));
+    const loud=devs.find(d=>/speakerphone/i.test(d.label));
+    const headset=devs.some(d=>/wired|bluetooth|usb/i.test(d.label));
+    c.canRoute=!!(ear&&loud&&!headset);
+    if(CALL===c)_callUI();
+  }catch(_e){c.canRoute=false;}
+}
 async function _callRemic(c){
   if(c.remic)return;c.remic=true;
   try{await _callMic(c);c.src?.disconnect();c.src=c.actx.createMediaStreamSource(c.stream);c.src.connect(c.cap);}catch(e){console.warn('call mic',e);}
@@ -5976,7 +5986,15 @@ async function startCall(){
 }
 async function acceptCall(){
   const c=CALL;if(!c||c.accepted)return;c.accepted=true;c.actx=new AudioContext({latencyHint:'interactive'});_callQuiet(c);clearTimeout(c.noAnswer);_callUI('Соединение…');
-  try{c.opusLocal=await _callSupportsOpus();await _callMic(c);await _callSig(c,'answer',{opus:c.opusLocal});await _relayStart(c);}catch(e){console.warn('call',e);if(CALL===c){toast('Нет доступа к микрофону','err');endCall(true);}}
+  try{
+    c.opusLocal=await _callSupportsOpus();
+    await _callMic(c);
+    // Сначала полностью поднимаем приём/декодирование аудио. Только после
+    // этого отправляем answer: иначе вызывающая сторона начинает слать кадры
+    // пока AudioWorklet у получателя ещё не создан, и первые слова теряются.
+    await _relayStart(c);
+    if(CALL===c)await _callSig(c,'answer',{opus:c.opusLocal});
+  }catch(e){console.warn('call',e);if(CALL===c){toast('Нет доступа к микрофону','err');endCall(true);}}
 }
 // Запись о звонке в чате. id = id звонка, поэтому дубли невозможны.
 let _logChain=Promise.resolve();
@@ -6103,14 +6121,15 @@ class Play extends AudioWorkletProcessor{
 }
 registerProcessor('k-cap',Cap);registerProcessor('k-play',Play);`;
 async function _relayStart(c){
-  if(CALL!==c||c.relay||!c.stream)return;
-  c.relay=true;clearTimeout(c.noAnswer);clearInterval(c.tone);_callUI('Соединение…');
-  const key=await getKey(c.peer),ctx=c.actx;if(CALL!==c||!key||!ctx)return;
+  if(CALL!==c||c.relay||c.relayStarting||!c.stream)return;
+  c.relayStarting=true;clearTimeout(c.noAnswer);clearInterval(c.tone);_callUI('Соединение…');
+  const key=await getKey(c.peer),ctx=c.actx;
+  if(CALL!==c||!key||!ctx){if(CALL===c)c.relayStarting=false;return;}
   ctx.resume().catch(()=>{});
   try{
     const url=URL.createObjectURL(new Blob([_WORKLET],{type:'application/javascript'}));
     await ctx.audioWorklet.addModule(url);URL.revokeObjectURL(url);
-  }catch(e){console.warn('call worklet',e);if(CALL===c){toast('Не удалось запустить звук звонка','err');endCall(true);}return;}
+  }catch(e){c.relayStarting=false;console.warn('call worklet',e);if(CALL===c){toast('Не удалось запустить звук звонка','err');endCall(true);}return;}
   if(CALL!==c)return;
   const src=c.src=ctx.createMediaStreamSource(c.stream),cap=c.cap=new AudioWorkletNode(ctx,'k-cap');
   c.node=new AudioWorkletNode(ctx,'k-play',{numberOfInputs:0,outputChannelCount:[1]});
@@ -6118,7 +6137,10 @@ async function _relayStart(c){
   const st={p:0,i:0};let quietSent=0,chain=Promise.resolve(),chainPending=0,out=Promise.resolve(),outPending=0,ts=0;c.last=Date.now();
   const send=pkt=>{
     // Не накапливаем устаревший звук при медленном шифровании/сокете.
-    if(outPending>=4)return;
+    // На старте Android/WebView WebCrypto может кратковременно работать
+    // медленнее обычного. Четыре pending-кадра — это всего 80 мс и давало
+    // слышимые провалы; допускаем короткий запас, не накапливая секунды.
+    if(outPending>=8)return;
     outPending++;
     out=out.then(async()=>{
     if(CALL!==c||ws?.readyState!==WebSocket.OPEN)return;
@@ -6128,7 +6150,7 @@ async function _relayStart(c){
   };
   await _opusSetup(c,send);if(CALL!==c)return;
   cap.port.onmessage=e=>{
-    if(chainPending>=4)return;
+    if(chainPending>=8)return;
     chainPending++;
     chain=chain.then(async()=>{
     if(CALL!==c||!wsUp||ws?.readyState!==WebSocket.OPEN)return;
@@ -6150,7 +6172,11 @@ async function _relayStart(c){
   };
   src.connect(cap);cap.connect(ctx.destination);const dst=ctx.createMediaStreamDestination();c.node.connect(dst);c.out=new Audio();c.out.srcObject=dst.stream;
   c.out.play().catch(()=>c.node.connect(ctx.destination));
-  _callRoute(c,false);
+  // Не переинициализируем микрофон автоматически во время старта. На
+  // некоторых Android/WebView смена устройства в этот момент на короткое
+  // время отключает исходный MediaStream. Маршрутизация выполняется только
+  // по явному нажатию кнопки динамика или при devicechange.
+  c.relayStarting=false;c.relay=true;_callDetectRoute(c).catch(()=>{});
   c.stats=setInterval(()=>{
     const now=Date.now(),lag=now-c.last;
     if(lag>45000){toast('Связь потеряна','err');endCall(true);return;}
