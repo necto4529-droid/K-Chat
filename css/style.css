@@ -1390,9 +1390,6 @@ html.median-android #scr-chat>.chat-header{
     @keyframes bioPulse{0%{transform:scale(1)}40%{transform:scale(1.15);border-color:var(--g)}100%{transform:scale(1)}}
     .bio-lock-hint{font-size:12.5px;color:var(--muted);text-align:center;font-weight:600;letter-spacing:.2px}
     .bio-lock-err{font-size:13px;color:var(--err);margin-top:14px;min-height:20px;text-align:center;padding:0 24px;font-weight:600}
-    .settings-version{display:flex;align-items:center;justify-content:center;gap:6px;padding:12px 0 4px}
-    .settings-version span{font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:10px;color:rgba(255,255,255,.2)}
-    .settings-version-dot{width:3px;height:3px;border-radius:50%;background:rgba(255,255,255,.15)}
     /* ── DANGER CONFIRM DIALOG (в стиле sheet) ── */
     .danger-dialog-overlay{position:fixed;inset:0;z-index:600;background:rgba(0,0,0,.72);backdrop-filter:blur(8px);display:flex;align-items:flex-end;justify-content:center;opacity:0;pointer-events:none;transition:opacity .25s}
     .danger-dialog-overlay.open{opacity:1;pointer-events:all}
@@ -2263,7 +2260,7 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 #mediaViewer{transition:background .18s ease,opacity .18s ease}
 #mediaViewer.closing{opacity:0}
 .mv-slide{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;will-change:transform;backface-visibility:hidden}
-.mv-slide.anim{transition:transform .32s cubic-bezier(.22,.8,.24,1)}
+.mv-slide.anim{transition:transform .34s cubic-bezier(.2,.85,.25,1)}
 .mv-slide img,.mv-slide video{max-width:100%;max-height:100%;user-select:none;-webkit-user-select:none;will-change:transform;transform-origin:center}
 .mv-slide video{width:100%}
 .mv-slide img.anim,.mv-slide video.anim{transition:transform .28s cubic-bezier(.22,.8,.24,1)}
@@ -2433,3 +2430,51 @@ body:has(#mediaViewer) .toast{z-index:16000}
 /* страницы, открываемые поверх профиля пользователя (z-index 10000) */
 #profileModal,#pmEditorModal,#pmListModal{z-index:10001}
 .up-sheet .pm-card{margin-bottom:10px!important}
+
+/* ═══ Безопасность ═══ */
+#vaultLock{position:fixed;inset:0;z-index:2147483000;background:var(--bg,#0b0f14);display:flex;align-items:center;justify-content:center;padding:24px;overflow:auto}
+#vaultLock .vl-box{width:100%;max-width:340px;text-align:center;display:flex;flex-direction:column;gap:12px}
+#vaultLock .vl-ico{width:72px;height:72px;margin:0 auto 4px;border-radius:50%;background:var(--g-15,var(--g-10));color:var(--g);display:flex;align-items:center;justify-content:center;font-size:32px}
+#vaultLock .vl-title{font-size:20px;font-weight:700}
+#vaultLock .vl-sub{font-size:13px;color:var(--muted);margin-top:-6px}
+#vaultLock .vl-input{text-align:center;font-size:17px;letter-spacing:2px}
+#vaultLock .vl-err{min-height:18px;font-size:13px;color:var(--err,#ff4f6a)}
+#vaultLock .vl-reset{background:none;border:0;color:var(--muted);font:inherit;font-size:12px;padding:10px;cursor:pointer}
+.sec-state{font-size:12px;font-weight:600;color:var(--g);flex:none}
+.sec-state.bad{color:var(--err,#ff4f6a)}
+.sec-dlg-text{white-space:pre-line;font-size:13px;line-height:1.45;color:var(--muted);margin:-2px 0 4px}
+.btn.sec-danger{background:rgba(255,79,106,.2);border-color:rgba(255,79,106,.5);color:#ff7a8f}
+.btn.sec-danger-ghost{color:#ff7a8f}
+.safety-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px 6px;padding:14px 10px;margin:6px 0;border-radius:14px;background:rgba(127,127,127,.1);border:1px solid var(--border);font-family:'JetBrains Mono',ui-monospace,monospace;font-size:15px;font-weight:600;text-align:center;letter-spacing:1px}
+.safety-grid.changed{border-color:rgba(255,79,106,.6);background:rgba(255,79,106,.08)}
+
+.chat-badge.muted{background:var(--muted,#6b7280)!important;color:#fff;box-shadow:none!important}
+.chat-mute-badge{opacity:.55}
+
+/* Настройки по группам */
+#settingsModal .sp-page{display:none}
+#settingsModal .sp-page.on{display:block}
+#settingsModal .sp-main.off,#settingsModal .settings-sec.off{display:none}
+#settingsModal .sp-nav{cursor:pointer}
+#settingsModal .sp-nav .settings-tog-icon{color:var(--g)}
+#settingsModal .sp-nav:active{background:rgba(255,255,255,.04)}
+
+/* Безопасность: страница как в мессенджерах */
+.sec-hero{text-align:center;padding:20px 26px 10px}
+.sec-hero-ic{width:76px;height:76px;margin:0 auto 14px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:36px;color:var(--g);background:color-mix(in srgb,var(--g) 14%,transparent)}
+.sec-hero-ic.bad{color:var(--err);background:rgba(255,80,80,.14)}
+.sec-hero-title{font-size:19px;font-weight:700;letter-spacing:-.2px}
+.sec-hero-sub{font-size:13px;color:var(--muted);line-height:1.45;margin-top:6px}
+.sec-val{font-size:14px;color:var(--muted);margin-right:2px;white-space:nowrap}
+.sec-val.on{color:var(--g)}
+.sec-foot{padding:8px 18px 0;font-size:12.5px;line-height:1.45;color:var(--muted)}
+.sec-sep{height:1px;background:rgba(255,255,255,.06);margin:0 2px}
+#secAutoLockRow{border-top:1px solid rgba(255,255,255,.06)}
+.sec-accent .settings-tog-title{color:var(--g)}
+#secPinRow,#secAutoLockRow,#secVerify,#secLockNow{cursor:pointer}
+/* Кнопка «Закрыть» всегда внизу страницы настроек */
+#settingsModal .settings-footer{position:sticky;bottom:0;z-index:5;padding:14px 14px calc(36px + var(--safe-b));background:linear-gradient(to top,var(--bg) 72%,transparent)}
+#settingsModal .settings-footer .btn{margin:0;border-radius:12px;font-size:14px;padding:13px;width:100%}
+#settingsModal .settings-sheet{display:flex;flex-direction:column;padding-bottom:0!important}
+#settingsModal .settings-sheet>*{flex-shrink:0}
+#settingsModal .settings-footer{margin-top:auto}
