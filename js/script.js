@@ -2028,7 +2028,9 @@ function ensureWS(){
     if(pingInterval){clearInterval(pingInterval);pingInterval=null;}
     
     // Экспоненциальная задержка с джиттером (чтобы не все сразу ломились на сервер)
-    const delay = wsRetry===0 ? 300 + Math.random()*500 : Math.min(30000, (Math.pow(2, Math.min(wsRetry,5)) * 1000) + (Math.random() * 1000));
+    const delay = CALL
+      ? (wsRetry===0 ? 100 + Math.random()*250 : Math.min(3000, (Math.pow(2, Math.min(wsRetry,3)) * 250) + (Math.random() * 350)))
+      : (wsRetry===0 ? 300 + Math.random()*500 : Math.min(30000, (Math.pow(2, Math.min(wsRetry,5)) * 1000) + (Math.random() * 1000)));
     wsRetry++;
     wsAudit('reconnect_scheduled',{delay:Math.round(delay),nextRetry:wsRetry});
     setTimeout(ensureWS, delay);
@@ -3413,7 +3415,7 @@ async function onWS(msg){
       // После смены сети серверный call-pair уже может существовать, но
       // собеседник мог потерять последние служебные пакеты. Повторный answer
       // безопасен и заново подтверждает активную пару без создания звонка.
-      if(CALL?.relay)setTimeout(()=>_callSig(CALL,'answer',{resume:true,opus:!!CALL.opusLocal}).catch(()=>{}),250);
+      if(CALL?.relay)_callResume(CALL,'registered');
       // ГАРАНТИРОВАННАЯ ДОСТАВКА: _drainOutbox при reconnect
       _drainOutbox().catch(()=>{});
       // Повторно обмениваемся актуальными профилями после восстановления WS.
@@ -5858,6 +5860,14 @@ async function _callSig(c,kind,data={}){
   const key=await getKey(c.peer);if(!key)throw new Error('no-key');
   _callOut.push({type:'call-signal',target:c.peer,callId:c.id,kind,payload:payloadToB64(await encData(ENC.encode(JSON.stringify(data)),key))});_callFlush();
 }
+function _callResume(c,reason='reconnect'){
+  if(!c?.relay||!wsUp)return;
+  const id=c.id;
+  [0,350,1200].forEach(delay=>setTimeout(()=>{
+    if(CALL===c&&c.id===id&&c.relay&&wsUp)
+      _callSig(c,'answer',{resume:true,opus:!!c.opusLocal,reason}).catch(()=>{});
+  },delay));
+}
 const _CI={mic:'<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/>',
   off:'<path d="M9 9v2a3 3 0 0 0 5 2M15 9V6a3 3 0 0 0-6-1M5 11a7 7 0 0 0 11 5.7M19 11a7 7 0 0 1-.6 3M12 18v3M3 3l18 18"/>',
   spk:'<path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',
@@ -6209,7 +6219,10 @@ async function _decodeCallAudio(m){
 function onCallAudio(m){
   // При перегрузке выбрасываем самые старые кадры: свежий голос важнее
   // воспроизведения устаревшей очереди через несколько секунд.
-  while(_callAudioQueue.length>=6)_callAudioQueue.shift();
+  // Короткий burst после восстановления сети не должен сразу выбрасывать
+  // половину речи. Очередь ограничена примерно 240 мс, поэтому задержка не
+  // превращается в накопление старого разговора.
+  while(_callAudioQueue.length>=12)_callAudioQueue.shift();
   _callAudioQueue.push(m);
   if(_callAudioBusy)return;
   _callAudioBusy=true;
