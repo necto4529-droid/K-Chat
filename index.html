@@ -9,7 +9,7 @@
   <script src="https://cdn.jsdelivr.net/npm/argon2-browser@1.18.0/dist/argon2-bundled.min.js"></script>
   <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=4.11.3">
+  <link rel="stylesheet" href="css/style.css?v=7.0.1">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#101319">
   <meta name="mobile-web-app-capable" content="yes">
@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=6.8.6" defer></script>
+  <script src="js/script.js?v=7.0.1" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -39,6 +39,7 @@
     <span class="home-search-icon"><svg class="lucide-icon lucide lucide-search" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
     <input class="home-search-input" id="homeSearch" placeholder="Поиск чатов…" autocomplete="off">
   </div>
+  <nav id="kFolders" class="home-tabs-wrap" aria-label="Папки чатов" hidden></nav>
   <div class="home-body" id="homeBody">
     <div class="chat-list" id="chatList"></div>
     <div id="emptyChatsPlaceholder" class="empty-chats" style="display:none">Нет чатов</div>
@@ -94,7 +95,7 @@
     </div>
     <button class="hdr-btn" id="callBtn" onclick="startCall()" aria-label="Позвонить"><svg class="lucide-icon lucide lucide-phone" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
 <div class="hdr-btn" id="hdrMenuBtn" onclick="event.stopPropagation();hdrMenu.classList.toggle('open')">⋮</div>
-<div id="hdrMenu" onclick="this.classList.remove('open')">
+<div id="hdrMenu" onclick="this.classList.remove('open')"><div class="hdr-btn" role="button" tabindex="0" onclick="kcMenu('chat')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"><svg class="lucide-icon lucide lucide-settings" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>Инструменты чата</span></div>
 <div class="hdr-btn" id="searchToggleBtn" onclick="toggleMsgSearch()"><svg class="lucide-icon lucide lucide-search" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span>Поиск</span></div>
     <div class="hdr-btn" id="blockContactBtn" onclick="toggleBlockContact()"><svg class="lucide-icon lucide lucide-ban" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg><span>Блокировка</span></div>
     <div class="hdr-btn" id="autoDelBtn" onclick="openAutoDelSheet()" title="Автоудаление сообщений"><svg class="lucide-icon lucide lucide-timer" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg><span>Автоудаление</span></div>
@@ -117,7 +118,7 @@
     <input class="msg-search-input" id="msgSearchInput" placeholder="Поиск в чате…" autocomplete="off" oninput="onMsgSearch()">
     <div class="search-nav-btn" onclick="searchNav(-1)">▲</div>
     <div class="search-nav-btn" onclick="searchNav(1)">▼</div>
-    <span class="search-count" id="searchCount"></span>
+    <button type="button" class="search-nav-btn" id="kDate" aria-label="Перейти к дате"></button><span class="search-count" id="searchCount"></span>
     <div class="search-nav-btn" onclick="closeMsgSearch()"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
   </div>
   <div class="messages-area" id="messagesArea">
@@ -182,7 +183,7 @@
       <div class="pvb-btn pvb-send" onclick="sendPreviewVoice()"><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></div>
     </div>
     <div class="attach-btn" onclick="triggerFileSelect()"><svg class="lucide-icon lucide lucide-paperclip" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></div>
-    <div class="msg-input-wrap">
+    <div class="msg-input-wrap"><button id="kCompose" class="pm-head-btn" type="button" aria-haspopup="dialog" aria-label="Формат текста и отложенная отправка">Aa</button>
       <textarea class="msg-input" id="messageInput" placeholder="Сообщение…" rows="1" autocomplete="off"></textarea>
     </div>
     <div class="mic-btn" id="micBtn"><svg class="lucide-icon lucide lucide-mic" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></div>

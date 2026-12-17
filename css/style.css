@@ -2478,3 +2478,77 @@ body:has(#mediaViewer) .toast{z-index:16000}
 #settingsModal .settings-sheet{display:flex;flex-direction:column;padding-bottom:0!important}
 #settingsModal .settings-sheet>*{flex-shrink:0}
 #settingsModal .settings-footer{margin-top:auto}
+
+/* Раскладка штатных компонентов на страницах чатов, звонков и стикеров */
+#kFolders[hidden],#settingsModal .settings-footer [hidden],#kcPage [hidden]{display:none!important}
+#kFolders .home-tabs{overflow-x:auto;scrollbar-width:none}
+#kFolders .home-tabs::-webkit-scrollbar{display:none}
+#kFolders .home-tab{flex:1 0 auto;max-width:75%}
+#kFolders .fw-name{flex:0 1 auto}
+#kcPage .settings-tog-title,#kcPage .settings-tog-desc,#kPanel .section-label,#kPanel .autodel-title{overflow-wrap:anywhere}
+#kcPage .share-target-item .contact-avatar{flex-shrink:0}
+#kcPage .settings-card.pf-card{width:auto}
+#kcPage .wall-preview{padding:14px}
+#kcPage .wall-preview .msg-row{animation:none;opacity:1;transform:none}
+.wall-preview,#messagesArea{background-position:center;background-size:cover}
+#kcPage .sticker-grid-wrap{padding:12px}
+#kcPage .sticker-pack-tab{margin:0}
+#kcPage .settings-accent-grid.emoji-options{grid-template-columns:repeat(4,1fr)}
+#settingsModal.page.open.has-subpage{z-index:300}
+#kPanel .autodel-panel{max-height:90vh;max-height:90dvh;overflow-y:auto;overscroll-behavior:contain}
+#kPanel.modal-overlay{z-index:310}
+#kPanel .modal>*{flex-shrink:0}
+#kPanel .modal{max-height:90vh;max-height:90dvh}
+#kPanel .autodel-opt.danger,.msg-ticks.kError{color:var(--err)}
+#kPanel .gl-row>label{min-width:0;flex:1}
+#kPanel .gl-row>label:first-child{flex:1.4}
+#kPanel .gl-row input{display:block;width:100%;box-sizing:border-box}
+#kPanel textarea.input{resize:vertical}
+#kPanel .btn-ghost{margin-top:0}
+#kCompose{flex:none;margin:-6px 4px -6px -10px;min-height:34px;font:inherit;font-weight:600}
+#kDate svg{width:16px;height:16px}
+#hdrMenu{max-height:70vh;overflow:auto}
+.msg-input-wrap,.msg-input,.msg-search-input{min-width:0}
+#messagesArea{min-height:0;overflow-anchor:none}
+#messagesArea>.msg-row-outer,#messagesArea>.date-separator,#messagesArea>.sys-msg{flex-shrink:0}
+.kMore{align-self:center;margin:4px;cursor:pointer}
+.kRetry.pm-head-btn{color:var(--err)!important}
+#messagesArea .spoiler:not(.revealed),#messagesArea .spoiler:not(.revealed) *{color:transparent!important;text-shadow:none!important;text-decoration:none!important;user-select:none;background:var(--muted);cursor:pointer}
+#messagesArea .spoiler:not(.revealed) *{pointer-events:none}
+#messagesArea code{font-family:monospace;background:var(--surface-2);padding:0 2px}
+#messagesArea .bubble{touch-action:manipulation}
+#messagesArea .search-current{outline:2px solid var(--g);outline-offset:1px}
+#kPanel .autodel-opt-label{font-family:inherit}
+#kPanel .autodel-opt-icon code{font-size:inherit}
+.sticker-pack-tab .kSticker,.sticker-pack-tab svg{width:70%;height:70%;object-fit:contain}
+.sticker-bubble-wrap img.kSticker{width:144px;height:144px;object-fit:contain}
+#callScreen{box-sizing:border-box}
+#callScreen .kMin{position:absolute;top:calc(10px + var(--safe-t,0px));left:12px;flex:none}
+.kMin svg{width:20px;height:20px}
+#callScreen.kMini{inset:auto;top:clamp(8px,var(--mini-y,calc(72px + var(--safe-t,0px))),calc(100% - 80px));bottom:auto;left:auto;right:10px;width:min(326px,94vw);height:68px;flex-direction:row;padding:8px 12px;border-radius:var(--r);background:var(--surface);border:1px solid var(--hairline);box-shadow:0 4px 12px rgba(0,0,0,.45)}
+.kMini .call-top,.kMini .call-ring,.kMini .call-act span{display:none}
+.kMini .call-mid{min-width:0;align-items:flex-start;touch-action:none;cursor:grab;overflow:hidden;padding:0 8px}
+.kMini .call-name{font-size:14px}.kMini .call-st{font-size:11px;text-align:left;overflow:hidden;width:100%;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.2}
+.kMini .call-btns{width:auto}.kMini .call-act button{width:38px;height:38px;flex:none}.kMini .call-act+.call-act{margin-left:6px}
+.kMini .call-act svg{width:19px;height:19px}
+#callScreen.kMini .kMin{position:static;margin-left:6px}
+@media(max-height:460px){#callScreen:not(.kMini) .call-av{height:74px;width:74px;font-size:32px}#callScreen:not(.kMini) .call-ring{margin-bottom:4px}#callScreen:not(.kMini){padding:8px}}
+@media(max-width:370px){
+  .chat-input-bar{padding-inline:6px;gap:4px}
+  .msg-input-wrap{padding-inline:10px}
+  #kCompose{margin-left:-7px}
+  #msgSearchBar{gap:3px;padding-inline:5px}
+  #kcPage .settings-accent-grid{grid-template-columns:repeat(4,1fr)}
+}
+@supports not (inset:0){
+  .screen,.modal-overlay,#bioLockScreen,#callScreen,.autodel-sheet,.autodel-backdrop,.confirm-overlay,.settings-accent-sw-check{top:0;bottom:0;left:0;right:0}
+  html,body{height:100vh}
+  #kPanel .autodel-opt-icon{margin-right:14px}
+  #kPanel .modal>*+*{margin-top:14px}
+  #kPanel .gl-row>label+label{margin-left:8px}
+  #settingsModal .settings-tog-row>*+*,#kcPage .share-target-item>*+*,#hdrMenu .hdr-btn>span{margin-left:12px}
+  #settingsModal .settings-profile-open>*+*{margin-left:14px}
+  #settingsModal .settings-danger-row>*+*{margin-left:10px}
+  #kFolders .tab-badge{margin-left:6px}
+}
+#toast.show{z-index:25000!important}
