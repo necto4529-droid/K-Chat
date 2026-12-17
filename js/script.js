@@ -5901,7 +5901,7 @@ async function _opusSetup(c,send){
       const x=new Float32Array(ad.numberOfFrames);ad.copyTo(x,{planeIndex:0,format:'f32-planar'});
       const k=Math.max(1,Math.round(ad.sampleRate/24000)),y=new Float32Array(Math.floor(x.length/k));
       for(let i=0;i<y.length;i++)y[i]=x[i*k];
-      ad.close();if(y.some(v=>Math.abs(v)>.05))c.farAt=Date.now();c.node?.port.postMessage(y);
+      ad.close();c.node?.port.postMessage(y);
     },error:e=>{console.warn('opus dec',e);c.dec=null;}});
     c.dec.configure(cfg);
   }catch(e){console.warn('opus',e);c.enc=c.dec=null;}
@@ -6113,19 +6113,73 @@ class Cap extends AudioWorkletProcessor{
   }
 }
 class Play extends AudioWorkletProcessor{
-    constructor(){
-    super();this.r=new Float32Array(96000);this.w=0;this.p=0;this.on=false;this.target=7200;this.calm=0;
-    this.port.onmessage=e=>{for(const v of e.data)this.r[this.w++%96000]=v;if(this.w-this.p>this.target+28800)this.p=this.w-this.target;};
+  constructor(){
+    super();
+    // Все размеры в отсчётах 24 кГц. Один голосовой кадр = 480 отсчётов.
+    this.r=new Float32Array(24000);
+    this.w=0;this.p=0;this.on=false;this.muted=false;
+    this.target=2880; // 120 мс на старте
+    this.clock=0;this.last=-1;this.jitter=0;this.calm=0;
+    this.rate=1;this.tail=0;this.fade=0;this.from=0;
+    this.port.onmessage=e=>this.push(e.data);
+  }
+  push(data){
+    if(data==='mute'){
+      // Доигрываем остаток речи. Пауза микрофона не считается потерей сети.
+      this.muted=true;this.last=-1;this.jitter=0;
+      return;
+    }
+    if(!data.length)return;
+    this.muted=false;
+    if(this.last>=0){
+      const diff=Math.abs((this.clock-this.last)*24000/sampleRate-this.prevSize);
+      this.jitter+=(Math.min(diff,4800)-this.jitter)/16;
+    }
+    this.last=this.clock;this.prevSize=data.length;
+    for(let i=0;i<data.length;i++)this.r[this.w++%this.r.length]=data[i];
+    // После зависания не воспроизводим накопившуюся речь с большой задержкой.
+    if(this.w-this.p>this.target+5760){
+      this.p=this.w-this.target;this.from=this.tail;this.fade=0;this.rate=1;
+    }
   }
   process(_,out){
     const o=out[0][0],have=this.w-this.p;
-    if(!this.on){if(have<this.target)return true;this.on=true;}
-    const step=24000/sampleRate*(have>this.target+6000?1.05:1);
-    for(let k=0;k<o.length;k++){
-      if(this.w-this.p<2){this.on=false;this.target=Math.min(24000,this.target+1200);this.calm=0;this.port.postMessage(this.target);break;}
-      const i=Math.floor(this.p),f=this.p-i;o[k]=this.r[i%96000]*(1-f)+this.r[(i+1)%96000]*f;this.p+=step;
+    this.clock+=o.length;
+    // 80–320 мс. Учитываем разброс времени доставки декодированных кадров.
+    const wanted=Math.min(7680,1920+480*Math.ceil(Math.max(0,4*this.jitter-240)/480));
+    if(!this.on && (have>=this.target || (this.muted&&have>=2))){
+      this.on=true;this.from=this.tail;this.fade=0;this.rate=1;
     }
-    if(++this.calm>sampleRate/12.8){this.calm=0;this.target=Math.max(4800,this.target-300);}
+    if(this.on&&!this.muted){
+      if(wanted>this.target){this.target=wanted;this.calm=0;}
+      else if((this.calm+=o.length)>=sampleRate*4){
+        this.target=Math.max(wanted,this.target-480);this.calm=0;
+      }
+    }
+    // Плавно устраняем избыток задержки и небольшой дрейф часов.
+    const excess=have-this.target;
+    const goal=this.muted?1:excess>1920?1.04:excess>240?1.015:excess < -960 ? 0.985 : 1;
+    this.rate+=(goal-this.rate)*Math.min(1,o.length/(sampleRate*.08));
+    const step=24000/sampleRate*this.rate,ramp=1/(sampleRate*.004);
+    for(let k=0;k<o.length;k++){
+      if(this.on&&this.w-this.p<2){
+        this.on=false;this.p=this.w;this.calm=0;
+        if(!this.muted){
+          this.target=Math.min(7680,this.target+960);
+          this.port.postMessage(this.target);
+        }
+      }
+      if(!this.on){
+        this.tail*=.96;o[k]=this.tail;
+        if(Math.abs(this.tail)<.00001){this.tail=0;o.fill(0,k);break;}
+        continue;
+      }
+      const i=Math.floor(this.p),f=this.p-i;
+      const v=this.r[i%this.r.length]*(1-f)+this.r[(i+1)%this.r.length]*f;
+      this.fade=Math.min(1,this.fade+ramp);
+      this.tail=o[k]=this.from*(1-this.fade)+v*this.fade;
+      this.p+=step;
+    }
     return true;
   }
 }
@@ -6169,7 +6223,7 @@ async function _relayStart(c){
     const caps=c.dec?128:0;
     if(c.muted){if(Date.now()-quietSent<2000)return;quietSent=Date.now();send(new Uint8Array([1|caps]));return;}
     const pcm=new Int16Array(e.data);
-    if((c.speaker||!c.canRoute)&&Date.now()-(c.farAt||0)<600&&pcm.every(v=>Math.abs(v)<12000))for(let k=0;k<pcm.length;k++)pcm[k]*=.25;
+    // Подавление эха оставляем встроенному AEC. Не приглушаем второго говорящего.
     if(c.peerOpus&&c.enc){
       c.encCfg(c.slow?16000:32000);
       const ad=new AudioData({format:'s16',sampleRate:24000,numberOfFrames:pcm.length,numberOfChannels:1,timestamp:ts,data:pcm});
@@ -6208,13 +6262,14 @@ async function _decodeCallAudio(m){
   if(!c.node)return;
   const b=new Uint8Array(await decData(base64ToArrayBuffer(m.payload),await getKey(c.peer)));
   c.last=Date.now();c.since=c.since||c.last;$('callScreen')?.classList.remove('waiting');
+  if(b.length===1 && (b[0]&127)===1){c.node.port.postMessage('mute');return;}
   if(b.length<2)return;
   if(b[0]&128)c.peerOpus=true;
   const type=b[0]&127;
   if(type===3){if(c.dec?.state==='configured')c.dec.decode(new EncodedAudioChunk({type:'key',timestamp:(c.rts=(c.rts||0)+20000),data:b.slice(1)}));return;}
   let pcm=_imaDecode(b.slice(1));
   if(type===4){const y=new Float32Array(pcm.length*2);for(let k=0;k<y.length;k++){const f=k/2,n=f|0;y[k]=pcm[n]+((pcm[n+1]??pcm[n])-pcm[n])*(f-n);}pcm=y;}
-  if(pcm.some(v=>Math.abs(v)>.05))c.farAt=Date.now();c.node.port.postMessage(pcm);
+  c.node.port.postMessage(pcm);
 }
 function onCallAudio(m){
   // При перегрузке выбрасываем самые старые кадры: свежий голос важнее

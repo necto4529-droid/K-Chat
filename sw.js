@@ -1,5 +1,5 @@
 ﻿/* ================================================================
-   K-Chat Service Worker — v28
+   K-Chat Service Worker — v130
    Стратегия:
      • index.html и код (js/css) — Network-First с таймаутом 3с и
        фолбэком в кеш. Так обновления приложения подхватываются сразу,
@@ -7,14 +7,14 @@
      • картинки/шрифты — Cache-First.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v128';
+const CACHE_NAME = 'kchat-v130';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './css/style.css','./css/style.css?v=4.1.2',
-  './js/script.js','./js/script.js?v=4.6.6',
+  './css/style.css','./css/style.css?v=4.11.3',
+  './js/script.js','./js/script.js?v=6.8.4',
   './stickers.js',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
