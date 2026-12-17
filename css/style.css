@@ -2552,3 +2552,35 @@ body:has(#mediaViewer) .toast{z-index:16000}
   #kFolders .tab-badge{margin-left:6px}
 }
 #toast.show{z-index:25000!important}
+
+/* Редактор кадра и просмотр набора используют модальное окно, плеер и сетку стикеров K-Chat. */
+#kPanel .kc-frame{display:block;align-self:center;width:min(100%,max(136px,calc(90vh - 344px - var(--safe-b,0px))),384px);height:auto;touch-action:none;cursor:grab;border-radius:6.25%;background:var(--surface)}
+#kPanel .kc-frame:active{cursor:grabbing}
+#kPanel .kc-crop .gl-row .btn{flex:1;min-width:0;margin-top:0}
+#kPanel .kc-crop .pm-seek{margin:0 12px;min-width:48px;flex:1}
+#kPanel .kc-crop .pm-times{align-items:center}
+#kPanel .kc-crop .pm-times span:last-child{min-width:36px;text-align:right}
+#kPanel .kc-crop{gap:10px}
+#callScreen.kMini.peer-muted .chat-header-avatar{display:none}
+#callScreen.kMini.peer-muted .call-mid{padding-left:0}
+#kPanel .kc-set .modal-title{overflow-wrap:anywhere}
+#kPanel .kc-set .sticker-grid-wrap{flex:0 1 auto;max-height:48vh;min-height:74px;padding:4px}
+#kPanel .kc-set .sticker-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+#kPanel .kc-set .sticker-cell{cursor:default}
+#kPanel .kc-set .sticker-cell.active{background:var(--g-12)}
+.sticker-bubble-wrap[role=button]{cursor:pointer;touch-action:manipulation}
+.sticker-bubble-wrap img.kSticker,.sticker-pack-tab img.kSticker,.sticker-cell img.kSticker{object-fit:cover;border-radius:6.25%}
+@supports not (aspect-ratio:1){
+  .sticker-cell .kSticker{position:absolute;left:15%;top:15%}
+  .sticker-cell::before{content:'';padding-top:100%}
+}
+@supports not (inset:0){
+  #kPanel .kc-crop .gl-row .btn+.btn{margin-left:8px}
+  #kPanel .kc-crop>*+*{margin-top:10px}
+}
+@media(max-height:540px){
+  #kPanel .kc-crop{gap:8px}
+  #kPanel .kc-crop .group-modal-hint{display:none}
+}
+
+#stickerPackName{overflow-wrap:anywhere}

@@ -740,7 +740,7 @@ async function _idbGet(peerId,tailOnly=false){
   if(tailOnly&&count)a.hasOlder=true;
   return a;
 }
-async function _idbPut(peerId,messages){
+async function _idbPut(peerId,messages,pack){
   const count=Math.max(0,Math.floor(messages.length/KC_PAGE)-1);
   const pages=[];
   for(let n=0;n<count;n++){
@@ -751,9 +751,19 @@ async function _idbPut(peerId,messages){
   }
   const sealed=await _vSealJson(messages.slice(count*KC_PAGE),'m:'+peerId);
   if(!sealed)throw Error('history unavailable');
+  // Снимки и сообщения меняются атомарно. Последняя ссылка исчезает вместе с сообщением.
+  const keep=new Set(messages.map(m=>m.setHash).filter(Boolean));
+  const key=pack&&kcSetKey(peerId,pack.id);
+  const data=pack&&await _vSealJson(pack.data,'meta:'+key);
+  if(pack&&!data)throw Error('sticker set unavailable');
   const d=await openMessagesDB();
   await new Promise((ok,no)=>{
-    const tx=d.transaction(STORE_NAME,'readwrite'),os=tx.objectStore(STORE_NAME);
+    const tx=d.transaction([STORE_NAME,'meta'],'readwrite'),os=tx.objectStore(STORE_NAME);
+    const meta=tx.objectStore('meta'),sets=meta.getAllKeys(kcSetRange(peerId));
+    sets.onsuccess=()=>{
+      for(const k of sets.result)if(!keep.has(k.slice(-64)))meta.delete(k);
+      if(pack&&keep.has(pack.id)&&!sets.result.includes(key))meta.put(data,key);
+    };
     tx.oncomplete=ok;tx.onabort=()=>no(tx.error||Error('write aborted'));
     try{
       os.delete(kcPageRange(peerId,count));
@@ -772,7 +782,8 @@ async function kcTail(pid){
 async function _idbDelete(peerId){
   const d=await openMessagesDB();
   return new Promise((res,rej)=>{
-    const tx=d.transaction(STORE_NAME,'readwrite');
+    const tx=d.transaction([STORE_NAME,'meta'],'readwrite');
+    tx.objectStore('meta').delete(kcSetRange(peerId));
     tx.onabort=()=>rej(tx.error||Error('delete aborted'));
     tx.objectStore(STORE_NAME).delete(peerId);tx.objectStore(STORE_NAME).delete(kcPageRange(peerId));
     tx.oncomplete=()=>res();
@@ -919,13 +930,13 @@ async function loadMsgs(peerId){
   storageWarning();throw new Error('history unavailable');
 }
 
-async function saveMsgs(peerId,messages){
+async function saveMsgs(peerId,messages,pack){
   peerId=String(peerId).replace(/^group:/,'');
   // Сохраняем канонический порядок, чтобы любой следующий рендер
   // начинался с хронологически отсортированной истории.
   const ordered=_normalizeMessageHistory(messages);
   for(let i=0;i<3;i++){
-    try{ await _idbPut(peerId,ordered); return; }catch(e){ db=null;_dbOpenPromise=null; }
+    try{ await _idbPut(peerId,ordered,pack); return; }catch(e){ db=null;_dbOpenPromise=null; }
     if(i<2) await new Promise(r=>setTimeout(r,i===0?80:200));
   }
   console.warn('[storage] saveMsgs failed for',peerId);
@@ -1274,7 +1285,7 @@ async function warmAllChatKeys(){
 }
 const chatLocks=new Map();
 async function withChatLock(pid,fn){pid=String(pid).replace(/^group:/,'');while(chatLocks.get(pid))await chatLocks.get(pid);let resolveLock;const lockPromise=new Promise(res=>{resolveLock=res;});chatLocks.set(pid,lockPromise);try{return await fn();}finally{chatLocks.delete(pid);resolveLock();}}
-async function upsertMsg(pid,m){return withChatLock(pid,async()=>{let a=await loadMsgs(pid);const i=a.findIndex(x=>x.id===m.id);if(i!==-1)a[i]={...a[i],...m};else{a.push(m);}await saveMsgs(pid,_normalizeMessageHistory(a));});}
+async function upsertMsg(pid,m,pack){return withChatLock(pid,async()=>{let a=await loadMsgs(pid);const i=a.findIndex(x=>x.id===m.id);if(i!==-1)a[i]={...a[i],...m};else{a.push(m);}await saveMsgs(pid,_normalizeMessageHistory(a),pack);});}
 
 // ── CRYPTO ──
 const keyCache={};
@@ -1482,7 +1493,6 @@ const NET_TYPE_LABELS = {
 
 const _netQuality = {
   type: lsGet('bc_net_type', '4g'),
-  rtt: 0,
 
   setType(t) {
     this.type = t;
@@ -1608,6 +1618,7 @@ async function _sendOutboxItem(item) {
       voice: { data: dataURL, waveform: item.waveform || [] }, voiceDuration: item.duration || 0 };
   } else if (item.type === 'sticker') {
     env = { type: 'sticker', id: item.msgId, sticker: item.emoji, ts: item.ts, replyTo: item.replyTo || null };
+    await kcAttachSet(env,item,pid);
   } else if (item.type === 'media') {
     let media = item.media;
     if (!media && item.mediaBlobId) {
@@ -1670,6 +1681,8 @@ async function _drainOutbox() {
       if(!wsUp||sentBatch>=16||_wsQueue.length>36)break;
       if (item.type === 'file' || item.type === 'video_note' || item.type === 'voice' || item.blocked) continue;
       if (item.nextTry && item.nextTry > now) continue;
+      // Не дублируем большие наборы, пока сокет занят предыдущей отправкой.
+      if(item.setHash&&(ws?.bufferedAmount>262144||_wsQueue.length>4))continue;
       if(!_outboxLoad().some(i=>i.msgId===item.msgId))continue;
       if(!['live','profile-update'].includes(item.type)&&item.attempts>=8){
         _outboxPatch(item.msgId,{blocked:'timeout'});await kcFail(item,'timeout');continue;
@@ -2047,7 +2060,6 @@ function ensureWS(){
     if(d.type === 'pong') {
         // Понг пришел — значит связь жива
         _lastPong = Date.now();
-        if(CALL&&d.callPing&&d.callPing===CALL.pingId){CALL.rtt=Math.max(0,Math.round(performance.now()-CALL.pingAt));CALL.pingId=null;}
         wsAudit('pong_received');
         return;
     }
@@ -3763,11 +3775,12 @@ async function handleEnvelope(from,env){
     if(_existSticker.some(x=>x.id===m.id)){
       if(currentScreen==='scr-chat'&&activePid===from){
         const existingRow=document.querySelector(`.msg-row[data-msgid="${m.id}"]`);
-        if(!existingRow)appendOrReloadMsg(from,m);
+        if(!existingRow)appendOrReloadMsg(from,_existSticker.find(x=>x.id===m.id));
       }
       return;
     }
-    await upsertMsg(from,m);
+    const snapshot=await kcReceiveSet(env,m);
+    await upsertMsg(from,m,snapshot);
     await updateChat(from,{lastMsg:'Стикер',lastMsgTime:new Date(m.time).getTime()});
   if(activePid===from&&currentScreen==='scr-chat'&&(!kcVisible(from)||!kcBottom()))appendOrReloadMsg(from,m);
     if(kcVisible(from)&&kcBottom()){
@@ -4668,7 +4681,7 @@ function openSettingsModal(){
             <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
             ${kcHomeRow('folders','folder','Папки чатов','Создание папок и выбор чатов')}
             <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
-            ${kcHomeRow('phones','phone','Звонки','История, музыка и задержка')}
+            ${kcHomeRow('phones','phone','Звонки','История, музыка и микрофон')}
           </div>
         </div>
         <div class="settings-sec">
@@ -6000,7 +6013,7 @@ function _callUI(status){
   if(status)c.status=status;
   const p=_memberProfile(c.peer),ringing=!c.outgoing&&!c.accepted;
   o.classList.toggle('waiting',!c.since);
-  o.innerHTML=`<div class="call-top">🔒 Сквозное шифрование<i class="call-bars"><b></b><b></b><b></b></i></div><div class="call-mid"><div class="call-ring"><div class="call-av">${avatarMarkup(p.avatar||'👤')}</div></div><div class="call-name">${esc(p.name||c.peer)}</div><div class="call-st">${esc(c.status)}</div></div><div class="call-btns">${ringing?_callBtn('end','no','phone','Отклонить')+_callBtn('accept','ok','phone','Принять'):_callBtn('mute',c.muted?'on':'',c.muted?'off':'mic',c.muted?'Включить':'Микрофон')+(c.canRoute?_callBtn('spk',c.speaker?'on':'','spk','Динамик'):'')+_callBtn('end','no','phone','Завершить')}</div>`;
+  o.innerHTML=`<div class="call-top">🔒 Сквозное шифрование<i class="call-bars"><b></b><b></b><b></b></i></div><div class="call-mid"><div class="call-ring"><div class="call-av">${avatarMarkup(p.avatar||'👤')}</div></div><div class="call-name">${esc(p.name||c.peer)}</div><div class="call-st">${esc(c.status)}</div></div><div class="call-btns">${ringing?_callBtn('end','no','phone','Отклонить')+_callBtn('accept','ok','phone','Принять'):_callBtn('mute',c.muted?'on':'',c.muted?'off':'mic','Микрофон')+(c.canRoute?_callBtn('spk',c.speaker?'on':'','spk','Динамик'):'')+_callBtn('end','no','phone','Завершить')}</div>`;
   kcCallControls(o,c,ringing);
   if(c.sentView!==!!c.mini){c.sentView=!!c.mini;_sendActiveChatState();}
   o.onclick=e=>{
@@ -6406,6 +6419,14 @@ class Play extends AudioWorkletProcessor{
   }
 }
 registerProcessor('k-cap',Cap);registerProcessor('k-play',Play);`;
+function kcCallStatus(c,now=Date.now()){
+  if(!wsUp)return 'Нет связи, переподключаемся…';
+  if(!c.since)return 'Соединение…';
+  if(now-c.last>3000)return 'Переподключение…';
+  const t=Math.max(0,Math.floor((now-c.since)/1000));
+  const duration=Math.floor(t/60)+':'+String(t%60).padStart(2,'0');
+  return duration+(c.farMuted?' · Собеседник выключил микрофон':'');
+}
 function _relayStart(c){
   if(CALL!==c||c.relay||!c.stream)return;
   if(c.setup)return c.setup;
@@ -6431,7 +6452,7 @@ async function _startAudio(c){
   if(CALL!==c)return;
   const src=c.src=ctx.createMediaStreamSource(c.stream),cap=c.cap=new AudioWorkletNode(ctx,'k-cap');
   c.node=new AudioWorkletNode(ctx,'k-play',{numberOfInputs:0,outputChannelCount:[1]});
-  c.gaps=0;c.node.port.onmessage=e=>{c.gaps++;c.lastGap=Date.now();c.buffer=Math.round(e.data/24);};
+  c.node.port.onmessage=e=>{c.lastGap=Date.now();c.buffer=Math.round(e.data/24);};
   const st={p:0,i:0};let chain=Promise.resolve(),chainPending=0,out=Promise.resolve(),outPending=0,ts=0;c.last=Date.now();
   const send=pkt=>{
     // Не накапливаем устаревший звук при медленном шифровании/сокете.
@@ -6485,22 +6506,15 @@ async function _startAudio(c){
   c.stats=setInterval(()=>{
     if(CALL!==c)return;
     const now=Date.now(),lag=now-c.last;
-    kcPing(c);
     if(lag>45000){toast('Связь потеряна','err');endCall(true);return;}
     if(ctx.state!=='running')ctx.resume().catch(()=>{});
     if(!c.direct&&c.out.paused)c.out.play().catch(()=>{});
     if(c.stream.getAudioTracks()[0]?.readyState==='ended')_callRemic(c);
     // Тишина от собеседника: заново связываем пару на сервере (он мог перезапуститься) и проверяем свой сокет.
     if(lag>3000&&wsUp&&now-(c.paired||0)>3000){c.paired=now;_callSig(c,'answer',{resume:true,opus:!!c.opusLocal}).catch(()=>{});_callProbe();}
-    const t=Math.floor((now-c.since)/1000);
-    c.status=!wsUp?'Нет связи, переподключаемся…':!c.since?'Соединение…':lag>3000?'Переподключение…':`${Math.floor(t/60)}:${String(t%60).padStart(2,'0')}${c.slow?' · слабая сеть':''}`;
-    if(c.stream?.getAudioTracks()[0]?.readyState==='ended')c.status+=' · микрофон недоступен';
-    if(c.gaps)c.status+=` · прерываний: ${c.gaps}`;
-    if(c.farMuted)c.status+=' · У собеседника выключен микрофон';
-    if(c.muted)c.status+=' · Вы без звука';
-    if(c.rtt!=null&&opt('latency')&&wsUp)c.status+=' · Сервер '+c.rtt+' мс';
+    c.status=kcCallStatus(c,now);
     const el=document.querySelector('#callScreen .call-st');if(el)el.textContent=c.status;
-    const box=$('callScreen');if(box){box.dataset.q=!wsUp||lag>3000?'bad':c.slow||c.rtt>350||(!c.farMuted&&lag>350)||now-(c.lastGap||0)<5000?'mid':'good';box.classList.toggle('waiting',!c.since);}
+    const box=$('callScreen');if(box){box.dataset.q=!wsUp||lag>3000?'bad':c.slow||(!c.farMuted&&lag>350)||now-(c.lastGap||0)<5000?'mid':'good';box.classList.toggle('waiting',!c.since);}
   },1000);
 }
 const _callAudioQueue=[];let _callAudioBusy=false;
@@ -6513,7 +6527,12 @@ async function _decodeCallAudio(m){
   const type=b[0]&127;
   if(!(type===1&&b.length===1||type===2&&b.length===245||type===4&&b.length===125||type===3&&b.length>1))return;
   c.last=Date.now();c.since=c.since||c.last;$('callScreen')?.classList.remove('waiting');
-  if(c.farMuted!==(type===1)&&type===1&&opt('muteNotice'))toast('Собеседник выключил микрофон');c.farMuted=type===1;
+  if(c.farMuted!==(type===1)){
+    c.farMuted=type===1;
+    if(c.farMuted&&opt('muteNotice'))toast('Собеседник выключил микрофон');
+    const el=$('callScreen')?.querySelector('.call-st');
+    if(el){el.textContent=c.status=kcCallStatus(c,c.last);$('callScreen').classList.toggle('peer-muted',c.farMuted);}
+  }
   if(b.length===1 && (b[0]&127)===1){c.node.port.postMessage('mute');return;}
   if(b.length<2)return;
   c.peerOpus=!!(b[0]&128)&&!c.noOpus;
@@ -6867,7 +6886,11 @@ async function _forwardTo(src,target,m){
   if(m.voice)await sendVoiceMessage(data,m.voiceDuration||m.voice.duration||0,m.voice.waveform||m.waveform||[]);
   else if(m.media)await sendSingleMsg(m.caption||'',{isMedia:true,type:blob.type||m.media.type,data,size:blob.size,name:m.name||'photo'});
   else if(m.file)await sendSingleMsg('',{blob,name:m.file.name,type:m.file.type,size:blob.size});
-  else if(m.sticker)await sendSticker(m.sticker);
+  else if(m.sticker){
+    const source=await kcPackOf(src,m);
+    if(activePid!==target)throw Error('chat changed');
+    await sendSticker(m.sticker,source);
+  }
   else await sendSingleMsg(m.text);
   const ids=(await loadMsgs(target)).filter(x=>!before.has(x.id)&&x.type==='sent').map(x=>x.id);
   if(!ids.length||target===MY_ID){_markFwd(ids);return;}
@@ -7332,11 +7355,11 @@ async function _groupStoreBlob(g,m,id,blob){
   }
   return !!(await _groupRequest('gcomplete_'+id,{type:'group-store-file-complete',...base},30000));
 }
-async function _sendGroupMessage(text,fileInfo,sticker,pid=activePid,quote=replyTo,fixedId=null){
+async function _sendGroupMessage(text,fileInfo,sticker,pid=activePid,quote=replyTo,fixedId=null,info={},snapshot=null){
   const g=await _groupByPid(pid);if(!g||!_groupMember(g,MY_ID)){toast('Вы не участник группы','err');return null;}
   const id=fixedId||uid(),ts=Date.now(),kind=fileInfo?(fileInfo.isVideoNote?'videoNote':(fileInfo.isMedia||fileInfo.isPhoto)?'media':fileInfo.isVoice?'voice':'file'):'text';
   const m={id,text:text||'',type:'sent',time:new Date(ts).toISOString(),senderId:MY_ID,groupId:g.groupId,groupEpoch:g.groupEpoch,reactions:{},edited:false,delivered:false,_pending:true,sendState:'queued',groupPending:true,kind,replyTo:fileInfo?.replyTo||quote||null};
-  if(sticker){m.kind='sticker';m.sticker=sticker;}
+  if(sticker){m.kind='sticker';m.sticker=sticker;Object.assign(m,info);}
   if(fileInfo){m.caption=text||'';m.name=fileInfo.name||'';m.mime=fileInfo.type||'';m.size=fileInfo.size||fileInfo.blob?.size||0;m.voiceDuration=fileInfo.durSec||fileInfo.duration||0;m.duration=fileInfo.durSec||fileInfo.duration||0;m.waveform=fileInfo.waveform||[];m.albumId=fileInfo.albumId||null;m.albumIndex=Number.isFinite(fileInfo.albumIndex)?fileInfo.albumIndex:null;m.albumTotal=Number.isFinite(fileInfo.albumTotal)?fileInfo.albumTotal:null;m.fileId=id;if(fileInfo.isMedia||fileInfo.isPhoto)m.media={type:fileInfo.type,data:fileInfo.data};else if(fileInfo.isVideoNote)m.videoNote=true;else if(fileInfo.isVoice)m.voice={waveform:m.waveform};}
   if(fileInfo?.blob)await saveBlob(id,fileInfo.blob);else if(fileInfo?.data&&fileInfo.data.startsWith('data:')){try{await saveBlob(id,new Blob([base64ToArrayBuffer(fileInfo.data.split(',')[1])],{type:fileInfo.type}));}catch(e){storageWarning();throw e;}}
   // Групповые вложения хранятся локально до отправки чанков. Без этих
@@ -7348,7 +7371,7 @@ async function _sendGroupMessage(text,fileInfo,sticker,pid=activePid,quote=reply
     else if(kind==='media')m.media={type:m.mime||fileInfo.type||'image/jpeg',data:fileInfo.data||'',blobId:id};
     else m.file={name:m.name||'Файл',type:m.mime||fileInfo.type||'application/octet-stream',size:m.size||fileInfo.blob.size,blobId:id};
   }
-  await upsertMsg(g.groupId,m);await updateChat(_groupPid(g.groupId),{lastMsg:sticker?'Стикер':fileInfo?(kind==='media'?'Фото':kind==='voice'?'Голосовое':kind==='videoNote'?'Видео-кружок':m.name||'Файл'):kcPreview(m.text),lastMsgTime:ts});appendOrReloadMsg(_groupPid(g.groupId),m);
+  await upsertMsg(g.groupId,m,snapshot);await updateChat(_groupPid(g.groupId),{lastMsg:sticker?'Стикер':fileInfo?(kind==='media'?'Фото':kind==='voice'?'Голосовое':kind==='videoNote'?'Видео-кружок':m.name||'Файл'):kcPreview(m.text),lastMsgTime:ts});appendOrReloadMsg(_groupPid(g.groupId),m);
   _groupQueueMessage(g,m,fileInfo).catch(e=>{console.warn('[groups] queue',e);toast('Группа: сообщение будет повторено','warn');});return id;
 }
 // Несколько файлов группы могут загружаться параллельно. Полная очередь по
@@ -7364,6 +7387,7 @@ async function _withGroupUploadSlot(fn){
 }
 async function _groupQueueMessage(g,m,fi){
   if(_groupUploading.has(m.id))return;
+  if(m.setHash&&(ws?.bufferedAmount>262144||_wsQueue.length>4))return;
   _groupUploading.add(m.id);
   try{
     const blob=fi?.blob||await _blobFromId(m.id);
@@ -7374,10 +7398,13 @@ async function _groupQueueMessage(g,m,fi){
       fileId=m.fileId=m.id;
     }else if(m.kind&&m.kind!=='text'&&m.kind!=='sticker'){console.warn('[groups] no local file for',m.id);return;}
     const key=await _groupKeyObj(g),env={type:'group-msg',id:m.id,msgId:m.id,groupId:g.groupId,groupEpoch:g.groupEpoch,senderId:MY_ID,ts:_messageTimeMs(m),text:m.text||'',kind:m.kind||'text',caption:m.caption||'',name:m.name||'',mime:m.mime||'',size:m.size||0,duration:m.duration||0,waveform:m.waveform||[],albumId:m.albumId||null,albumIndex:m.albumIndex,albumTotal:m.albumTotal,totalChunks:m.totalChunks||0,fileId:fileId,replyTo:m.replyTo||null,sticker:m.sticker};
+    if(m.sticker)await kcAttachSet(env,m,g.groupId);
     if(!fileId||m.videoNote||m.isVideoNote||/voice|note|sticker/i.test(m.kind||''))env.profile=_profileForEnvelope();
     if(!wsUp){toast('Нет связи — сообщение группы в очереди','warn');return;}
+    const payload=payloadToB64(await encData(ENC.encode(JSON.stringify(env)),key));
+    if(m.sticker&&payload.length>6*1024*1024-2048){await _groupMarkRejected(g.groupId,m.id);toast('Стикерпак слишком большой','warn');return;}
     _groupInflight.set(m.id,Date.now());
-    wsSend({type:'group-send-msg',groupId:g.groupId,msgId:m.id,fileId,payload:payloadToB64(await encData(ENC.encode(JSON.stringify(env)),key))});
+    wsSend({type:'group-send-msg',groupId:g.groupId,msgId:m.id,fileId,payload});
   }finally{_groupUploading.delete(m.id);}
 }
 // Повтор неотправленного без перезапуска приложения.
@@ -8958,7 +8985,7 @@ function _buildRowBase(m,silent=false){
 
   }else if(m.sticker){
     bubble.style.cssText='background:transparent!important;border:none!important;padding:0!important;overflow:visible!important;';
-    const sw=document.createElement('div');sw.className='sticker-bubble-wrap';kcSticker(sw,m.sticker);bubble.appendChild(sw);
+    const sw=document.createElement('div');sw.className='sticker-bubble-wrap';kcSticker(sw,m.sticker);kcLinkSticker(sw,activePid,m);bubble.appendChild(sw);
     const mr=document.createElement('div');mr.className='sticker-meta-row';
     const mi=document.createElement('div');mi.className='sticker-meta-inner';
     const mt=mkMeta(m,isSent);mt.style.float='none';mt.style.margin='0';
@@ -12734,6 +12761,7 @@ function renderStickerGrid(packIdx,query){
     if(pack.id==='recent') pack.stickers=kcRecent();
     stickers=pack.stickers;
     title=esc(pack.name.toUpperCase());
+    if(K.packs.includes(pack))title+=' · ОТПРАВИТСЯ ВЕСЬ НАБОР';
   }
 
   if(nameEl)nameEl.innerHTML=title+(stickers.length?' <span style="opacity:.42;font-weight:400">· '+stickers.length+'</span>':'');
@@ -12746,6 +12774,9 @@ function renderStickerGrid(packIdx,query){
     return;
   }
 
+  const chosenPack=q?null:kcPacks()[packIdx];
+  const searchSources=q?K.packs.filter(p=>p.name.toLowerCase().includes(q)).flatMap(p=>p.stickers.map(()=>p)):[];
+  if(nameEl&&searchSources.length)nameEl.append(' · С фото отправляется весь набор');
   stickers.forEach((emoji,i)=>{
     const cell=document.createElement('div');
     cell.className='sticker-cell';
@@ -12760,22 +12791,27 @@ function renderStickerGrid(packIdx,query){
       e.stopPropagation();
       cell.classList.add('sending');
       setTimeout(()=>cell.classList.remove('sending'),360);
-      sendSticker(emoji).catch(storageWarning);
+      const pack=chosenPack||searchSources[i-(stickers.length-searchSources.length)];
+      sendSticker(emoji,kcPackSource(emoji,pack)).catch(storageWarning);
     };
     grid.appendChild(cell);
   });
 }
 
-async function sendSticker(emoji){
+async function sendSticker(emoji,source=kcPackSource(emoji)){
   const pid=activePid,quote=replyTo;
   if(!pid)return;
   if(isContactBlocked(pid))return;
   _vib('impactLight'); // тактильный отклик — стикер отправлен
-  // Панель НЕ закрываем — пользователь может отправить ещё стикеры
-  if(await _groupByPid(pid)){kcRecentAdd(emoji);await _sendGroupMessage('',null,emoji,pid,quote);if(pid===activePid&&quote===replyTo)cancelReply();return;}
+  // Снимок делаем в момент выбора, до возможного редактирования и повтора из очереди.
+  const snapshot=source?.snapshot||(source?.local?await kcLocalSet(source.local):null);
+  const info=snapshot?{setHash:snapshot.id,setSlot:source.slot}:source?.builtin?{builtinPack:source.builtin.id}:{};
+  if(snapshot)emoji=snapshot.data.stickers[source.slot];
+  if(!emoji)return;
+  if(await _groupByPid(pid)){kcRecentAdd(emoji);await _sendGroupMessage('',null,emoji,pid,quote,null,info,snapshot);if(pid===activePid&&quote===replyTo)cancelReply();return;}
   if(pid===MY_ID){
-    const ts=Date.now(),m={id:uid(),type:'sent',sticker:emoji,replyTo:quote,reactions:{},delivered:true,time:new Date(ts).toISOString()};
-    await upsertMsg(pid,m);await updateChat(pid,{lastMsg:'Стикер',lastMsgTime:ts});appendOrReloadMsg(pid,m);
+    const ts=Date.now(),m={id:uid(),type:'sent',sticker:emoji,...info,replyTo:quote,reactions:{},delivered:true,time:new Date(ts).toISOString()};
+    await upsertMsg(pid,m,snapshot);await updateChat(pid,{lastMsg:'Стикер',lastMsgTime:ts});appendOrReloadMsg(pid,m);
     if(activePid===pid&&replyTo===quote)cancelReply();return;
   }
   const key=await getKey(pid);
@@ -12785,15 +12821,14 @@ async function sendSticker(emoji){
   const msgId=uid();
   const now=new Date().toISOString();
   const ts=Date.now();
-  const envelope={type:'sticker',id:msgId,sticker:emoji,ts,replyTo:quote||null};
-  const localMsg={id:msgId,sticker:emoji,type:'sent',time:now,reactions:{},edited:false,replyTo:quote||null,delivered:false,forwarded:false,_pending:true};
+  const localMsg={id:msgId,sticker:emoji,...info,type:'sent',time:now,reactions:{},edited:false,replyTo:quote||null,delivered:false,forwarded:false,_pending:true};
   if(pid===activePid&&quote===replyTo)cancelReply();
-  await upsertMsg(pid,localMsg);
+  await upsertMsg(pid,localMsg,snapshot);
   await updateChat(pid,{lastMsg:'Стикер',lastMsgTime:ts});
   appendOrReloadMsg(pid,localMsg);
   renderChatList();
   if(!wsUp)toast('Стикер будет отправлен при подключении','warn');
-  _outboxPush({msgId,peerId:pid,type:'sticker',emoji,replyTo:quote||null,ts,nextTry:0,attempts:0});
+  _outboxPush({msgId,peerId:pid,type:'sticker',emoji,...info,replyTo:quote||null,ts,nextTry:0,attempts:0});
   await kcQueueSaved();if(!wsUp)_markMsgPending(pid,msgId);
   if(wsUp)_outboxDrainSoon();
 }
@@ -12964,7 +12999,7 @@ document.addEventListener('focusin',e=>{
     const t=e.target;
     if(!t||!(t.tagName==='TEXTAREA'||t.tagName==='INPUT')) return;
     const sp=document.getElementById('stickerPanel');
-    if(sp&&sp.classList.contains('open')&&!sp.contains(t)&&typeof closeStickerPanel==='function') closeStickerPanel();
+    if(sp&&sp.classList.contains('open')&&!sp.contains(t)&&!t.closest('#settingsModal,#kPanel')&&typeof closeStickerPanel==='function') closeStickerPanel();
   }catch(_){}
 });
 
@@ -13430,7 +13465,8 @@ async function _groupReceive(msg,eventId){
   const m={id,_counted:true,text:String(env.text||env.caption||''),type:'recv',time:new Date(ts).toISOString(),senderId:from,groupId:g.groupId,groupEpoch:env.groupEpoch,reactions:{},edited:false,replyTo:env.replyTo||null,delivered:true,sticker:kcValidSticker(env.sticker),kind:env.kind||'text',caption:env.caption||'',name:env.name||'',mime:env.mime||'',size:env.size||0,duration:env.duration||0,voiceDuration:env.duration||0,waveform:env.waveform||[],albumId:env.albumId||null,albumIndex:Number.isFinite(env.albumIndex)?env.albumIndex:null,albumTotal:Number.isFinite(env.albumTotal)?env.albumTotal:null};
   if(env.kind==='media'&&!env.fileId&&env.media)m.media=env.media;
   if(env.fileId){m.groupFileId=env.fileId;_groupAttachFile(m,g.groupId,{name:m.name,size:m.size,mime:m.mime,totalChunks:env.totalChunks});}
-  await upsertMsg(g.groupId,m);
+  const snapshot=m.sticker?await kcReceiveSet(env,m):null;
+  await upsertMsg(g.groupId,m,snapshot);
   const pid=_groupPid(g.groupId);
   const visible=kcVisible(pid)&&kcBottom();
   if(activePid===pid&&currentScreen==='scr-chat')appendOrReloadMsg(pid,m);
@@ -14870,7 +14906,7 @@ function kcBubble(m,b){
   if(m.type==='system')return;
   let last=0,start=null;
   const tap=e=>{
-    if(selectionMode||e.target.closest('button,a,video,audio,.spoiler,.reactions,.reaction,.msg-reply,.uid-link')||!opt('quick'))return;
+    if(selectionMode||e.target.closest('button,a,video,audio,.sticker-bubble-wrap,.spoiler,.reactions,.reaction,.msg-reply,.uid-link')||!opt('quick'))return;
     if(pid!==activePid)return;
     const now=performance.now();
     if(last&&now-last<310){last=0;toggleReaction(m.id,opt('emoji','❤️')).catch(storageWarning);}
@@ -15055,7 +15091,7 @@ function kcPop(){
 }
 function kcDismiss(){
   const panel=$('kPanel');if(!panel)return;
-  panel.remove();kcResumeView();
+  panel.remove();panel.onDismiss?.();kcResumeView();
 }
 function kcClose(){
   if($('kPanel'))kcDismiss();
@@ -15123,7 +15159,6 @@ function kcPhones(){
     const resume=kcSwitch(sound,'resumeMusic','play','Продолжить после звонка','Возобновить воспроизведение трека');
     resume.hidden=resume.previousElementSibling.hidden=!opt('pauseMusic');
     const info=kcSection(p,'Во время разговора');
-    kcSwitch(info,'latency','timer','Задержка до сервера','Показывать время отклика в миллисекундах');
     kcSwitch(info,'muteNotice','mic','Выключенный микрофон','Уведомлять, когда собеседник отключает микрофон');
   });
 }
@@ -15461,6 +15496,290 @@ function kcSticker(el,v){
     const img=kcEl('img','sticker-fallback-img kSticker');img.src=v;img.alt='Стикер';img.loading='lazy';el.append(img);
   }else if(typeof renderStickerVisual==='function')renderStickerVisual(el,v);else el.textContent=v;
 }
+// Редактор статического стикера. Координаты жестов задаются в пикселях результата.
+const KC_SIDE=384,KC_PIC_LIMIT=64000;
+function kcSquare(ctx,n){
+  const r=n/16;
+  ctx.beginPath();ctx.moveTo(r,0);
+  ctx.arcTo(n,0,n,n,r);ctx.arcTo(n,n,0,n,r);
+  ctx.arcTo(0,n,0,0,r);ctx.arcTo(0,0,n,0,r);ctx.closePath();ctx.clip();
+}
+function kcEncodeSquare(source){
+  // Даже набор из 60 снимков должен помещаться в одно сообщение с запасом на шифрование.
+  for(const side of [384,320,256,192,144,96]){
+    const out=kcEl('canvas');out.width=out.height=side;
+    const ctx=out.getContext('2d');ctx.imageSmoothingQuality='high';kcSquare(ctx,side);
+    ctx.drawImage(source,0,0,side,side);
+    for(const quality of [.87,.77,.65,.52]){
+      const data=out.toDataURL('image/webp',quality);
+      if(kcPicture(data)&&data.length<=KC_PIC_LIMIT)return data;
+      if(!data.startsWith('data:image/webp;'))break;
+    }
+  }
+  throw Error('sticker encoding');
+}
+async function kcLoadPhoto(src){
+  const img=new Image();
+  await new Promise((ok,no)=>{img.onload=ok;img.onerror=()=>no(Error('image'));img.src=src;});
+  if(!img.naturalWidth||!img.naturalHeight)throw Error('image size');
+  return img;
+}
+async function kcCrop(file,editor,index,count){
+  if(!file||!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)||file.size>20*1024*1024)throw Error('photo');
+  const url=URL.createObjectURL(file);
+  try{
+    const img=await kcLoadPhoto(url);
+    if(!editor.isConnected)return null;
+    // Один декодированный кадр, в том числе для GIF. При сохранении не меняется момент анимации.
+    const photo=kcEl('canvas'),s=Math.min(1,3072/Math.max(img.naturalWidth,img.naturalHeight));
+    photo.width=Math.max(1,Math.round(img.naturalWidth*s));photo.height=Math.max(1,Math.round(img.naturalHeight*s));
+    photo.getContext('2d').drawImage(img,0,0,photo.width,photo.height);
+    return await new Promise(resolve=>{
+      const panel=kcLayer(count>1?'Кадрирование · '+(index+1)+' из '+count:'Кадрирование',true);
+      const layer=$('kPanel');layer.onDismiss=()=>resolve(null);
+      panel.classList.add('kc-crop');
+      const image=kcEl('canvas','kc-frame'),n=KC_SIDE,ctx=image.getContext('2d');
+      image.width=image.height=n;image.tabIndex=0;
+      image.setAttribute('aria-label','Кадр стикера. Перемещайте фото пальцем или стрелками.');
+      const slider=kcInput('range','','Масштаб');
+      slider.className='pm-seek';slider.min=1;slider.max=5;slider.step=.01;slider.value=1;
+      const tools=kcEl('div','gl-row'),zoom=kcEl('div','pm-times');
+      const value=kcEl('span');
+      zoom.append(kcEl('span','','Масштаб'),slider,value);
+      let angle=0,z=1,x=0,y=0;
+      const cover=n/Math.min(photo.width,photo.height);
+      const clamp=(a,b)=>Math.max(-b,Math.min(b,a));
+      function paint(){
+        const w=photo.width*cover*z,h=photo.height*cover*z;
+        x=clamp(x,Math.max(0,((angle%2?h:w)-n)/2));y=clamp(y,Math.max(0,((angle%2?w:h)-n)/2));
+        ctx.clearRect(0,0,n,n);ctx.save();ctx.translate(n/2+x,n/2+y);
+        ctx.rotate(angle*Math.PI/2);ctx.drawImage(photo,-w/2,-h/2,w,h);ctx.restore();
+        slider.value=String(z);value.textContent=Math.round(z*100)+'%';
+      }
+      const points=new Map();
+      const at=e=>{const r=image.getBoundingClientRect();return [(e.clientX-r.left)*n/r.width-n/2,(e.clientY-r.top)*n/r.height-n/2];};
+      const center=()=>{
+        const [a,b]=[...points.values()];
+        return b?[(a[0]+b[0])/2,(a[1]+b[1])/2,Math.max(1,Math.hypot(b[0]-a[0],b[1]-a[1]))]:[a[0],a[1],1];
+      };
+      function scale(next,old=[0,0],now=old){
+        const k=Math.max(1,Math.min(5,next)),factor=k/z;
+        x=now[0]+(x-old[0])*factor;y=now[1]+(y-old[1])*factor;z=k;paint();
+      }
+      image.onpointerdown=e=>{
+        if(e.button!==0||points.size>=2)return;
+        e.preventDefault();points.set(e.pointerId,at(e));
+        try{image.setPointerCapture(e.pointerId);}catch(_){}
+      };
+      image.onpointermove=e=>{
+        if(!points.has(e.pointerId))return;
+        const old=center();points.set(e.pointerId,at(e));const now=center();
+        scale(z*now[2]/old[2],old,now);
+      };
+      image.onpointerup=image.onpointercancel=image.onlostpointercapture=e=>points.delete(e.pointerId);
+      image.addEventListener('wheel',e=>{e.preventDefault();scale(z*Math.exp(-e.deltaY*.0015),at(e));},{passive:false});
+      image.onkeydown=e=>{
+        const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+        if(dir){e.preventDefault();x+=dir[0]*8;y+=dir[1]*8;paint();}
+      };
+      slider.oninput=()=>scale(+slider.value);
+      function reset(){angle=x=y=0;z=1;paint();}
+      tools.append(kcButton('Повернуть',()=>{angle=(angle+1)%4;[x,y]=[-y,x];paint();},'btn btn-ghost'),kcButton('Сбросить',reset,'btn btn-ghost'));
+      const finish=result=>{if(layer.isConnected){layer.onDismiss=null;kcDismiss();}resolve(result);};
+      const actions=kcEl('div','gl-row');
+      actions.append(kcButton('Отмена',()=>finish(null),'btn btn-ghost'));
+      if(index+1<count)actions.append(kcButton('Пропустить',()=>finish(false),'btn btn-ghost'));
+      panel.append(image,kcEl('div','group-modal-hint','Сдвигайте фото одним пальцем, меняйте масштаб двумя.'),zoom,tools,
+        kcButton('Сохранить стикер',()=>finish(kcEncodeSquare(image))),actions);
+      paint();
+    });
+  }finally{URL.revokeObjectURL(url);}
+}
+// Снимок набора относится к сообщению. Ключ и содержимое вычисляются на этом устройстве.
+// В архиве чата хранится одна зашифрованная копия каждой версии, даже при повторах.
+const kcSetCache=new WeakMap();
+const kcSetKey=(pid,id)=>'stickerSet7:'+encodeURIComponent(String(pid).replace(/^group:/,''))+':'+id;
+const kcSetRange=pid=>IDBKeyRange.bound(kcSetKey(pid,''),kcSetKey(pid,'g'));
+async function kcSetHash(set){
+  const bytes=await crypto.subtle.digest('SHA-256',ENC.encode(JSON.stringify([set.name,set.stickers])));
+  return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
+}
+function kcSetImage(src){
+  if(typeof src!=='string'||src.length>KC_PIC_LIMIT||!kcPicture(src))return false;
+  const start=src.indexOf(',')+1;
+  if((src.length-start)%4)return false;
+  let h;
+  try{h=atob(src.slice(start,start+48));}catch(_){return false;}
+  const b=i=>h.charCodeAt(i),le=i=>b(i)+256*b(i+1),le24=i=>le(i)+65536*b(i+2);
+  const be=i=>b(i)*16777216+b(i+1)*65536+b(i+2)*256+b(i+3);
+  let w=0,t=0;
+  if(src.startsWith('data:image/png;')&&h.slice(0,8)==='\x89PNG\r\n\x1a\n'&&h.slice(12,16)==='IHDR'){
+    w=be(16);t=be(20);
+  }else if(src.startsWith('data:image/webp;')&&h.slice(0,4)==='RIFF'&&h.slice(8,12)==='WEBP'){
+    const mode=h.slice(12,16);
+    if(mode==='VP8X'&&!(b(20)&2)){w=le24(24)+1;t=le24(27)+1;}
+    else if(mode==='VP8 '){w=le(26)&16383;t=le(28)&16383;}
+    else if(mode==='VP8L'&&b(20)===47){w=(le(21)&16383)+1;t=((le24(22)>>6)&16383)+1;}
+  }
+  return w===t&&w>0&&w<=KC_SIDE;
+}
+async function kcLocalSet(pack){
+  if(kcSetCache.has(pack))return kcSetCache.get(pack);
+  const task=(async()=>{
+    const stickers=[];
+    for(const pic of pack.stickers){
+      if(pack.square===1&&kcSetImage(pic)){stickers.push(pic);continue;}
+      // Старые прямоугольные фото нормализуются только в передаваемой копии.
+      if(!kcPicture(pic))throw Error('invalid sticker');
+      const img=await kcLoadPhoto(pic),canvas=kcEl('canvas');
+      canvas.width=canvas.height=KC_SIDE;
+      const side=Math.min(img.naturalWidth,img.naturalHeight);
+      canvas.getContext('2d').drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,KC_SIDE,KC_SIDE);
+      stickers.push(kcEncodeSquare(canvas));
+    }
+    const data={name:pack.name,stickers};
+    return {id:await kcSetHash(data),data};
+  })();
+  kcSetCache.set(pack,task);
+  try{return await task;}catch(err){kcSetCache.delete(pack);throw err;}
+}
+function kcBuiltin(sticker,id){
+  const builtins=(typeof STICKER_PACKS!=='undefined'?STICKER_PACKS:kcFallback).filter(p=>p.id!=='recent');
+  return builtins.find(p=>p.id===id&&p.stickers.includes(sticker))||builtins.find(p=>p.stickers.includes(sticker));
+}
+async function kcReceiveSet(env,m){
+  const pack=env.stickerPack;
+  if(!m.sticker||!pack||pack.v!==1)return;
+  if(!kcPicture(m.sticker)){
+    const b=kcBuiltin(m.sticker,pack.builtin);if(b)m.builtinPack=b.id;return;
+  }
+  const {name,stickers,index}=pack;
+  if(typeof name!=='string'||!name.trim()||name.length>35||!Array.isArray(stickers)||
+     !stickers.length||stickers.length>60||!Number.isInteger(index)||index<0||index>=stickers.length||
+     stickers[index]!==m.sticker||!stickers.every(kcSetImage))return;
+  const data={name,stickers},id=await kcSetHash(data);
+  m.setHash=id;m.setSlot=index;
+  return {id,data};
+}
+async function kcAttachSet(env,item,pid){
+  if(item.setHash){
+    const data=await _metaGet(kcSetKey(pid,item.setHash));
+    if(!data||data.stickers[item.setSlot]!==env.sticker)throw Error('sticker set missing');
+    env.stickerPack={v:1,name:data.name,stickers:data.stickers,index:item.setSlot};
+  }else if(item.builtinPack!=null)env.stickerPack={v:1,builtin:item.builtinPack};
+}
+async function kcPackOf(pid,m){
+  if(!kcPicture(m.sticker))return {builtin:kcBuiltin(m.sticker,m.builtinPack)};
+  if(!m.setHash)return null;
+  const data=await _metaGet(kcSetKey(pid,m.setHash));
+  if(!data||data.stickers[m.setSlot]!==m.sticker)throw Error('sticker set missing');
+  return {snapshot:{id:m.setHash,data},slot:m.setSlot};
+}
+function kcPackSource(pic,pack){
+  if(!kcPicture(pic))return {builtin:kcBuiltin(pic,pack?.id)};
+  const local=pack&&K.packs.includes(pack)&&pack.stickers.includes(pic)?pack:K.packs.find(p=>p.stickers.includes(pic));
+  return local?{local,slot:local.stickers.indexOf(pic)}:null;
+}
+async function kcInstalled(snapshot){
+  for(const p of K.packs){
+    if(p.name!==snapshot.data.name||p.stickers.length!==snapshot.data.stickers.length)continue;
+    if((await kcLocalSet(p)).id===snapshot.id)return p;
+  }
+  return null;
+}
+let kcPackWrites=Promise.resolve();
+function kcWritePacks(change){
+  const task=kcPackWrites.then(async()=>{
+    const result=await change(K.packs.slice());if(!result)return false;
+    const {next,id}=result;
+    await _metaPut('k7.packs',next);K.packs=next;
+    stickerActivePack=id==null?1:Math.max(0,kcPacks().findIndex(x=>x.id===id));
+    stickerSearchQuery='';$('stickerSearch').value='';
+    renderStickerTabs();renderStickerGrid(stickerActivePack,'');
+    const tab=$('stickerTabScroll')?.querySelector('.active');
+    if(tab&&$('stickerPanel')?.classList.contains('open'))tab.scrollIntoView({block:'nearest',inline:'nearest'});
+    return true;
+  });
+  kcPackWrites=task.catch(()=>{});return task;
+}
+async function kcOpenSet(pid,m){
+  const box=kcLayer('Стикерпак',true);
+  box.classList.add('kc-set');
+  const title=box.querySelector('.modal-title');
+  const busy=kcEl('div','group-modal-hint','Загрузка…');box.append(busy);
+  try{
+    const src=await kcPackOf(pid,m);
+    if(!box.isConnected)return;
+    const builtin=src?.builtin;
+    let snap=src?.snapshot;
+    const single=!builtin&&!snap;
+    if(single&&kcPicture(m.sticker)){
+      snap=await kcLocalSet({name:'Отдельный стикер',stickers:[m.sticker]});
+    }
+    const set=builtin||snap?.data||{name:'Стикер',stickers:[m.sticker]};
+    const exists=builtin||(snap&&await kcInstalled(snap));
+    if(!box.isConnected)return;
+    busy.remove();title.textContent=set.name;
+    const detail=kcEl('div','group-modal-hint',single?'У этого сообщения нет данных о наборе.':'Стикеров · '+set.stickers.length);
+    const wrap=kcEl('div','sticker-grid-wrap'),grid=kcEl('div','sticker-grid');
+    const selected=src?.slot??set.stickers.indexOf(m.sticker);
+    for(const [i,pic] of set.stickers.entries()){
+      const cell=kcEl('div','sticker-cell');
+      kcSticker(cell,pic);if(i===selected)cell.classList.add('active');
+      grid.append(cell);
+    }
+    wrap.append(grid);box.append(detail,wrap);
+    if(!exists&&!snap){
+      box.append(kcButton('Закрыть',kcDismiss,'btn btn-ghost'));
+    }else if(exists){
+      box.append(kcButton('Уже добавлены',kcDismiss,'btn btn-ghost'));
+    }else{
+      const add=kcButton(single?'Добавить стикер':'Добавить',async()=>{
+        const label=add.textContent;
+        add.disabled=true;add.textContent='Добавляем…';
+        try{
+          const added=await kcWritePacks(async next=>{
+            if(await kcInstalled(snap))return;
+            for(const pic of snap.data.stickers){
+              if(!box.isConnected)return;
+              const img=await kcLoadPhoto(pic);
+              if(img.naturalWidth!==img.naturalHeight||img.naturalWidth>KC_SIDE)throw Error('invalid sticker');
+            }
+            if(!box.isConnected)return;
+            const id='local-'+uid();
+            next.push({id,name:snap.data.name,stickers:snap.data.stickers,icon:'✦',square:1});
+            return {next,id};
+          });
+          if(box.isConnected){kcDismiss();toast(added?'Стикеры добавлены':'Уже добавлены');}
+        }finally{add.textContent=label;add.disabled=false;}
+      });
+      box.append(add,kcButton('Закрыть',kcDismiss,'btn btn-ghost'));
+    }
+  }catch(e){
+    if(box.isConnected){busy.textContent='Не удалось открыть набор';box.append(kcButton('Закрыть',kcDismiss,'btn btn-ghost'));}
+  }
+}
+function kcLinkSticker(el,pid,m){
+  el.setAttribute('aria-label','Открыть стикерпак');el.setAttribute('role','button');el.tabIndex=0;
+  let suppress=0,pending;
+  el.oncontextmenu=()=>{clearTimeout(pending);pending=null;suppress=Date.now()+750;};
+  const open=()=>{
+    pending=null;
+    if(!el.isConnected||selectionMode||Date.now()<suppress||activePid!==pid||$('kPanel')||document.querySelector('.popup-backdrop,.modal-overlay.open'))return;
+    kcOpenSet(pid,m).catch(storageWarning);
+  };
+  el.onclick=e=>{
+    if(selectionMode)return;
+    e.stopPropagation();
+    if(Date.now()<suppress||activePid!==pid)return;
+    if(!e.detail||!opt('quick'))return open();
+    if(pending){
+      clearTimeout(pending);pending=null;
+      toggleReaction(m.id,opt('emoji','❤️')).catch(storageWarning);
+    }else pending=setTimeout(open,300);
+  };
+  el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click();}};
+}
 function kcManagePacks(){
   return kcPage('Мои стикерпаки',p=>{
     kcOption(kcSection(p),'sticker','Создать набор','Из изображений на этом устройстве',()=>kcEditPack({id:'local-'+uid(),name:'',stickers:[]})).classList.add('sec-accent');
@@ -15477,18 +15796,22 @@ function kcEditPack(pack){
     const name=kcInput('text',pack.name,'Название набора');name.maxLength=35;
     kcSection(p,'Название','settings-card pf-card').append(name);
     const items=pack.stickers.slice(),grid=kcEl('div','sticker-grid');
+    p.append(kcEl('div','pf-note','Набор публичный. При отправке любого стикера получатель сможет открыть и сохранить весь набор.'));
     const card=kcSection(p,'Стикеры');
     let loading=false;
     const picker=kcFiles(true,async files=>{
       loading=true;
       try{
-        for(const file of files){
+        for(const [index,file] of files.entries()){
           if(!p.isConnected)return;
           if(items.length>=60){toast('В наборе уже 60 стикеров');break;}
-          const img=await kcResize(file,384,true);
-          if(!kcPicture(img))throw Error('size');
-          if(!items.includes(img))items.push(img);
-          refresh();
+          let img;
+          try{img=await kcCrop(file,p,index,files.length);}
+          catch(e){toast('Не удалось открыть фото. Проверьте формат и размер файла.','err');continue;}
+          if(img===null||!p.isConnected)break;
+          if(img===false)continue;
+          if(items.includes(img)){toast('Такой стикер уже есть в наборе');continue;}
+          items.push(img);refresh();
         }
       }finally{loading=false;}
     });
@@ -15510,18 +15833,20 @@ function kcEditPack(pack){
     async function save(remove){
       if(!p.isConnected)return;
       if(loading)return toast('Дождитесь загрузки изображений');
-      const next=K.packs.slice(),i=next.findIndex(x=>x.id===pack.id);
-      if(remove){if(i<0)return;next.splice(i,1);}
-      else{
-        if(!name.value.trim()){toast('Введите название набора');return name.focus();}
-        if(!items.length){toast('Добавьте хотя бы один стикер');return add.focus();}
-        const value={id:pack.id,name:name.value.trim(),stickers:items,icon:'✦'};
-        if(i<0)next.push(value);else next[i]=value;
-      }
-      await _metaPut('k7.packs',next);K.packs=next;
-      stickerActivePack=remove?1:Math.max(0,kcPacks().findIndex(x=>x.id===pack.id));
-      stickerSearchQuery='';$('stickerSearch').value='';
-      renderStickerTabs();renderStickerGrid(stickerActivePack,'');
+      const saved=await kcWritePacks(async next=>{
+        const i=next.findIndex(x=>x.id===pack.id);
+        if(remove){if(i<0)return;next.splice(i,1);}
+        else{
+          if(!name.value.trim()){toast('Введите название набора');name.focus();return;}
+          if(!items.length){toast('Добавьте хотя бы один стикер');add.focus();return;}
+          const normalized=await kcLocalSet({name:name.value.trim(),stickers:items.slice(),square:pack.square||(!pack.name?1:0)});
+          if(!p.isConnected)return;
+          const value={id:pack.id,...normalized.data,icon:'✦',square:1};
+          if(i<0)next.push(value);else next[i]=value;
+        }
+        return {next,id:remove?null:pack.id};
+      });
+      if(!saved)return;
       if(p.isConnected)await kcPop();toast(remove?'Набор удалён':'Набор сохранён');
     }
     if(pack.name)kcDanger(p,'Удалить набор','Отправленные стикеры останутся в чатах',()=>kcConfirm('Удалить набор?','Набор будет удалён с этого устройства.','Удалить',()=>save(true)));
@@ -15595,7 +15920,9 @@ async function kcSyncStatus(){
 
 // Звонки
 function kcCallControls(o,c,ringing){
-  o.classList.toggle('kMini',!!c.mini);
+  o.classList.toggle('kMini',!!c.mini);o.classList.toggle('peer-muted',!!c.farMuted);
+  const mic=o.querySelector('[data-a="mute"]');
+  if(mic){mic.setAttribute('aria-pressed',String(!!c.muted));mic.setAttribute('aria-label',c.muted?'Включить микрофон':'Выключить микрофон');}
   const btn=kcEl('button','back-btn kMin');btn.innerHTML=c.mini?PM_I.up:PM_I.down;btn.dataset.a=c.mini?'expand':'mini';
   btn.setAttribute('aria-label',c.mini?'Развернуть звонок':'Свернуть звонок');
   if(!ringing)o.append(btn);
@@ -15625,19 +15952,12 @@ function kcPauseMusic(c){
 function kcResumeMusic(c){
   if(c.resumeTrack&&opt('resumeMusic')&&c.resumeTrack===PM.tracks[PM.idx])PM.audio.play().catch(()=>{});
 }
-function kcPing(c){
-  if(!wsUp||ws?.readyState!==WebSocket.OPEN||Date.now()-(c.pingSent||0)<5000)return;
-  c.pingSent=Date.now();c.pingAt=performance.now();c.pingId=uid();
-  try{ws.send(encodeMessage({type:'ping',callPing:c.pingId}));}catch(e){}
-}
 function kcRegistered(){
   kcSyncStatus().catch(storageWarning);kcDue();
-  if(CALL?.relay){CALL.rtt=null;CALL.pingSent=0;}
 }
 function kcNetwork(){
   const c=CALL;if(!c?.relay)return;
   if(Date.now()-(c.networkAt||0)<800)return;c.networkAt=Date.now();
-  c.rtt=null;c.pingSent=0;
   if(!wsUp||ws?.readyState!==WebSocket.OPEN){ensureWS();return;}
   _callProbe();_callResume(c,'network');
   if(c.actx?.state!=='running')c.actx?.resume().catch(()=>{});
