@@ -1452,11 +1452,9 @@ function startPeerActivity(type){
   _peerActivityType=type;
   _peerActivityDots=1;
   const base=ACTIVITY_LABELS[type]||type;
-  const el=$('peerStatus');
+  kcHeaderLive();
   function render(){
-    if(!el)return;
-    el.textContent=base+'.'.repeat(_peerActivityDots);
-    el.className='chat-peer-status activity';
+    kcPresence('activity',base+'.'.repeat(_peerActivityDots));
     _peerActivityDots=_peerActivityDots>=3?1:_peerActivityDots+1;
   }
   render();
@@ -4153,14 +4151,11 @@ function _startConnDots(base){
   _stopConnDots();
   _connStatusBase=base;
   _connStatusDots=1;
-  const el=$('peerStatus');
+  kcHeaderLive();
   const connDot=$('homeConnDot'); // индикатор соединения
   function render(){
     const text = _connStatusBase+'.'.repeat(_connStatusDots);
-    if(el){
-      el.textContent=text;
-      el.className='chat-peer-status connecting';
-    }
+    kcPresence('connecting',text);
     // Обновляем полоску статуса под шапкой — заголовок K-Chat НЕ трогаем
     _showConnBar(text,false);
     // Индикатор соединения — жёлтый мигающий при переподключении
@@ -4194,18 +4189,78 @@ function _stopConnDots(){
 // setBar теперь — no-op (statusBar убран), оставляем для совместимости
 function setBar(_cls,_txt){}
 
+// Статус собеседника и время посещения обновляются независимо.
+function kcVisibleStatus(id){
+  if(!id||id===MY_ID||id.startsWith('group:')||isContactBlocked(id)||lsGet('bc_blocked_by_'+id,false))return '';
+  return String(kcPeerStatus(id)||'').trim();
+}
+function kcProfileLive(){
+  const modal=$('userProfileModal'),info=modal?.querySelector('.up-info');
+  if(!info)return;
+  const text=kcVisibleStatus(modal.dataset.peer);
+  let field=info.querySelector('.up-live');
+  if(!text){field?.remove();return;}
+  if(!field){
+    field=kcEl('div','up-field up-live');
+    field.append(kcEl('div','up-about'),kcEl('span','','Статус'));
+    info.prepend(field);
+  }
+  if(field.firstChild.textContent!==text)field.firstChild.textContent=text;
+}
+function kcHeaderLive(blocked=false){
+  const el=$('peerLiveStatus');if(!el)return;
+  const text=blocked?'':kcVisibleStatus(activePid);
+  if(el.textContent!==text){el.textContent=text;el.title=text;}
+  el.hidden=!text;el.parentElement.classList.toggle('has-live',!!text);
+}
+function kcFitPresence(){
+  const el=$('peerStatus'),label=el?.querySelector('.peer-presence-label');
+  if(!label||!el.clientWidth)return;
+  const full=el.title;
+  label.textContent=full;
+  if(!el.classList.contains('offline')||!full.startsWith('был(а) '))return;
+  // scrollWidth и clientWidth округляются. Даже доля пикселя вызывает многоточие.
+  const span=document.createRange();
+  const fits=()=>{
+    span.selectNodeContents(label);
+    return span.getBoundingClientRect().width<=el.getBoundingClientRect().width-.5;
+  };
+  if(fits())return;
+  // Для узкого экрана сокращаем подпись, сохраняя дату и время.
+  const compact=full.replace(/минут(у|ы)? /,'мин ');
+  if(compact!==full){
+    label.textContent=compact;
+    if(fits())return;
+  }
+  label.textContent=compact.slice(7).replace(/^в /,'');
+  if(fits())return;
+  const value=lsGet('bc_last_seen_'+activePid,null),ts=Number(value?.ts||value);
+  if(ts&&lsGet('bc_ls_allowed_'+activePid,false)&&/\d\d:\d\d$/.test(full)){
+    const d=new Date(ts);
+    const date=d.toLocaleDateString('ru',{day:'2-digit',month:'2-digit',year:'2-digit'})+' '+full.slice(-5);
+    label.textContent='был(а) '+date;
+    if(!fits())label.textContent=date;
+  }
+}
+function kcPresence(cls,txt){
+  const el=$('peerStatus');if(!el)return;
+  el.className='chat-peer-status '+cls;
+  el.title=txt;
+  let label=el.querySelector('.peer-presence-label');
+  if(!label){el.textContent='';label=kcEl('span','peer-presence-label');el.append(label);}
+  label.textContent=txt;
+  if(cls==='offline')kcFitPresence();
+}
+
 function setPeerStatus(cls,txt){
   // Если устанавливаем не-connecting статус — останавливаем анимацию точек
   if(cls!=='connecting')_stopConnDots();
-  const el=$('peerStatus');
-  if(!el)return;
-  const status=(cls==='online'||cls==='offline')&&kcPeerStatus(activePid);
-  el.textContent=status?status+' · '+txt:txt;
-  el.className='chat-peer-status '+cls;
+  kcHeaderLive(cls==='blocked');
+  kcPresence(cls,txt);
 }
 
 function updateBar(){
-  if(_peerActivityType)return; // не перебиваем анимированный статус активности
+  if(_peerActivityType){kcHeaderLive();return;}
   if(!wsUp){
     // Нет связи — «Соединение...» с анимацией точек
     _stopConnDots();
@@ -6859,7 +6914,7 @@ function _markFwd(ids=[]){
   document.querySelectorAll('.msg-row').forEach(row=>{if(ids.includes(row.dataset.msgid))_fwdLabel(row);});
 }
 function _fwdLabel(row){
-  const b=row.querySelector('.bubble');if(!b||b.querySelector('.fwd-label'))return;
+  const b=row.querySelector('.bubble');if(!b||b.querySelector('.fwd-label,.forwarded-label'))return;
   const n=document.createElement('div');n.className='fwd-label';n.textContent='↪ Переслано';b.prepend(n);
 }
 buildRow=(orig=>(...a)=>{const row=orig(...a);if(row&&(a[0].forwarded||lsGet('bc_fwd_ids',[]).includes(a[0].id)))_fwdLabel(row);return row;})(buildRow);
@@ -6900,6 +6955,7 @@ async function _forwardTo(src,target,m){
   if(key&&wsUp)wsSend({type:'send-msg',target,msgId:uid(),payload:payloadToB64(await encData(ENC.encode(JSON.stringify({type:'fwd',ids,ts:Date.now()})),key)),silentPush:true});
 }
 window.openChatById=async function(pid){
+  kcEndStickerPreview();
   // ВАЖНО: сначала готовим данные и разметку, и только потом запускаем
   // анимацию перехода. Раньше экран уезжал, а затем главный поток блокировался
   // на IndexedDB и построении сотен строк — отсюда «зависло-прыгнуло».
@@ -8984,12 +9040,15 @@ function _buildRowBase(m,silent=false){
     }
 
   }else if(m.sticker){
-    bubble.style.cssText='background:transparent!important;border:none!important;padding:0!important;overflow:visible!important;';
-    const sw=document.createElement('div');sw.className='sticker-bubble-wrap';kcSticker(sw,m.sticker);kcLinkSticker(sw,activePid,m);bubble.appendChild(sw);
-    const mr=document.createElement('div');mr.className='sticker-meta-row';
-    const mi=document.createElement('div');mi.className='sticker-meta-inner';
-    const mt=mkMeta(m,isSent);mt.style.float='none';mt.style.margin='0';
-    mi.appendChild(mt);mr.appendChild(mi);bubble.appendChild(mr);
+    bubble.classList.add('sticker-message');
+    const sw=kcEl('div','sticker-bubble-wrap');
+    if(kcPicture(m.sticker))sw.classList.add('sticker-picture');
+    // Внешний отрисовщик стикеров может менять содержимое при загрузке картинки.
+    const art=kcEl('div','kc-sticker-art');
+    sw.append(art);kcSticker(art,m.sticker);kcLinkSticker(sw,activePid,m);
+    const meta=mkMeta(m,isSent);
+    meta.classList.add('media-meta-overlay');
+    sw.append(meta);bubble.append(sw);
   }else{
     const tn=document.createElement('span');tn.className='bubble-text';tn.innerHTML=formatText(m.text||'');
     if(m.edited){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';tn.appendChild(ed);}
@@ -9898,6 +9957,7 @@ async function broadcastLastSeen(){
 }
 
 window.leaveChat=async()=>{
+  kcEndStickerPreview();
   const leaving=activePid;
   // ИСПРАВЛЕНИЕ: перед выходом из чата — отправляем сигнал остановки typing и activity.
   // Собеседник немедленно уберёт "печатает..." (как в Telegram).
@@ -12676,6 +12736,7 @@ function _stickerOutsideClick(e){
 }
 
 function closeStickerPanel(){
+  kcEndStickerPreview();
   const panel=$('stickerPanel');
   if(!panel)return Promise.resolve();
   if(!panel.classList.contains('open'))return Promise.resolve();
@@ -12727,6 +12788,7 @@ function renderStickerTabs(){
 }
 
 function renderStickerGrid(packIdx,query){
+  kcEndStickerPreview();
   const grid=$('stickerGrid');
   const nameEl=$('stickerPackName');
   const gridWrap=$('stickerGridWrap');
@@ -12781,6 +12843,9 @@ function renderStickerGrid(packIdx,query){
     const cell=document.createElement('div');
     cell.className='sticker-cell';
     kcSticker(cell,emoji);
+    cell.tabIndex=0;cell.setAttribute('role','button');
+    cell.setAttribute('aria-label','Отправить стикер '+(i+1));
+    cell.onkeydown=e=>{if(e.key==='Enter'&&!e.repeat){e.preventDefault();cell.click();}};
     const names=typeof STICKER_NAMES==='undefined'?null:STICKER_NAMES[emoji];
     if(names&&names.length) cell.title=names[0];
     if(i<30){
@@ -13643,6 +13708,7 @@ function openUserProfile(id){
     <div class="up-actions">${actions}</div>
     <div id="pmProfileMusic" class="gm-card pm-card" hidden></div>
     <div class="gm-card up-info"><div class="up-field"><div class="up-about${p.about?'':' empty'}">${p.about?esc(p.about):'Не указано'}</div><span>Описание</span></div><div class="up-field" data-act="copy"><code>@${esc(id)}</code><span>ID · нажмите, чтобы скопировать</span></div>${me?'':'<div class="up-field" data-act="safety" hidden><code>Проверить шифрование</code><span>Код безопасности</span></div>'}</div>${me?'':'<div id="upShared"></div>'}</div>`;
+  m.dataset.peer=id;kcProfileLive();
   if(!me)_sharedMedia(id).catch(e=>console.warn('shared media',e));
   m.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
     const a=b.dataset.act;
@@ -15050,6 +15116,7 @@ function kcPeople(card,people,ids){
 const kcStack=[];
 let kcOrigin=null;
 function kcResetPages(){
+  kcEndStickerPreview();
   kcStack.length=0;kcOrigin=null;
   const page=$('kcPage');if(page)page.textContent='';
   $('kcSave')?.remove();
@@ -15063,6 +15130,7 @@ function kcSaveButton(page,title,fn){
   return button;
 }
 async function kcRenderPage(){
+  kcEndStickerPreview();
   const view=kcStack[kcStack.length-1];if(!view)return;
   const page=kcEl('div','sp-page');page.id='kcPage';page.dataset.sp='extra';
   $('kcPage').replaceWith(page);
@@ -15090,6 +15158,7 @@ function kcPop(){
   $('settingsModal').querySelector('.settings-sheet').scrollTop=origin?.scroll||0;
 }
 function kcDismiss(){
+  kcEndStickerPreview();
   const panel=$('kPanel');if(!panel)return;
   panel.remove();panel.onDismiss?.();kcResumeView();
 }
@@ -15491,7 +15560,121 @@ function kcStickerSearch(q){
   const base=typeof searchStickers==='function'?searchStickers(q):[];
   return base.concat(K.packs.filter(p=>p.name.toLowerCase().includes(q)).flatMap(p=>p.stickers));
 }
+// Один жест для панели отправки, поиска, просмотра набора и его редактора.
+// До удержания вертикальное движение остаётся обычной прокруткой.
+const kcCellValues=new WeakMap();
+let kcHold=null,kcIgnoreClickUntil=0;
+function kcEndStickerPreview(cancel=false){
+  const h=kcHold;if(!h)return;
+  kcHold=null;clearTimeout(h.timer);
+  h.scroll?.removeEventListener('scroll',kcCancelStickerHold);
+  if(h.layer||cancel)kcIgnoreClickUntil=performance.now()+550;
+  h.cell.classList.remove('kc-peek-active');
+  h.layer?.remove();
+}
+function kcCancelStickerHold(){kcEndStickerPreview(true);}
+function kcShowStickerPreview(h,cell){
+  if(kcHold!==h||!cell.isConnected||!cell.getClientRects().length)return kcCancelStickerHold();
+  if(!h.layer){
+    h.layer=kcEl('div','autodel-backdrop');h.layer.id='kcStickerPeek';
+    h.layer.setAttribute('aria-hidden','true');
+    h.stage=kcEl('div','kc-peek-stage');
+    h.layer.append(h.stage);document.body.append(h.layer);
+    _vib('tick');
+  }
+  h.cell.classList.remove('kc-peek-active');
+  h.cell=cell;cell.classList.add('kc-peek-active');
+  h.stage.textContent='';
+  kcSticker(h.stage,kcCellValues.get(cell));
+  const img=h.stage.querySelector('img');if(img)img.loading='eager';
+  // Не закрываем пальцем увеличенную картинку. При переходе по ряду рамка остаётся на месте.
+  const view=window.visualViewport;
+  const height=view?.height||innerHeight,top=view?.offsetTop||0;
+  const size=Math.min(300,(view?.width||innerWidth)*.68,height*.42);
+  const y=cell.getBoundingClientRect().top-top;
+  const above=y-24-size,below=y+cell.offsetHeight+24;
+  const pos=above>=8?Math.min(above,(height-size)*.42):below+size<=height-8?below:(height-size)/2;
+  h.stage.style.setProperty('--peek-size',size+'px');
+  h.stage.style.top=Math.round(top+pos)+'px';
+}
+function kcBeginStickerHold(cell,point,kind,id){
+  kcCancelStickerHold();kcIgnoreClickUntil=0;
+  const grid=cell.closest('.sticker-grid');if(!grid)return;
+  const h=kcHold={cell,grid,kind,id,x:point.clientX,y:point.clientY,scroll:grid.closest('.sticker-grid-wrap')};
+  h.scroll?.addEventListener('scroll',kcCancelStickerHold,{passive:true});
+  h.timer=setTimeout(()=>kcShowStickerPreview(h,cell),300);
+}
+function kcMoveStickerHold(point){
+  const h=kcHold;if(!h)return;
+  const {clientX:x,clientY:y}=point;
+  if(!h.layer){
+    if(Math.hypot(x-h.x,y-h.y)>9)kcCancelStickerHold();
+    return;
+  }
+  const cell=document.elementFromPoint(x,y)?.closest('.sticker-cell');
+  if(cell&&cell!==h.cell&&kcCellValues.has(cell)&&cell.closest('.sticker-grid')===h.grid)kcShowStickerPreview(h,cell);
+}
+function kcTouchSticker(e){
+  if(e.type==='touchstart'){
+    if(e.touches.length!==1)return kcCancelStickerHold();
+    const t=e.touches[0];kcBeginStickerHold(e.currentTarget,t,'touch',t.identifier);
+    return;
+  }
+  if(kcHold?.kind!=='touch')return;
+  if(e.type==='touchcancel')return kcCancelStickerHold();
+  if(kcHold.layer&&e.cancelable)e.preventDefault();
+  if(e.type==='touchend')return kcEndStickerPreview();
+  const t=e.touches[0];
+  if(e.touches.length!==1||t.identifier!==kcHold.id)return kcCancelStickerHold();
+  kcMoveStickerHold(t);
+}
+function kcPreviewCell(cell,v){
+  kcCellValues.set(cell,v);
+  cell.tabIndex=0;
+  cell.oncontextmenu=cell.ondragstart=e=>e.preventDefault();
+  cell.addEventListener('touchstart',kcTouchSticker,{passive:true});
+  // Не даём браузеру захватить прокрутку после появления предпросмотра.
+  cell.addEventListener('touchmove',kcTouchSticker,{passive:false});
+  cell.addEventListener('touchend',kcTouchSticker,{passive:false});
+  cell.addEventListener('touchcancel',kcTouchSticker,{passive:true});
+}
+function kcInitStickerPreview(){
+  const current=e=>kcHold?.kind==='pointer'&&kcHold.id===e.pointerId;
+  document.addEventListener('pointerdown',e=>{
+    if(e.isPrimary===false&&e.pointerType==='touch'&&kcHold){kcCancelStickerHold();return;}
+    kcCancelStickerHold();kcIgnoreClickUntil=0;
+    const cell=e.target.closest?.('.sticker-cell');
+    if(e.button===0&&cell&&kcCellValues.has(cell))kcBeginStickerHold(cell,e,'pointer',e.pointerId);
+  },true);
+  document.addEventListener('pointermove',e=>{if(current(e))kcMoveStickerHold(e);},true);
+  document.addEventListener('pointerup',e=>{if(current(e))kcEndStickerPreview();},true);
+  document.addEventListener('pointercancel',e=>{if(current(e))kcCancelStickerHold();},true);
+  // Браузер может прислать click после удержания. Следующее нажатие снимает блокировку.
+  document.addEventListener('click',e=>{
+    if((kcHold?.layer||performance.now()<kcIgnoreClickUntil)&&e.target.closest?.('.sticker-grid')){
+      e.preventDefault();e.stopImmediatePropagation();
+    }
+  },true);
+  document.addEventListener('keydown',e=>{
+    if(kcHold&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();kcCancelStickerHold();return;}
+    const cell=e.target.closest?.('.sticker-cell');if(!cell||!kcCellValues.has(cell))return;
+    kcIgnoreClickUntil=0;
+    if(e.key!==' ')return;
+    e.preventDefault();e.stopImmediatePropagation();
+    if(!e.repeat){kcBeginStickerHold(cell,e,'key',0);if(kcHold){clearTimeout(kcHold.timer);kcShowStickerPreview(kcHold,cell);}}
+  },true);
+  document.addEventListener('keyup',e=>{if(kcHold?.kind==='key'&&e.key===' ')kcEndStickerPreview();},true);
+  document.addEventListener('focusout',e=>{
+    if(kcHold?.kind==='key'&&e.target===kcHold.cell)kcCancelStickerHold();
+  });
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)kcCancelStickerHold();});
+  window.addEventListener('blur',kcCancelStickerHold);
+  window.addEventListener('pagehide',kcCancelStickerHold);
+  window.addEventListener('resize',kcCancelStickerHold);
+}
+
 function kcSticker(el,v){
+  if(el.classList.contains('sticker-cell'))kcPreviewCell(el,v);
   if(kcPicture(v)){
     const img=kcEl('img','sticker-fallback-img kSticker');img.src=v;img.alt='Стикер';img.loading='lazy';el.append(img);
   }else if(typeof renderStickerVisual==='function')renderStickerVisual(el,v);else el.textContent=v;
@@ -15725,7 +15908,9 @@ async function kcOpenSet(pid,m){
     const selected=src?.slot??set.stickers.indexOf(m.sticker);
     for(const [i,pic] of set.stickers.entries()){
       const cell=kcEl('div','sticker-cell');
-      kcSticker(cell,pic);if(i===selected)cell.classList.add('active');
+      kcSticker(cell,pic);
+      cell.setAttribute('aria-label','Предпросмотр стикера '+(i+1));
+      if(i===selected)cell.classList.add('active');
       grid.append(cell);
     }
     wrap.append(grid);box.append(detail,wrap);
@@ -15861,6 +16046,7 @@ function kcReceiveStatus(from,env){
   if(!Number.isFinite(env.ts)||env.ts<=(prev?.ts||0)||typeof env.text!=='string')return;
   lsSet('k7.status.'+from,{text:env.text.slice(0,64),ts:env.ts,until:Math.min(Number(env.until)||0,Date.now()+86400000*7)});
   renderChatList();if(activePid===from)updateBar();
+  if($('userProfileModal')?.dataset.peer===from)kcProfileLive();
 }
 function kcStatus(){
   return kcPage('Мой статус',async p=>{
@@ -15998,6 +16184,10 @@ function kcCalls(){
 }
 
 function kcInit(){
+  if(typeof ResizeObserver!=='undefined')new ResizeObserver(kcFitPresence).observe($('peerStatus'));
+  else window.addEventListener('resize',kcFitPresence);
+  document.fonts?.ready.then(kcFitPresence);
+  kcInitStickerPreview();
   K.wallToken=0;
   $('kCompose').onclick=kcCompose;
   $('kCompose').onmousedown=e=>e.preventDefault();
@@ -16036,7 +16226,7 @@ function kcInit(){
     K.packs=packs||[];K.scheduled=jobs||[];K.status=status||{};K.ready=true;
     kcArm();await kcSyncStatus();renderChatList();
   }).catch(storageWarning);
-  setInterval(()=>{if(!document.hidden){kcStatusTitle();if(currentScreen==='scr-home')renderChatList();else if(activePid&&kcPeerStatus(activePid)===''&&lsGet('k7.status.'+activePid,null))updateBar();}},60000);
+  setInterval(()=>{if(!document.hidden){kcStatusTitle();if($('userProfileModal')?.classList.contains('open'))kcProfileLive();if(currentScreen==='scr-home')renderChatList();else if(activePid&&kcPeerStatus(activePid)===''&&lsGet('k7.status.'+activePid,null))updateBar();}},60000);
 }
 kcInit();
 

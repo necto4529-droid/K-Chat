@@ -1528,12 +1528,7 @@ html.median-android #scr-chat>.chat-header{
     .sticker-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:32px 20px;color:var(--muted);font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:12px;text-align:center;flex:1}
     .sticker-empty-icon{font-size:36px;opacity:.4}
     /* Стикер в сообщении */
-    .sticker-bubble-wrap{font-size:72px;line-height:1.1;text-align:center;cursor:default;user-select:none;padding:4px}
-    .sticker-bubble-wrap .sticker-fallback-img{width:72px;height:72px;object-fit:contain;pointer-events:none;vertical-align:middle}
-    .sticker-meta-row{display:flex;justify-content:flex-end;margin-top:2px}
-    .sticker-meta-inner{background:rgba(0,0,0,.42);border-radius:10px;padding:2px 7px;display:flex;align-items:center;gap:3px}
-    .sticker-meta-inner .msg-time-inline{color:rgba(255,255,255,.78)!important}
-    .sticker-meta-inner .msg-ticks{color:rgba(255,255,255,.78)!important}
+
     .chat-input-bar.sticker-mode .attach-btn,.chat-input-bar.sticker-mode .msg-input-wrap,.chat-input-bar.sticker-mode .mic-btn,.chat-input-bar.sticker-mode #sendBtn{opacity:0;pointer-events:none;transition:opacity .2s}
     /* Недавние стикеры */
     .sticker-recents-divider{font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:9px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;color:rgba(255,255,255,.3);padding:6px 6px 3px;grid-column:1/-1}
@@ -2521,7 +2516,7 @@ body:has(#mediaViewer) .toast{z-index:16000}
 #kPanel .autodel-opt-label{font-family:inherit}
 #kPanel .autodel-opt-icon code{font-size:inherit}
 .sticker-pack-tab .kSticker,.sticker-pack-tab svg{width:70%;height:70%;object-fit:contain}
-.sticker-bubble-wrap img.kSticker{width:144px;height:144px;object-fit:contain}
+
 #callScreen{box-sizing:border-box}
 #callScreen .kMin{position:absolute;top:calc(10px + var(--safe-t,0px));left:12px;flex:none}
 .kMin svg{width:20px;height:20px}
@@ -2584,3 +2579,58 @@ body:has(#mediaViewer) .toast{z-index:16000}
 }
 
 #stickerPackName{overflow-wrap:anywhere}
+
+/* Шапка с живым статусом. 18 + 14 + 14 = высота аватара. */
+#peerLiveStatus[hidden]{display:none}
+#peerLiveStatus{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.chat-peer-info.has-live{display:flex;flex-direction:column;justify-content:center}
+.chat-peer-info.has-live #peerName{font-size:15px;line-height:18px}
+.chat-peer-info.has-live #peerLiveStatus,.chat-peer-info.has-live #peerStatus{font-size:12px;line-height:14px;margin:0}
+#peerStatus .peer-presence-label{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+@media(max-width:375px){
+  #scr-chat .chat-header{padding-inline:10px;gap:7px}
+  #scr-chat .chat-header .hdr-btn{margin-left:0}
+}
+
+/* Стикер не наследует заливку, тени и внутренние отступы текстового сообщения. */
+#messagesArea .msg-row .bubble.sticker-message{
+  background:none!important;box-shadow:none!important;border:none;border-radius:0;padding:0;overflow:visible;
+  width:fit-content;max-width:100%;
+}
+.sticker-message .sticker-bubble-wrap{
+  display:flex;align-items:center;justify-content:center;position:relative;
+  width:112px;height:112px;font-size:80px;line-height:1;user-select:none;max-width:100%;
+}
+.sent .sticker-message .sticker-bubble-wrap{margin-left:auto}
+.sticker-message .sticker-bubble-wrap.sticker-picture{width:144px;height:144px}
+.sticker-message .kc-sticker-art{display:flex;align-items:center;justify-content:center;width:100%;height:100%;line-height:1}
+.sticker-message .kc-sticker-art img,.sticker-message .kc-sticker-art canvas{
+  width:100%;height:100%;object-fit:contain;pointer-events:none
+}
+.sticker-message .sticker-bubble-wrap img.kSticker{object-fit:cover}
+.sticker-message .media-meta-overlay{
+  background:rgba(0,0,0,.55);right:8px;bottom:8px;float:none;margin:0;align-items:center;line-height:1;
+  white-space:nowrap;pointer-events:none
+}
+.sticker-message .media-meta-overlay .msg-ticks{display:inline-flex;align-items:center}
+.sticker-message .media-meta-overlay .msg-time-inline{color:rgba(255,255,255,.95)}
+.sticker-message .media-meta-overlay .msg-ticks.kError{color:var(--err)}
+.sticker-message .forwarded-label,.sticker-message .reply-preview-inline,.sticker-message .grp-sender{max-width:144px;overflow-wrap:anywhere}
+@supports not (inset:0){
+  .sticker-message .media-meta-overlay .msg-ticks{margin-left:3px}
+}
+
+/* Предпросмотр поверх той же сетки. Попадание пальца определяет сама сетка. */
+#kcStickerPeek{
+  position:fixed;z-index:1000;pointer-events:none;backdrop-filter:none;-webkit-backdrop-filter:none;
+}
+#kcStickerPeek .kc-peek-stage{
+  position:absolute;left:50%;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;
+  width:var(--peek-size);height:var(--peek-size);font-size:calc(var(--peek-size)*.8);line-height:1;
+}
+#kcStickerPeek .kc-peek-stage img,#kcStickerPeek .kc-peek-stage canvas{width:100%;height:100%;object-fit:contain}
+#kcStickerPeek .kc-peek-stage img.kSticker{border-radius:6.25%}
+.sticker-grid .sticker-cell.kc-peek-active{background:var(--g-20);transform:scale(.88)}
+.sticker-cell{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.sticker-cell img{-webkit-user-drag:none;pointer-events:none}
+#kPanel .kc-set .sticker-cell{cursor:zoom-in}
