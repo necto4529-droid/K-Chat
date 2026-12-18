@@ -2673,3 +2673,22 @@ body:has(#mediaViewer) .toast{z-index:16000}
   #kPanel .kc-wall-crop{padding-block:12px calc(12px + var(--safe-b,0px))}
   #kPanel .kc-wall-crop .kc-frame{width:min(100%,calc(max(110px,90vh - 220px - var(--safe-b,0px)) * var(--wall-ratio)))}
 }
+
+/* Архив использует шапку и строки списка чатов. */
+#homeBody{overscroll-behavior-y:contain;overflow-x:hidden;overflow-anchor:none}
+#archiveHint{height:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:var(--g);font-size:13px;font-weight:600}
+#archiveEntry[hidden],#archiveEntry [hidden],#archiveBack[hidden],#archiveSettings[hidden],
+#scr-home.in-archive #homeConnDot,#scr-home.in-archive #netTypeBadge,#scr-home.in-archive #fabWrap,#scr-home.in-archive .home-header-actions>:not(#archiveSettings){display:none!important}
+#archiveBack{font-size:32px;line-height:1;margin-right:8px}
+#archiveEntry .chat-avatar{background:var(--g-20);color:var(--g)}
+#archiveEntry .chat-avatar svg{width:26px;height:26px}
+#homeBody .chat-item{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#homeBody .chat-item[data-swipe]{overflow:visible}
+.chat-item[data-swipe]::after{content:attr(data-swipe);position:absolute;left:100%;top:0;bottom:0;width:96px;display:flex;align-items:center;justify-content:center;color:var(--g);background:var(--g-20);font-size:14px;font-weight:600}
+.chat-item.archive-ready[data-swipe]::after{background:var(--g);color:var(--bg)}
+#kPanel.kc-avatar-layer{z-index:10002}
+#kPanel.kc-avatar-layer .kc-frame{border-radius:50%;box-shadow:0 0 0 2px var(--g-35)}
+@supports not (aspect-ratio:1){
+  #homeBody .chat-item>*+*{margin-left:14px}
+  .ctx-menu .ctx-item>span+span{margin-left:10px}
+}
