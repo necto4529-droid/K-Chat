@@ -1511,12 +1511,12 @@ html.median-android #scr-chat>.chat-header{
     .sticker-pack-name{font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:9px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;color:var(--g);opacity:.65;padding:5px 14px 3px;flex-shrink:0;display:flex;align-items:center;gap:6px}
     .sticker-pack-name-count{opacity:.45;font-weight:400}
     /* Грид стикеров */
-    .sticker-grid-wrap{flex:1;overflow-y:auto;padding:4px 8px 12px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.08) transparent}
+    .sticker-grid-wrap{flex:1;overflow-y:auto;padding:4px 2px 12px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.08) transparent}
     .sticker-grid-wrap::-webkit-scrollbar{width:3px}
     .sticker-grid-wrap::-webkit-scrollbar-thumb{background:rgba(255,255,255,.1);border-radius:2px}
-    .sticker-grid{display:grid;grid-template-columns:repeat(6,1fr);grid-auto-rows:1fr;gap:3px}
-    .sticker-cell{aspect-ratio:1;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:38px;line-height:1;transition:background .1s,transform .12s;background:transparent;position:relative;overflow:hidden;white-space:nowrap;contain:layout}
-    .sticker-cell .sticker-fallback-img{width:70%;height:70%;object-fit:contain;pointer-events:none}
+    .sticker-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px 0}
+    .sticker-cell{width:100%;min-width:0;aspect-ratio:1;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:38px;line-height:1;transition:background .1s,transform .12s;background:transparent;position:relative;overflow:hidden;white-space:nowrap;contain:layout}
+    .sticker-cell .sticker-fallback-img{position:absolute;left:7%;top:7%;width:86%;height:86%;object-fit:contain;pointer-events:none}
     .sticker-cell:hover{background:rgba(255,255,255,.08);transform:scale(1.12)}
     .sticker-cell:active{transform:scale(.88);background:var(--g-12)}
     .sticker-cell[title]:hover::after{content:attr(title);position:absolute;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%);background:rgba(8,8,20,.97);border:1px solid var(--g-20);color:rgba(255,255,255,.75);font-size:10px;font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;padding:3px 8px;border-radius:8px;white-space:nowrap;pointer-events:none;z-index:100;max-width:140px;overflow:hidden;text-overflow:ellipsis;backdrop-filter:blur(8px)}
@@ -2271,7 +2271,7 @@ body::before,.bg-orb,.bg-orb-1,.bg-orb-2{display:none!important}
 #mediaViewer.clean .mv-nav{opacity:0;visibility:hidden;pointer-events:none}
 body.power-save #mediaViewer,body.power-save .mv-slide.anim,body.power-save .mv-top,body.power-save .mv-caption,body.power-save .mv-nav{transition-duration:.01s}
 
-.page .up-sheet .pm-card{margin:14px 0 0;padding:10px 14px!important;border:1px solid var(--border)!important;border-radius:16px;background:rgba(127,127,127,.08)!important}
+.page .up-sheet .pm-card{margin:0 0 10px;padding:10px 14px!important;border:1px solid var(--border)!important;border-radius:16px;background:rgba(127,127,127,.08)!important}
 .page .up-sheet .pm-card[hidden]{display:none}
 
 /* ── Страницы на весь экран: группа, настройки, мой профиль ── */
@@ -2424,7 +2424,6 @@ body:has(#mediaViewer) .toast{z-index:16000}
 #profileModal #profileSaveBtn{margin-top:18px}
 /* страницы, открываемые поверх профиля пользователя (z-index 10000) */
 #profileModal,#pmEditorModal,#pmListModal{z-index:10001}
-.up-sheet .pm-card{margin-bottom:10px!important}
 
 /* ═══ Безопасность ═══ */
 #vaultLock{position:fixed;inset:0;z-index:2147483000;background:var(--bg,#0b0f14);display:flex;align-items:center;justify-content:center;padding:24px;overflow:auto}
@@ -2469,7 +2468,8 @@ body:has(#mediaViewer) .toast{z-index:16000}
 #secPinRow,#secAutoLockRow,#secVerify,#secLockNow{cursor:pointer}
 /* Кнопка «Закрыть» всегда внизу страницы настроек */
 #settingsModal .settings-footer{position:sticky;bottom:0;z-index:5;padding:14px 14px calc(36px + var(--safe-b));background:linear-gradient(to top,var(--bg) 72%,transparent)}
-#settingsModal .settings-footer .btn{margin:0;border-radius:12px;font-size:14px;padding:13px;width:100%}
+#settingsModal .kc-call-more{padding:14px 14px 0}
+#settingsModal .kc-call-more .btn,#settingsModal .settings-footer .btn{margin:0;border-radius:12px;font-size:14px;padding:13px;width:100%}
 #settingsModal .settings-sheet{display:flex;flex-direction:column;padding-bottom:0!important}
 #settingsModal .settings-sheet>*{flex-shrink:0}
 #settingsModal .settings-footer{margin-top:auto}
@@ -2486,7 +2486,7 @@ body:has(#mediaViewer) .toast{z-index:16000}
 #kcPage .wall-preview{padding:14px}
 #kcPage .wall-preview .msg-row{animation:none;opacity:1;transform:none}
 .wall-preview,#messagesArea{background-position:center;background-size:cover}
-#kcPage .sticker-grid-wrap{padding:12px}
+#kcPage .sticker-grid-wrap{padding:8px 4px}
 #kcPage .sticker-pack-tab{margin:0}
 #kcPage .settings-accent-grid.emoji-options{grid-template-columns:repeat(4,1fr)}
 #settingsModal.page.open.has-subpage{z-index:300}
@@ -2559,14 +2559,12 @@ body:has(#mediaViewer) .toast{z-index:16000}
 #callScreen.kMini.peer-muted .chat-header-avatar{display:none}
 #callScreen.kMini.peer-muted .call-mid{padding-left:0}
 #kPanel .kc-set .modal-title{overflow-wrap:anywhere}
-#kPanel .kc-set .sticker-grid-wrap{flex:0 1 auto;max-height:48vh;min-height:74px;padding:4px}
-#kPanel .kc-set .sticker-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+#kPanel .kc-set .sticker-grid-wrap{flex:0 1 auto;max-height:48vh;min-height:74px;padding:4px 0}
 #kPanel .kc-set .sticker-cell{cursor:default}
 #kPanel .kc-set .sticker-cell.active{background:var(--g-12)}
 .sticker-bubble-wrap[role=button]{cursor:pointer;touch-action:manipulation}
 .sticker-bubble-wrap img.kSticker,.sticker-pack-tab img.kSticker,.sticker-cell img.kSticker{object-fit:cover;border-radius:6.25%}
 @supports not (aspect-ratio:1){
-  .sticker-cell .kSticker{position:absolute;left:15%;top:15%}
   .sticker-cell::before{content:'';padding-top:100%}
 }
 @supports not (inset:0){
@@ -2634,3 +2632,21 @@ body:has(#mediaViewer) .toast{z-index:16000}
 .sticker-cell{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .sticker-cell img{-webkit-user-drag:none;pointer-events:none}
 #kPanel .kc-set .sticker-cell{cursor:zoom-in}
+
+/* Пропорции редактора совпадают с видимой областью сообщений. */
+#kPanel .kc-wall-crop .kc-frame{
+  width:min(100%,calc(max(146px,90vh - 278px - var(--safe-b,0px)) * var(--wall-ratio)));
+  border-radius:var(--r-sm);filter:brightness(.67)
+}
+#kPanel .kc-wall-crop .group-modal-hint{text-align:center}
+#kcPage .wall-preview.kc-wall-photo{
+  width:min(calc(100% - 28px),calc(36vh * var(--wall-ratio)));padding:10px;
+  height:min(36vh,calc((min(100vw,600px) - 28px) / var(--wall-ratio)));
+  margin:0 auto;border-radius:16px;display:flex;flex-direction:column;justify-content:space-between
+}
+#kcPage .wall-preview.kc-wall-photo .bubble{max-width:100%}
+#kcPage .wall-preview.kc-wall-photo .msg-row{max-width:100%}
+@media(max-height:540px){
+  #kPanel .kc-wall-crop{padding-block:12px calc(12px + var(--safe-b,0px))}
+  #kPanel .kc-wall-crop .kc-frame{width:min(100%,calc(max(110px,90vh - 220px - var(--safe-b,0px)) * var(--wall-ratio)))}
+}
