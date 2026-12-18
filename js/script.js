@@ -12,7 +12,7 @@
 (function(){
 'use strict';
 
-const K={folder:'',draftPid:'',search:0,opened:'',busy:new Set(),failedStore:false,visibility:0,transition:false,reading:new Set(),packs:[],calls:[],scheduled:[],scheduleBusy:false,views:new Map(),status:{},ready:false};
+const K={folder:'',draftPid:'',search:0,opened:'',busy:new Set(),failedStore:false,visibility:0,transition:false,reading:new Set(),packs:[],hiddenPacks:new Set(),calls:[],scheduled:[],scheduleBusy:false,views:new Map(),status:{},ready:false};
 const opt=(name,def=true)=>lsGet('k7.opt.'+name,def);
 function storageWarning(){if(!K.warnAt||Date.now()-K.warnAt>4000){K.warnAt=Date.now();toast('Запись не удалась. Проверьте свободное место и повторите.','err');}}
 // Адрес сигнального сервера. Для локальной отладки можно открыть
@@ -7739,7 +7739,7 @@ function reRenderReactions(row,reactions,msgId){if(!row)return;const os=row.quer
 
 // ── EDIT ──
 let editId=null;
-async function startEdit(msgId){const msgs=await loadMsgs(activePid);const m=msgs.find(m=>m.id===msgId);if(!m||m.media||m.voice||m.file||m.fileAvailable)return;editId=msgId;$('editBar').classList.add('visible');$('editBarPreview').textContent=m.text;const inp=$('messageInput');inp.value=m.text;inp.focus();inp.style.height='auto';inp.style.height=Math.min(inp.scrollHeight,120)+'px';$('sendBtn').innerHTML='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M20 6 9 17l-5-5" /> </svg>';}
+async function startEdit(msgId){const msgs=await loadMsgs(activePid);const m=msgs.find(m=>m.id===msgId);if(!m||m.sticker||m.media||m.voice||m.file||m.fileAvailable)return;editId=msgId;$('editBar').classList.add('visible');$('editBarPreview').textContent=m.text;const inp=$('messageInput');inp.value=m.text;inp.focus();inp.style.height='auto';inp.style.height=Math.min(inp.scrollHeight,120)+'px';$('sendBtn').innerHTML='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M20 6 9 17l-5-5" /> </svg>';}
 window.cancelEdit=()=>{editId=null;$('editBar').classList.remove('visible');$('messageInput').value='';$('messageInput').style.height='';$('sendBtn').innerHTML='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" /> <path d="M6 12h16" /> </svg>';};
 async function commitEdit(newText){await withChatLock(activePid,async()=>{const msgs=await loadMsgs(activePid);const m=msgs.find(m=>m.id===editId);if(!m)return;m.text=newText;m.edited=true;m.editedTs=Date.now();await saveMsgs(activePid,msgs);});const row=document.querySelector(`.msg-row[data-msgid="${editId}"]`);if(row){const bt=row.querySelector('.bubble-text');if(bt){bt.innerHTML=formatText(newText);if(!bt.querySelector('.msg-edited')){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';bt.appendChild(ed);}}}await updateChat(activePid,{lastMsg:newText,lastMsgTime:Date.now()});if(!(await _groupCtl(activePid,{type:'edit',msgId:editId,newText,ts:Date.now()}))&&activePid!==MY_ID){const key=keyCache[activePid];if(key){const enc=await encData(ENC.encode(JSON.stringify({type:'edit',msgId:editId,newText,ts:Date.now()})),key);wsSend({type:'send-msg',target:activePid,msgId:uid(),payload:payloadToB64(enc),silentPush:true});}}cancelEdit();}
 async function handleInEdit(from,msgId,newText,ts){await withChatLock(from,async()=>{const msgs=await loadMsgs(from);const m=msgs.find(m=>m.id===msgId);if(!m)return;m.text=newText;m.edited=true;m.editedTs=ts||Date.now();await saveMsgs(from,msgs);});if(String(activePid).replace(/^group:/,'')===from){const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);if(row){const bt=row.querySelector('.bubble-text');if(bt){bt.innerHTML=formatText(newText);if(!bt.querySelector('.msg-edited')){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';bt.appendChild(ed);}}}}}
@@ -9901,7 +9901,7 @@ function showCtx(m,anchor,tx,ty){
   if(m.text)add('<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\" /> <path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\" /> </svg>','Копировать',()=>{closeAll();copyToClipboard(m.text).then(()=>toast('Скопировано ✓'));});
   add('<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M21.801 10A10 10 0 1 1 17 3.335\" /> <path d=\"m9 11 3 3L22 4\" /> </svg>','Выбрать',()=>{closeAll();enterSelectionMode(m.id);});
   if(!m.videoNote&&!/^video/.test(m.media?.type||m.file?.type||''))add('<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /> </svg>','Переслать',()=>{closeAll();openForward(m.id);});
-  if(m.type==='sent'&&!m.media&&!m.voice&&!m.file&&!m.fileAvailable)add('<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> <path d=\"m15 5 4 4\" /> </svg>','Редактировать',()=>{closeAll();startEdit(m.id);});
+  if(m.type==='sent'&&!m.sticker&&!m.media&&!m.voice&&!m.file&&!m.fileAvailable)add('<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> <path d=\"m15 5 4 4\" /> </svg>','Редактировать',()=>{closeAll();startEdit(m.id);});
   if(m.type==='sent'||activePid===MY_ID){const d=document.createElement('div');d.className='ctx-divider';menu.appendChild(d);add('<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> </svg>','Удалить',()=>{closeAll();deleteMsg(m.id);},true);}
   document.body.appendChild(menu);_ctx=menu;
   requestAnimationFrame(()=>{const mw=menu.offsetWidth||180,mh=menu.offsetHeight||130;const vw=window.innerWidth,vh=window.innerHeight;let l=tx,t=ty;if(l+mw>vw-8)l=vw-mw-8;if(t+mh>vh-8)t=vh-mh-8;if(l<8)l=8;if(t<8)t=8;menu.style.left=l+'px';menu.style.top=t+'px';});
@@ -12819,8 +12819,15 @@ function renderStickerGrid(packIdx,query){
     }
     title=`РЕЗУЛЬТАТЫ ПОИСКА <span class="sticker-pack-name-count">${count}</span>`;
   }else{
-    const pack=kcPacks()[packIdx]||kcPacks()[1];
-    if(pack.id==='recent') pack.stickers=kcRecent();
+    const packs=kcPacks(),pack=packs[packIdx]||packs[1];
+    if(!pack){
+      if(nameEl)nameEl.textContent='';
+      const empty=kcEl('div','sticker-empty');
+      const action=kcEl('button','btn btn-ghost','Мои стикерпаки');
+      empty.append(kcBind(action,()=>kcMenu('packs')));gridWrap.insertBefore(empty,grid);
+      return;
+    }
+    if(pack.id==='recent')pack.stickers=kcRecent();
     stickers=pack.stickers;
     title=esc(pack.name.toUpperCase());
     if(K.packs.includes(pack))title+=' · ОТПРАВИТСЯ ВЕСЬ НАБОР';
@@ -15509,9 +15516,16 @@ function kcWallList(){
     for(const c of chats)kcOption(card,kcAvatar(c),c.peerName||c.peerId,'',()=>kcWall(c.peerId));
   });
 }
+// Фон рисуется в пределах области сообщений, без шапки и строки ввода.
+function kcWallRatio(){
+  const area=$('messagesArea');
+  const w=area.clientWidth||$('scr-chat').clientWidth||innerWidth;
+  const h=area.clientHeight||Math.max(1,innerHeight-$('chatInputBar').offsetHeight-$('scr-chat').querySelector('.chat-header').offsetHeight);
+  return w/h;
+}
 function kcWall(pid){
   return kcPage('Обои чата',async p=>{
-    let v=await _metaGet('k7.wall.'+pid),loading=false;
+    let v=await _metaGet('k7.wall.'+pid),loading=false,source=null,frame=null;
     if(!p.isConnected)return;
     const name=(_chatsCache||[]).find(c=>c.peerId===pid)?.peerName||pid;
     const preview=kcSection(p,name);preview.classList.add('wall-preview');
@@ -15522,6 +15536,12 @@ function kcWall(pid){
     const grid=kcEl('div','settings-accent-grid');
     function draw(value){
       v=value;preview.style.backgroundImage=kcWallCss(v);
+      const photo=typeof v==='string'&&v.startsWith('data:image/jpeg;')&&!!preview.style.backgroundImage;
+      preview.classList.toggle('kc-wall-photo',photo);
+      preview.style.setProperty('--wall-ratio',String(kcWallRatio()));
+      edit.hidden=!photo;
+      edit.previousElementSibling.hidden=!photo;
+      if(!photo){source=null;frame=null;}
       [...grid.children].forEach((item,n)=>{
         const active=v==='theme:'+THEMES[n].id;
         item.classList.toggle('active',active);item.firstChild.classList.toggle('active',active);
@@ -15535,15 +15555,26 @@ function kcWall(pid){
       sw.style.background=theme.grad;item.append(sw,kcEl('span','settings-accent-lbl',theme.label));
       grid.append(kcBind(item,()=>draw('theme:'+theme.id)));
     }
-    kcSection(p,'Цвет').append(grid);draw(v);
     const card=kcSection(p);
-    const picker=kcFiles(false,async files=>{
+    kcSection(p,'Цвет').append(grid);
+    async function crop(input,state){
+      if(loading||!p.isConnected)return;
       loading=true;
-      try{const img=await kcResize(files[0],1600,false);if(p.isConnected)draw(img);}finally{loading=false;}
-    });
+      try{
+        const result=await kcCrop(input,p,0,1,{state});
+        if(result&&p.isConnected){
+          // До применения можно уточнить кадр по исходному фото без повторного сжатия.
+          source=input;frame=result.state;draw(result.jpeg);
+          const sheet=p.closest('.settings-sheet');if(sheet)sheet.scrollTop=0;
+        }
+      }finally{loading=false;}
+    }
+    const picker=kcFiles(false,files=>crop(files[0],null));
     p.append(picker);
     kcOption(card,'image','Выбрать фото','Обои видны только вам',()=>picker.click());
+    const edit=kcOption(card,'pencil','Изменить кадр','',()=>crop(source||v,frame));
     kcOption(card,'refresh-cw','Вернуть стандартные обои','',()=>draw(null));
+    draw(v);
     kcSaveButton(p,'Применить',async()=>{
       if(loading)return toast('Дождитесь загрузки фото');
       await _metaPut('k7.wall.'+pid,v);
@@ -15553,11 +15584,21 @@ function kcWall(pid){
   });
 }
 const kcFallback=[{id:'recent',name:'Недавние',icon:'◷',stickers:[]},{id:'base',name:'Эмоции',icon:'😊',stickers:['😀','😊','🥰','🥲','🙃','🐸','😎','💚','👏','🤝','🤗','✨']}];
-function kcRecent(){return typeof getRecentStickers==='function'?getRecentStickers():[];}
+// Оригинальный каталог нужен для открытия сообщений и повторного добавления наборов.
+function kcCatalog(){return typeof STICKER_PACKS!=='undefined'?STICKER_PACKS:kcFallback;}
+function kcVisibleBuiltins(){
+  return kcCatalog().filter(p=>p.id==='recent'||!K.hiddenPacks.has(p.id));
+}
+function kcAvailableStickers(items){
+  if(!K.hiddenPacks.size)return items;
+  const visible=new Set(kcVisibleBuiltins().filter(p=>p.id!=='recent').flatMap(p=>p.stickers));
+  return items.filter(v=>visible.has(v));
+}
+function kcRecent(){return kcAvailableStickers(typeof getRecentStickers==='function'?getRecentStickers():[]);}
 function kcRecentAdd(v){if(!kcPicture(v)&&typeof addRecentSticker==='function')addRecentSticker(v);}
-function kcPacks(){return [...(typeof STICKER_PACKS!=='undefined'?STICKER_PACKS:kcFallback),...K.packs];}
+function kcPacks(){return [...kcVisibleBuiltins(),...K.packs];}
 function kcStickerSearch(q){
-  const base=typeof searchStickers==='function'?searchStickers(q):[];
+  const base=typeof searchStickers==='function'?kcAvailableStickers(searchStickers(q)):[];
   return base.concat(K.packs.filter(p=>p.name.toLowerCase().includes(q)).flatMap(p=>p.stickers));
 }
 // Один жест для панели отправки, поиска, просмотра набора и его редактора.
@@ -15707,40 +15748,66 @@ async function kcLoadPhoto(src){
   if(!img.naturalWidth||!img.naturalHeight)throw Error('image size');
   return img;
 }
-async function kcCrop(file,editor,index,count){
-  if(!file||!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)||file.size>20*1024*1024)throw Error('photo');
-  const url=URL.createObjectURL(file);
+async function kcCrop(file,editor,index,count,wall=null){
+  const existing=wall&&typeof file==='string'&&file.startsWith('data:image/jpeg;base64,');
+  if(!existing&&(!file||!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)||file.size>20*1024*1024))throw Error('photo');
+  const url=existing?file:URL.createObjectURL(file);
   try{
     const img=await kcLoadPhoto(url);
-    if(!editor.isConnected)return null;
-    // Один декодированный кадр, в том числе для GIF. При сохранении не меняется момент анимации.
+    if(!editor.isConnected||!$('settingsModal')?.classList.contains('open'))return null;
+    // Берём один кадр даже у GIF. Изменение масштаба не меняет момент анимации.
     const photo=kcEl('canvas'),s=Math.min(1,3072/Math.max(img.naturalWidth,img.naturalHeight));
     photo.width=Math.max(1,Math.round(img.naturalWidth*s));photo.height=Math.max(1,Math.round(img.naturalHeight*s));
     photo.getContext('2d').drawImage(img,0,0,photo.width,photo.height);
     return await new Promise(resolve=>{
-      const panel=kcLayer(count>1?'Кадрирование · '+(index+1)+' из '+count:'Кадрирование',true);
-      const layer=$('kPanel');layer.onDismiss=()=>resolve(null);
+      const title=wall?'Обои чата':count>1?'Кадрирование · '+(index+1)+' из '+count:'Кадрирование';
+      const panel=kcLayer(title,true),layer=$('kPanel');
       panel.classList.add('kc-crop');
-      const image=kcEl('canvas','kc-frame'),n=KC_SIDE,ctx=image.getContext('2d');
-      image.width=image.height=n;image.tabIndex=0;
-      image.setAttribute('aria-label','Кадр стикера. Перемещайте фото пальцем или стрелками.');
+      if(wall)panel.classList.add('kc-wall-crop');
+      const image=kcEl('canvas','kc-frame');
+      image.tabIndex=0;
+      image.setAttribute('aria-label',(wall?'Кадр обоев':'Кадр стикера')+'. Перемещайте фото пальцем или стрелками.');
       const slider=kcInput('range','','Масштаб');
       slider.className='pm-seek';slider.min=1;slider.max=5;slider.step=.01;slider.value=1;
       const tools=kcEl('div','gl-row'),zoom=kcEl('div','pm-times');
       const value=kcEl('span');
       zoom.append(kcEl('span','','Масштаб'),slider,value);
-      let angle=0,z=1,x=0,y=0;
-      const cover=n/Math.min(photo.width,photo.height);
-      const clamp=(a,b)=>Math.max(-b,Math.min(b,a));
+      const points=new Map(),clamp=(a,b)=>Math.max(-b,Math.min(b,a));
+      let angle=wall?.state?.angle||0,z=wall?.state?.z||1,x=0,y=0;
+      // Фокус хранится относительно размеров фотографии, а не размера окна.
+      function cover(){
+        const w=angle%2?photo.height:photo.width,h=angle%2?photo.width:photo.height;
+        return Math.max(image.width/w,image.height/h)*z;
+      }
+      function frame(state){
+        const ratio=wall?kcWallRatio():1,side=wall?720:KC_SIDE;
+        const w=Math.max(1,Math.round(side*Math.min(1,ratio))),h=Math.max(1,Math.round(side/Math.max(1,ratio)));
+        if(wall)image.style.setProperty('--wall-ratio',String(w/h));
+        image.width=w;image.height=h;points.clear();
+        x=(state?.x||0)*cover();y=(state?.y||0)*cover();paint();
+      }
+      function focus(){return {angle,z,x:x/cover(),y:y/cover()};}
+      function render(canvas){
+        const w=canvas.width,h=canvas.height;
+        const scale=cover()*Math.max(w/image.width,h/image.height);
+        const ctx=canvas.getContext('2d');
+        ctx.clearRect(0,0,w,h);ctx.save();
+        ctx.translate(w/2+x*w/image.width,h/2+y*h/image.height);ctx.rotate(angle*Math.PI/2);
+        const pw=photo.width*scale,ph=photo.height*scale;
+        if(canvas!==image)ctx.imageSmoothingQuality='high';
+        ctx.drawImage(photo,-pw/2,-ph/2,pw,ph);ctx.restore();
+      }
       function paint(){
-        const w=photo.width*cover*z,h=photo.height*cover*z;
-        x=clamp(x,Math.max(0,((angle%2?h:w)-n)/2));y=clamp(y,Math.max(0,((angle%2?w:h)-n)/2));
-        ctx.clearRect(0,0,n,n);ctx.save();ctx.translate(n/2+x,n/2+y);
-        ctx.rotate(angle*Math.PI/2);ctx.drawImage(photo,-w/2,-h/2,w,h);ctx.restore();
+        const w=photo.width*cover(),h=photo.height*cover();
+        x=clamp(x,Math.max(0,((angle%2?h:w)-image.width)/2));
+        y=clamp(y,Math.max(0,((angle%2?w:h)-image.height)/2));
+        render(image);
         slider.value=String(z);value.textContent=Math.round(z*100)+'%';
       }
-      const points=new Map();
-      const at=e=>{const r=image.getBoundingClientRect();return [(e.clientX-r.left)*n/r.width-n/2,(e.clientY-r.top)*n/r.height-n/2];};
+      function at(e){
+        const r=image.getBoundingClientRect();
+        return [((e.clientX-r.left)/r.width-.5)*image.width,((e.clientY-r.top)/r.height-.5)*image.height];
+      }
       const center=()=>{
         const [a,b]=[...points.values()];
         return b?[(a[0]+b[0])/2,(a[1]+b[1])/2,Math.max(1,Math.hypot(b[0]-a[0],b[1]-a[1]))]:[a[0],a[1],1];
@@ -15767,16 +15834,39 @@ async function kcCrop(file,editor,index,count){
       };
       slider.oninput=()=>scale(+slider.value);
       function reset(){angle=x=y=0;z=1;paint();}
-      tools.append(kcButton('Повернуть',()=>{angle=(angle+1)%4;[x,y]=[-y,x];paint();},'btn btn-ghost'),kcButton('Сбросить',reset,'btn btn-ghost'));
-      const finish=result=>{if(layer.isConnected){layer.onDismiss=null;kcDismiss();}resolve(result);};
+      function rotate(){
+        const before=cover();angle=(angle+1)%4;
+        const k=cover()/before;[x,y]=[-y*k,x*k];paint();
+      }
+      tools.append(kcButton('Повернуть',rotate,'btn btn-ghost'),kcButton('Сбросить',reset,'btn btn-ghost'));
+      let result=null;
+      const resize=()=>{if(layer.isConnected)frame(focus());};
+      layer.onDismiss=()=>{
+        window.removeEventListener('resize',resize);
+        points.clear();resolve(result);
+      };
+      const finish=value=>{if(layer.isConnected){result=value;kcDismiss();}};
       const actions=kcEl('div','gl-row');
       actions.append(kcButton('Отмена',()=>finish(null),'btn btn-ghost'));
-      if(index+1<count)actions.append(kcButton('Пропустить',()=>finish(false),'btn btn-ghost'));
-      panel.append(image,kcEl('div','group-modal-hint','Сдвигайте фото одним пальцем, меняйте масштаб двумя.'),zoom,tools,
-        kcButton('Сохранить стикер',()=>finish(kcEncodeSquare(image))),actions);
-      paint();
+      panel.append(image,kcEl('div','group-modal-hint','Сдвигайте фото одним пальцем, меняйте масштаб двумя.'),zoom,tools);
+      if(wall){
+        actions.append(kcButton('Готово',()=>{
+          // Рисуем напрямую из исходного кадра. Тёмная подложка чата в файл не попадает.
+          const out=kcEl('canvas'),k=1600/Math.max(image.width,image.height);
+          out.width=Math.max(1,Math.round(image.width*k));out.height=Math.max(1,Math.round(image.height*k));
+          render(out);
+          const jpeg=out.toDataURL('image/jpeg',.88);
+          if(!jpeg.startsWith('data:image/jpeg;base64,'))throw Error('wallpaper');
+          finish({jpeg,state:focus()});
+        }));
+        window.addEventListener('resize',resize);
+      }else{
+        if(index+1<count)actions.append(kcButton('Пропустить',()=>finish(false),'btn btn-ghost'));
+        panel.append(kcButton('Сохранить стикер',()=>finish(kcEncodeSquare(image))));
+      }
+      panel.append(actions);frame(wall?.state);
     });
-  }finally{URL.revokeObjectURL(url);}
+  }finally{if(!existing)URL.revokeObjectURL(url);}
 }
 // Снимок набора относится к сообщению. Ключ и содержимое вычисляются на этом устройстве.
 // В архиве чата хранится одна зашифрованная копия каждой версии, даже при повторах.
@@ -15827,7 +15917,7 @@ async function kcLocalSet(pack){
   try{return await task;}catch(err){kcSetCache.delete(pack);throw err;}
 }
 function kcBuiltin(sticker,id){
-  const builtins=(typeof STICKER_PACKS!=='undefined'?STICKER_PACKS:kcFallback).filter(p=>p.id!=='recent');
+  const builtins=kcCatalog().filter(p=>p.id!=='recent');
   return builtins.find(p=>p.id===id&&p.stickers.includes(sticker))||builtins.find(p=>p.stickers.includes(sticker));
 }
 async function kcReceiveSet(env,m){
@@ -15859,7 +15949,10 @@ async function kcPackOf(pid,m){
   return {snapshot:{id:m.setHash,data},slot:m.setSlot};
 }
 function kcPackSource(pic,pack){
-  if(!kcPicture(pic))return {builtin:kcBuiltin(pic,pack?.id)};
+  if(!kcPicture(pic)){
+    const available=kcVisibleBuiltins().filter(p=>p.id!=='recent');
+    return {builtin:available.find(p=>p===pack&&p.stickers.includes(pic))||available.find(p=>p.stickers.includes(pic))};
+  }
   const local=pack&&K.packs.includes(pack)&&pack.stickers.includes(pic)?pack:K.packs.find(p=>p.stickers.includes(pic));
   return local?{local,slot:local.stickers.indexOf(pic)}:null;
 }
@@ -15874,8 +15967,12 @@ let kcPackWrites=Promise.resolve();
 function kcWritePacks(change){
   const task=kcPackWrites.then(async()=>{
     const result=await change(K.packs.slice());if(!result)return false;
-    const {next,id}=result;
-    await _metaPut('k7.packs',next);K.packs=next;
+    const {next,id,hidden}=result;
+    if(hidden){
+      await _metaPut('k7.hiddenPacks',[...hidden]);K.hiddenPacks=hidden;
+    }else{
+      await _metaPut('k7.packs',next);K.packs=next;
+    }
     stickerActivePack=id==null?1:Math.max(0,kcPacks().findIndex(x=>x.id===id));
     stickerSearchQuery='';$('stickerSearch').value='';
     renderStickerTabs();renderStickerGrid(stickerActivePack,'');
@@ -15884,6 +15981,12 @@ function kcWritePacks(change){
     return true;
   });
   kcPackWrites=task.catch(()=>{});return task;
+}
+function kcBuiltinChange(pack,remove){
+  if(K.hiddenPacks.has(pack.id)===remove)return;
+  const hidden=new Set(K.hiddenPacks);
+  if(remove)hidden.add(pack.id);else hidden.delete(pack.id);
+  return {hidden,id:remove?null:pack.id};
 }
 async function kcOpenSet(pid,m){
   const box=kcLayer('Стикерпак',true);
@@ -15900,7 +16003,7 @@ async function kcOpenSet(pid,m){
       snap=await kcLocalSet({name:'Отдельный стикер',stickers:[m.sticker]});
     }
     const set=builtin||snap?.data||{name:'Стикер',stickers:[m.sticker]};
-    const exists=builtin||(snap&&await kcInstalled(snap));
+    const exists=builtin?!K.hiddenPacks.has(builtin.id):(snap&&await kcInstalled(snap));
     if(!box.isConnected)return;
     busy.remove();title.textContent=set.name;
     const detail=kcEl('div','group-modal-hint',single?'У этого сообщения нет данных о наборе.':'Стикеров · '+set.stickers.length);
@@ -15914,16 +16017,40 @@ async function kcOpenSet(pid,m){
       grid.append(cell);
     }
     wrap.append(grid);box.append(detail,wrap);
-    if(!exists&&!snap){
+    const done=async text=>{
+      if(!box.isConnected)return;
+      kcDismiss();toast(text);
+      if($('kcPage')?.classList.contains('kc-packs')&&kcStack.length)await kcRenderPage();
+    };
+    if(exists){
+      const remove=kcButton('Удалить',()=>kcConfirm('Удалить стикерпак?',
+        'Набор «'+set.name+'» исчезнет из ваших стикеров. Его можно добавить снова из сообщения.',
+        'Удалить',async()=>{
+          if(!box.isConnected||remove.disabled)return;
+          remove.disabled=true;
+          try{
+            const changed=await kcWritePacks(async next=>{
+              if(!box.isConnected)return;
+              if(builtin)return kcBuiltinChange(builtin,true);
+              // Сверяем сохранённую версию. Новая редакция и одноимённые наборы остаются.
+              const current=await kcInstalled(snap);
+              if(!current||current.id!==exists.id||!box.isConnected)return;
+              return {next:next.filter(p=>p.id!==current.id)};
+            });
+            await done(changed?'Набор удалён':'Список наборов изменился');
+          }finally{remove.disabled=false;}
+        }),'btn btn-ghost sec-danger');
+      box.append(remove,kcButton('Закрыть',kcDismiss,'btn btn-ghost'));
+    }else if(!builtin&&!snap){
       box.append(kcButton('Закрыть',kcDismiss,'btn btn-ghost'));
-    }else if(exists){
-      box.append(kcButton('Уже добавлены',kcDismiss,'btn btn-ghost'));
     }else{
       const add=kcButton(single?'Добавить стикер':'Добавить',async()=>{
         const label=add.textContent;
         add.disabled=true;add.textContent='Добавляем…';
         try{
           const added=await kcWritePacks(async next=>{
+            if(!box.isConnected)return;
+            if(builtin)return kcBuiltinChange(builtin,false);
             if(await kcInstalled(snap))return;
             for(const pic of snap.data.stickers){
               if(!box.isConnected)return;
@@ -15935,7 +16062,7 @@ async function kcOpenSet(pid,m){
             next.push({id,name:snap.data.name,stickers:snap.data.stickers,icon:'✦',square:1});
             return {next,id};
           });
-          if(box.isConnected){kcDismiss();toast(added?'Стикеры добавлены':'Уже добавлены');}
+          await done(added?'Стикеры добавлены':'Набор уже в списке');
         }finally{add.textContent=label;add.disabled=false;}
       });
       box.append(add,kcButton('Закрыть',kcDismiss,'btn btn-ghost'));
@@ -15968,6 +16095,15 @@ function kcLinkSticker(el,pid,m){
 function kcManagePacks(){
   return kcPage('Мои стикерпаки',p=>{
     kcOption(kcSection(p),'sticker','Создать набор','Из изображений на этом устройстве',()=>kcEditPack({id:'local-'+uid(),name:'',stickers:[]})).classList.add('sec-accent');
+    p.classList.add('kc-packs');
+    const hidden=kcCatalog().filter(x=>x.id!=='recent'&&K.hiddenPacks.has(x.id)&&x.stickers.length);
+    if(hidden.length){
+      const section=kcSection(p,'Вернуть встроенные наборы');
+      for(const pack of hidden){
+        const thumb=kcEl('span','sticker-pack-tab');kcSticker(thumb,pack.stickers[0]);
+        kcOption(section,thumb,pack.name,'Открыть и добавить',()=>kcOpenSet(null,{sticker:pack.stickers[0],builtinPack:pack.id}));
+      }
+    }
     if(!K.packs.length)return;
     const card=kcSection(p,'Наборы на устройстве');
     for(const pack of K.packs){
@@ -16177,7 +16313,11 @@ function kcCalls(){
         },kcRowIcon('phone'));
       }
       offset+=30;
-      if(offset<rows.length){const b=kcButton('Показать ещё',()=>{b.remove();show();},'btn btn-ghost');p.append(b);}
+      if(offset<rows.length){
+        const more=kcEl('div','kc-call-more');
+        more.append(kcButton('Показать ещё',()=>{more.remove();show();},'btn btn-ghost'));
+        p.append(more);
+      }
     }
     rows.sort((a,b)=>_messageTimeMs(b.m)-_messageTimeMs(a.m));show();
   });
@@ -16188,6 +16328,10 @@ function kcInit(){
   else window.addEventListener('resize',kcFitPresence);
   document.fonts?.ready.then(kcFitPresence);
   kcInitStickerPreview();
+  window.addEventListener('resize',()=>{
+    const preview=document.querySelector('#kcPage .kc-wall-photo');
+    if(preview)preview.style.setProperty('--wall-ratio',String(kcWallRatio()));
+  });
   K.wallToken=0;
   $('kCompose').onclick=kcCompose;
   $('kCompose').onmousedown=e=>e.preventDefault();
@@ -16222,7 +16366,8 @@ function kcInit(){
   window.addEventListener('online',kcNetwork);navigator.connection?.addEventListener?.('change',kcNetwork);
   _vaultReady.then(async()=>{
     kcTabs();
-    const [packs,jobs,status]=await Promise.all(['k7.packs','k7.schedule','k7.status'].map(_metaGet));
+    const [packs,jobs,status,hidden]=await Promise.all(['k7.packs','k7.schedule','k7.status','k7.hiddenPacks'].map(_metaGet));
+    K.hiddenPacks=new Set(Array.isArray(hidden)?hidden:[]);
     K.packs=packs||[];K.scheduled=jobs||[];K.status=status||{};K.ready=true;
     kcArm();await kcSyncStatus();renderChatList();
   }).catch(storageWarning);
