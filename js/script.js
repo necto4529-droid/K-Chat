@@ -1,14 +1,3 @@
-
-﻿    // ИСПРАВЛЕНИЕ: Инициализация OneSignal через OneSignalDeferred
-    window.OneSignalDeferred = window.OneSignalDeferred || [];
-    OneSignalDeferred.push(async function(OneSignal) {
-      // Инициализируем только если OneSignal загружен и еще не инициализирован
-      if (OneSignal && typeof OneSignal.init === 'function') {
-        try {
-          await OneSignal.init({ appId: "c5b0ecd0-3e67-47a0-823d-771a7c4de3be" });
-        } catch(e) { console.error('[OneSignal] Init error:', e); }
-      }
-    });
 (function(){
 'use strict';
 
@@ -1270,11 +1259,13 @@ async function loadChats(){
   }else{
     _chatsCache=[];
   }
+  if(wsUp)_syncMuted(false);
   return _chatsCache;
 }
 
 async function saveChats(chats){
   _chatsCache=chats;
+  if(opt('muteArchive',false))_syncMuted(false);
   // Пишем в оба хранилища параллельно
   try{ lsSet('bc_chats',chats); }catch(e){}
   try{ await _metaPut(CHATS_META_KEY,chats); }catch(e){
@@ -1931,11 +1922,38 @@ function _wsTakeOver(){
   _wsReplaced = false; _wsTakeAt = Date.now();kcDue();
   ensureWS();
 }
+function kcActiveChat(){
+  if(!activePid||activePid===MY_ID||K.opened!==activePid||K.transition||currentScreen!=='scr-chat'||
+    document.hidden||K.nativePaused||_bioLocked||(CALL&&!CALL.mini))return null;
+  // Панель стикеров и клавиатура оставляют пользователя в диалоге.
+  if(document.querySelector('.modal-overlay.open,.lightbox-overlay.open,#mediaViewer,#kPanel,.vid-lightbox.open'))return null;
+  return activePid.toLowerCase();
+}
 function _sendActiveChatState(){
   if(!wsUp)return;
-  const pid=kcVisible(activePid)?String(activePid).toLowerCase():null;
-  wsSend({type:'active-chat',peerId:pid});
+  const pid=kcActiveChat();
+  if(K.sentPeer===pid&&K.peerSocket===ws)return;
+  K.sentPeer=pid;K.peerSocket=ws;
+  wsSend({type:'active-chat',peerId:pid,ephemeral:true});
   wsAudit('active_chat_sent',{peerId:pid});
+}
+function kcWatchChatCover(){
+  // Реагируем на открытие и закрытие окон без наблюдения за лентой сообщений.
+  const cover='.modal-overlay,.lightbox-overlay,.vid-lightbox,#mediaViewer,#kPanel';
+  const attrs={attributes:true,attributeFilter:['class']};
+  const observer=new MutationObserver(changes=>{
+    let update=false;
+    for(const change of changes){
+      if(change.type==='attributes'){update=true;continue;}
+      for(const el of change.addedNodes)if(el.matches?.(cover)){
+        observer.observe(el,attrs);update=true;
+      }
+      for(const el of change.removedNodes)if(el.matches?.(cover))update=true;
+    }
+    if(update&&activePid&&wsUp)_sendActiveChatState();
+  });
+  for(const el of document.querySelectorAll(cover))observer.observe(el,attrs);
+  observer.observe(document.body,{childList:true});
 }
 // При обычном возврате в приложение WebView может оставить WebSocket формально
 // открытым, хотя сообщения, пришедшие пока приложение было свёрнуто, остались
@@ -2034,7 +2052,10 @@ function ensureWS(){
     updateBar();
     // Аутентификация по секрету устройства (сервер хранит только SHA-256)
     K.privacyRequest='';
-    ws.send(encodeMessage({type:'auth',id:MY_ID,secret:getDeviceSecret(),...kcPrivacyPacket()}));
+    K.sentPeer=null;K.peerSocket=ws;
+    const mutes=kcMutePacket();K.mutePacket=JSON.stringify(mutes);
+    ws.send(encodeMessage({type:'auth',id:MY_ID,secret:getDeviceSecret(),...kcPrivacyPacket(),mutes,
+      background:document.hidden||!!K.nativePaused}));
     wsAudit('auth_sent');
     updateSendBtn();
     if(activePid)wsSend({type:'query-presence',target:activePid});
@@ -3038,7 +3059,7 @@ async function handleFileAvailable(msg){
         _vnToastName=chat?.peerName||senderId;
         await updateChat(senderId,{unread:(chat?.unread||0)+1});
       });
-      toast(`${_vnToastName||senderId}: Видео-кружок`);
+      if(!kcSilentArchive(senderId))toast(`${_vnToastName||senderId}: Видео-кружок`);
     }
     _autoDownloadIncoming(vnMsg,senderId,'videoNote',vnMsg.videoMime);
     return true;
@@ -3061,7 +3082,7 @@ async function handleFileAvailable(msg){
       _faToastName=chat?.peerName||senderId;
       await updateChat(senderId,{unread:(chat?.unread||0)+1});
     });
-    toast(`${_faToastName||senderId}: ${f.name}`);
+    if(!kcSilentArchive(senderId))toast(`${_faToastName||senderId}: ${f.name}`);
   }
   _autoDownloadIncoming(placeholderMsg,senderId,f.voice?'voice':null,f.mime);
   return true;
@@ -3243,12 +3264,11 @@ async function handleFileRef(from,env){
       _frToastName = chat?.peerName || from;
       await updateChat(from, { unread: (chat?.unread || 0) + 1, marked: false });
     });
-    toast(`${_frToastName || from}: ${finfo.name}`);
+    if(!kcSilentArchive(from))toast(`${_frToastName || from}: ${finfo.name}`);
   }
 }
 
 // ── WS ──
-async function registerPushNotifications(){if(!areNotificationsEnabled()||!window.OneSignal)return;try{const granted=await OneSignal.Notifications.requestPermission();if(granted){const pid=await OneSignal.User.getOnesignalId();if(pid)wsSend({type:'register-push',playerId:pid});}}catch(e){}}
 
 async function markDelivered(msgId,peerId,isReadReceipt){
   if(!peerId) return;
@@ -3453,12 +3473,22 @@ async function onWS(msg){
         onNo:()=>{toast('Вход заблокирован. Перезагрузите страницу после проверки.','err');}
       });
       break;
+    case 'muted-error':
+      if(!msg.requestId||msg.requestId===K.muteRequest){
+        K.mutePacket=null;toast('Сервер не сохранил настройки уведомлений','err');
+      }
+      break;
+    case 'muted-saved':
+      if((!msg.requestId||msg.requestId===K.muteRequest)&&msg.archiveCount===undefined&&opt('muteArchive',false))
+        toast('Для заглушения архива обновите сервер K-Chat','warn');
+      break;
     case 'presence-saved':kcPrivacyReceived(msg);break;
     case 'registered':
       kcPrivacyReceived(msg);
       _groupOnRegistered();
       _publishIdentity().catch(()=>{});
-      setTimeout(_syncMuted,700);
+      _sendActiveChatState();
+      setTimeout(()=>_syncMuted(),700);
       setTimeout(()=>{try{_pmSyncOwn();}catch(e){}},1500);
       updateSendBtn();
       // ИСПРАВЛЕНИЕ: немедленно сбрасываем "Переподключение..."/"Соединение..." после успешной регистрации.
@@ -3467,7 +3497,6 @@ async function onWS(msg){
       // Приватность: подписываемся только на статусы своих контактов.
       _sendPresenceSubscriptions();
       if(activePid) wsSend({type:'query-presence',target:activePid});
-      registerPushNotifications().catch(()=>{});
       registerMedianFcmToken().catch(()=>{});
       setTimeout(()=>registerMedianFcmToken().catch(()=>{}),1500);
       setTimeout(()=>registerMedianFcmToken().catch(()=>{}),5000);
@@ -3709,7 +3738,7 @@ async function onWS(msg){
         const _chats = await loadChats();
         const _chat = _chats.find(c => c.peerId === from);
         await updateChat(from, { unread: (_chat?.unread || 0) + 1, lastMsg: 'Зашифровано', lastMsgTime: Date.now() });
-      });toast(`${ct?.name||from}: (зашифровано)`);break;}
+      });if(!kcSilentArchive(from))toast(`${ct?.name||from}: (зашифровано)`);break;}
       try{
         const buf=typeof msg.payload==='string'?base64ToArrayBuffer(msg.payload):new Uint8Array(msg.payload).buffer;
         const pt=DEC.decode(await decData(buf,key));
@@ -3806,7 +3835,7 @@ async function handleEnvelope(from,env){
         await updateChat(from, { unread: (chat?.unread || 0) + 1, marked: false });
       });
       const _chat = (await loadChats()).find(ch => ch.peerId === from);
-      toast((_chat?.peerName || from) + ': Стикер');
+      if(!kcSilentArchive(from))toast((_chat?.peerName || from) + ': Стикер');
     }
     return;
   }
@@ -3905,7 +3934,7 @@ async function handleEnvelope(from,env){
         _toastName = chat?.peerName || from;
         await updateChat(from, { unread: (chat?.unread || 0) + 1, marked: false });
       });
-      toast(`${_toastName || from}: ${lastPreview}`);
+      if(!kcSilentArchive(from))toast(`${_toastName || from}: ${lastPreview}`);
     }
   }else if(env.type==='file-ref'){
     if(from===activePid&&currentScreen==='scr-chat'){stopPeerActivity();updateBar();}
@@ -4096,7 +4125,7 @@ function setOnline(pid, isOnline, isRealEvent, lastSeen, serverNow){
   const modal=$('userProfileModal');
   if(modal?.dataset.peer===pid&&pid!==MY_ID){
     const label=modal.querySelector('.up-hero .gm-sub');
-    if(label){label.textContent=isOnline?'в сети':'не в сети';label.classList.toggle('on',isOnline);}
+    if(label){label.textContent=isOnline?'В сети':'Был(а) недавно';label.classList.toggle('on',isOnline);}
   }
   if(!isOnline){
     if(typeof lastSeen==='number'&&lastSeen>0){
@@ -4288,16 +4317,16 @@ function updateBar(){
     if(lastSeenTs&&lastSeenAllowed){
       setPeerStatus('offline',fmtLastSeen(lastSeenTs));
     }else{
-      setPeerStatus('offline','Не в сети');
+      setPeerStatus('offline','Был(а) недавно');
     }
   }
 }
 function fmtLastSeen(v){
-  if(!v) return 'Не в сети';
+  if(!v) return 'Был(а) недавно';
   let ts=0, offset=0;
   if(typeof v==='object'){ ts=Number(v.ts)||0; offset=Number(v.offset)||0; }
   else { ts=Number(v)||0; }
-  if(!ts) return 'Не в сети';
+  if(!ts) return 'Был(а) недавно';
 
   // Считаем по серверным часам: Date.now() + (serverNow - clientNow).
   const nowMs = Date.now() + offset;
@@ -4477,7 +4506,7 @@ async function registerMedianFcmToken(){
   const fcm=window.median&&window.median.firebaseMessaging;
   const cached=lsGet(FCM_TOKEN_CACHE_KEY,'');
   if(!fcm){
-    if(cached&&wsUp)wsSend({type:'register-fcm',token:cached,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
+    if(cached&&wsUp&&areNotificationsEnabled())wsSend({type:'register-fcm',token:cached,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
     return cached||null;
   }
   const call=(method,args={})=>new Promise(resolve=>{
@@ -4489,7 +4518,7 @@ async function registerMedianFcmToken(){
   try{
     const permission=await call('requestPermission');
     if(permission.granted!==true){
-      if(cached&&wsUp)wsSend({type:'register-fcm',token:cached,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
+      if(cached&&wsUp&&areNotificationsEnabled())wsSend({type:'register-fcm',token:cached,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
       return cached||null;
     }
     let result=await call('register');
@@ -4498,14 +4527,14 @@ async function registerMedianFcmToken(){
     if(!token)token=cached;
     if(!token)return null;
     lsSet(FCM_TOKEN_CACHE_KEY,token);
-    if(wsUp){
+    if(wsUp&&areNotificationsEnabled()){
       wsSend({type:'register-fcm',token,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
       wsAudit('fcm_token_registration_sent',{length:token.length});
     }
     return token;
   }catch(e){
     wsAudit('fcm_token_registration_error',{error:String(e&&e.message||e)});
-    if(cached&&wsUp)wsSend({type:'register-fcm',token:cached,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
+    if(cached&&wsUp&&areNotificationsEnabled())wsSend({type:'register-fcm',token:cached,deviceId:getFcmDeviceId(),platform:'android',app:'median'});
     return cached||null;
   }
   })();
@@ -4731,7 +4760,7 @@ function kcPrivacyLabel(){
   row.querySelector('.settings-tog-desc').textContent=n?'Выбрано · '+n:'Нет исключений';
   $('hiddenSeenNote').textContent=K.privacySupport===false&&n
     ?'Обновите сервер K-Chat. До обновления время захода скрыто для всех, статус в сети виден.'
-    :'Эти люди не увидят, когда вы были в сети и находитесь ли вы онлайн.';
+    :'Выбранные люди не видят время вашего захода. Статус «В сети» виден каждому из них, только пока у вас открыт личный чат с ним.';
 }
 function kcPrivacyInit(){
   const card=$('hiddenSeenCard');
@@ -4784,7 +4813,7 @@ function kcHiddenPage(){
     }
     search.oninput=refresh;
     card.addEventListener('click',()=>queueMicrotask(refresh),true);refresh();
-    p.append(kcEl('div','sec-foot','Скрывать время захода и статус «В сети» от выбранных людей. Снимите отметку, чтобы убрать исключение.'));
+    p.append(kcEl('div','sec-foot','Выбранные люди увидят «В сети», только пока вы в личном чате с ними. Время последнего захода останется скрытым.'));
     kcSaveButton(p,'Сохранить',async()=>{
       if(!p.isConnected)return;
       // В другой вкладке или после подключения исходный список мог измениться.
@@ -5262,7 +5291,7 @@ function openSettingsModal(){
   const notifDesc=document.getElementById('notificationsDesc');
   if(notifSw)notifSw.classList.toggle('on',notifSaved);
   if(notifDesc)notifDesc.textContent=notifSaved
-    ? 'Новые сообщения отображаются даже когда K-Chat закрыт'
+    ? 'Сообщения и звонки через Firebase в приложении для Android'
     : 'Push-уведомления отключены на этом устройстве';
   if(notifRow){
     notifRow.onclick=()=>{
@@ -5272,13 +5301,12 @@ function openSettingsModal(){
       lsSet(NOTIFICATIONS_ENABLED_KEY,nowOn);
       const desc2=document.getElementById('notificationsDesc');
       if(desc2)desc2.textContent=nowOn
-        ? 'Новые сообщения отображаются даже когда K-Chat закрыт'
+        ? 'Сообщения и звонки через Firebase в приложении для Android'
         : 'Push-уведомления отключены на этом устройстве';
       _vib('tick');
       if(nowOn){
         registerMedianFcmToken().catch(()=>{});
-        registerPushNotifications().catch(()=>{});
-        toast('Уведомления включены');
+        toast(IS_MEDIAN?'Уведомления включены':'Push доступны в приложении для Android');
       }else{
         disableMedianFcmToken();
         toast('Уведомления выключены');
@@ -5666,20 +5694,19 @@ const hl=(str,q)=>{if(!q)return str;const re=new RegExp(`(${q.replace(/[.*+?^${}
 async function pinChat(pid){
   const chats=await loadChats();
   const c=chats.find(x=>x.peerId===pid);
-  if(c){
-    c.pinned=true;
-    // pinOrder — время закрепления. Чем больше → тем выше в списке (как в Telegram).
-    c.pinOrder=Date.now();
-    await saveChats(chats);
-  }
-  renderChatList();
+  if(!c||pid===MY_ID||c.pinned)return;
+  c.pinned=true;
+  c.pinOrder=Date.now();
+  await saveChats(chats);
+  await renderChatList();
   toast('Чат закреплён');
 }
 async function unpinChat(pid){
   const chats=await loadChats();
   const c=chats.find(x=>x.peerId===pid);
-  if(c){c.pinned=false;c.pinOrder=0;await saveChats(chats);}
-  renderChatList();
+  if(!c||pid===MY_ID||!c.pinned)return;
+  c.pinned=false;c.pinOrder=0;await saveChats(chats);
+  await renderChatList();
   toast('Чат откреплён');
 }
 
@@ -5790,7 +5817,8 @@ async function showChatCtx(pid,tx,ty){
   add('<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>','Переименовать',()=>{closeAll();renameChat(pid);});
   if(pid!==MY_ID){
     const _mm=isChatMuted(pid);
-    add(_mm?_BELL:_BELL_OFF,_mm?'Включить уведомления':'Выключить уведомления',()=>{closeAll();setChatMuted(pid,!_mm);toast(!_mm?'Уведомления выключены':'Уведомления включены');renderChatList();});
+    if(kcSilentArchive(pid))add(_BELL_OFF,'Уведомления архива',()=>{closeAll();kcArchiveSettings();});
+    else add(_mm?_BELL:_BELL_OFF,_mm?'Включить уведомления':'Выключить уведомления',()=>{closeAll();setChatMuted(pid,!_mm);toast(!_mm?'Уведомления выключены':'Уведомления включены');renderChatList();});
   }
   // Заблокировать / Разблокировать
   if(pid!==MY_ID){
@@ -5890,11 +5918,11 @@ async function renderChatList(){
     const blockBadge=isBlocked?'<span class="chat-pin-badge" style="opacity:.5"><svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M4.929 4.929 19.07 19.071\" /> </svg></span>':'';
     // Если есть реальные непрочитанные — показываем цифру
     // Если только пометка (marked) — показываем пустой кружок
-    const _isMuted=c.peerId!==MY_ID&&isChatMuted(c.peerId);
+    const _isMuted=c.peerId!==MY_ID&&(isChatMuted(c.peerId)||(c.archived&&opt('muteArchive',false)));
     const badge=c.unread>0
       ?'<span class="chat-badge'+(_isMuted?' muted':'')+'">'+c.unread+'</span>'
       :(c.marked?'<span class="chat-badge dot"></span>':'');
-    const muteBadge=(c.peerId!==MY_ID&&isChatMuted(c.peerId))?'<span class="chat-pin-badge chat-mute-badge">'+_BELL_OFF+'</span>':'';
+    const muteBadge=_isMuted?'<span class="chat-pin-badge chat-mute-badge">'+_BELL_OFF+'</span>':'';
     let _hh=0;const _hs=String(c.peerId||c.peerName||'');for(let i=0;i<_hs.length;i++)_hh=(_hh*31+_hs.charCodeAt(i))>>>0;
     item.innerHTML='<div class="chat-avatar '+(c.isGroup?'is-group':'')+'" style="--av:'+(_hh%360)+'">'+avatarMarkup(c.avatar||'👥')+(c.isGroup?'':'<span class="presence-dot'+(on?' online':'')+'"></span>')+'</div>'
       +'<div class="chat-info"><div class="chat-name-row"><span class="chat-name">' +nameHtml+(c.archived&&!K.inArchive?' · Архив':'')+(status?' · '+esc(status):'')+'</span>'+pinBadge+muteBadge+blockBadge+'</div>'
@@ -5969,6 +5997,12 @@ function goScreen(id){
     }
   });
   currentScreen=id;
+  if(id==='scr-chat'&&opt('hideArchive')){
+    // Закрываем и временную строку, и открытый архив после перехода в переписку.
+    K.revealArchive=false;$('archiveEntry').hidden=true;
+    if(K.inArchive)kcArchiveView(false).catch(storageWarning);
+  }
+  if(id!=='scr-chat')_sendActiveChatState();
   _goScreenTimer=setTimeout(()=>{
     _goScreenTimer=null;
     target.classList.remove('is-animating');
@@ -6387,7 +6421,7 @@ async function startCall(){
   try{await _callMic(c);await _callSig(c,'offer',{ts:Date.now(),opus:c.opusLocal});c.offered=true;}catch(e){console.warn('call',e);if(CALL===c){toast('Не удалось позвонить: проверьте доступ к микрофону','err');endCall(true);}}
 }
 async function acceptCall(){
-  const c=CALL;if(!c||c.outgoing||c.accepted)return;c.accepted=true;_callQuiet(c);clearTimeout(c.noAnswer);_callUI('Соединение…');
+  const c=CALL;if(!c||c.outgoing||c.accepted)return;c.accepted=true;kcPauseMusic(c);_callQuiet(c);clearTimeout(c.noAnswer);_callUI('Соединение…');
   try{
     c.actx=new AudioContext({latencyHint:'interactive'});
     c.noAnswer=setTimeout(()=>{if(CALL===c){toast('Не удалось подключиться');endCall(true);}},45000);
@@ -6457,7 +6491,7 @@ async function _onCall(m){
   if(_callDone.has(m.callId)){if(m.kind==='answer'||m.kind==='offer')await _callSig({id:m.callId,peer},'end');return;}
   const d=JSON.parse(DEC.decode(await decData(base64ToArrayBuffer(m.payload),key)));
   if(m.kind==='offer'&&!CALL){
-    const c=CALL={id:m.callId,started:Date.now(),peer,status:'Входящий звонок',peerOpus:!!d.opus};kcPauseMusic(c);_callUI();_callRing(c);
+    const c=CALL={id:m.callId,started:Date.now(),peer,status:'Входящий звонок',peerOpus:!!d.opus};if(!kcSilentArchive(peer))kcPauseMusic(c);_callUI();if(!kcSilentArchive(peer))_callRing(c);
     c.noAnswer=setTimeout(()=>{if(CALL===c)endCall(false);},45000);
     await _callSig(c,'ringing');return;
   }
@@ -7121,6 +7155,7 @@ window.openChatById=async function(pid){
   // анимацию перехода. Раньше экран уезжал, а затем главный поток блокировался
   // на IndexedDB и построении сотен строк — отсюда «зависло-прыгнуло».
   kcRemember();K.transition=true;K.opened='';
+  _sendActiveChatState();
   const token=++_openingToken;
   closeFab();resetMsgSearch();exitSelectionMode();clearMediaPreview();
   activePid=pid;stopPeerActivity();_sendPresenceSubscriptions();
@@ -7138,10 +7173,10 @@ window.openChatById=async function(pid){
       _stopConnDots();
       const _lsTs=lsGet(`bc_last_seen_${pid}`,null);
       const _lsOk=lsGet(`bc_ls_allowed_${pid}`,false);
-      if(_lsTs&&_lsOk){setPeerStatus('offline',fmtLastSeen(_lsTs));}else{setPeerStatus('offline','Не в сети');}
+      if(_lsTs&&_lsOk){setPeerStatus('offline',fmtLastSeen(_lsTs));}else{setPeerStatus('offline','Был(а) недавно');}
     }
   } else {
-    setPeerStatus('offline','Не в сети');$('sendBtn').disabled=true;_startConnDots('Подключение');
+    setPeerStatus('offline','Был(а) недавно');$('sendBtn').disabled=true;_startConnDots('Подключение');
   }
   renderedCount=0;
   const blockBtn=$('blockContactBtn');
@@ -10086,8 +10121,7 @@ window.leaveChat=async()=>{
   // ИСПРАВЛЕНИЕ: перед выходом из чата — отправляем сигнал остановки typing и activity.
   // Собеседник немедленно уберёт "печатает..." (как в Telegram).
   if (activePid && wsUp) {
-    wsSend({type:'active-chat',peerId:null});
-    wsAudit('active_chat_sent',{peerId:null});
+    K.opened='';_sendActiveChatState();
     // Сбрасываем таймер typing перед отправкой stop
     clearTimeout(window._tyd);
     window._tyd = null;
@@ -10222,16 +10256,60 @@ const _BELL='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" 
 const _muteKey=pid=>{pid=String(pid||'');return pid.startsWith('group:')?pid:pid.toLowerCase();};
 const _mutedSet=()=>{let a=lsGet(MUTED_KEY,[]);return new Set(Array.isArray(a)?a:[]);};
 const isChatMuted=pid=>_mutedSet().has(_muteKey(pid));
-function _syncMuted(){if(wsUp)wsSend({type:'set-muted',ids:[..._mutedSet()].slice(0,500)});}
+function kcSilentArchive(pid){
+  return pid!==MY_ID&&opt('muteArchive',false)&&!!_chatsCache?.find(c=>c.peerId===pid)?.archived;
+}
+function kcMutePacket(){
+  const packet={ids:[..._mutedSet()].sort()};
+  if(_chatsCache){
+    packet.archiveMuted=opt('muteArchive',false)
+      ?_chatsCache.filter(c=>c.archived&&c.peerId!==MY_ID).map(c=>_muteKey(c.peerId)).sort():[];
+  }
+  return packet;
+}
+function _syncMuted(force=true){
+  if(!wsUp)return;
+  const packet=kcMutePacket(),key=JSON.stringify(packet);
+  if(!force&&K.mutePacket===key)return;
+  K.mutePacket=key;K.muteRequest=uid();
+  wsSend({type:'set-muted',...packet,requestId:K.muteRequest,ephemeral:true});
+}
+function kcArchiveOptions(p){
+  const keep=kcSection(p,'Новые сообщения');
+  kcSwitch(keep,'muteArchive',kcBellOff(),'Заглушать уведомления',
+    'Чаты останутся в архиве. Уведомления о сообщениях и звонках будут отключены.',()=>{
+      sync();_syncMuted();renderChatList();_updateMuteUI(activePid);
+      if(!wsUp)toast('Настройки push применятся при подключении');
+    },false);
+  const all=kcSwitch(keep,'keepArchived','archive','Оставлять в архиве',
+    'Новые сообщения не вернут чаты в общий список. Уведомления останутся включёнными.',sync,false);
+  const folders=kcSwitch(keep,'keepArchivedFolders','folder','Чаты из папок',
+    'Оставлять в архиве чаты, добавленные в ваши папки',null,false);
+  const help=kcEl('div','pf-note');p.append(help);
+  function sync(){
+    const silent=opt('muteArchive',false);
+    all.hidden=all.previousElementSibling.hidden=silent;
+    folders.hidden=folders.previousElementSibling.hidden=silent||opt('keepArchived',false);
+    help.textContent=silent?'После возврата из архива у каждого чата снова действуют его настройки уведомлений.':
+      'Чаты с отключёнными уведомлениями всегда остаются в архиве.';
+  }
+  sync();
+}
+function kcBellOff(){
+  const icon=kcEl('span','settings-tog-icon');icon.innerHTML=_BELL_OFF;icon.setAttribute('aria-hidden','true');return icon;
+}
+
 function setChatMuted(pid,on){const s=_mutedSet(),k=_muteKey(pid);on?s.add(k):s.delete(k);lsSet(MUTED_KEY,[...s]);_syncMuted();_updateMuteUI(pid);}
 function _updateMuteUI(pid){
   const b=$('muteChatBtn');if(!b||pid!==activePid)return;
   const m=isChatMuted(pid);
   b.style.display=(pid===MY_ID)?'none':'flex';
+  if(kcSilentArchive(pid)){b.innerHTML=_BELL_OFF+'<span>Уведомления архива</span>';return;}
   b.innerHTML=(m?_BELL:_BELL_OFF)+'<span>'+(m?'Включить уведомления':'Выключить уведомления')+'</span>';
 }
 window.toggleMuteChat=function(){
   const pid=activePid;if(!pid||pid===MY_ID)return;
+  if(kcSilentArchive(pid))return kcArchiveSettings();
   const m=!isChatMuted(pid);setChatMuted(pid,m);
   toast(m?'Уведомления этого чата выключены':'Уведомления этого чата включены');
   renderChatList();
@@ -10341,7 +10419,7 @@ document.addEventListener('visibilitychange',()=>{
     _nativePickerOpen=false;
     ensureWS();
     if(IS_MEDIAN)setTimeout(_probeMedianWebSocket,350);
-    if(wsUp) wsSend({type:'presence-show'});
+    if(wsUp){wsSend({type:'presence-show'});K.sentPeer=null;}
     const hd=Date.now()-lastHiddenTime;
     if(wasNativePicker){ignoreNextVisibilityReturn=false;}
     else if(ignoreNextVisibilityReturn){ignoreNextVisibilityReturn=false;}
@@ -13059,7 +13137,7 @@ var _bioTimer    = null;
 // Показать экран блокировки и запустить запрос биометрии
 function bioLock(){
   if(_bioLocked) return;
-  _bioLocked   = true;
+  _bioLocked   = true;_sendActiveChatState();
   _bioUnlocked = false;
   var scr = document.getElementById('bioLockScreen');
   if(scr) scr.classList.add('visible');
@@ -13069,7 +13147,7 @@ function bioLock(){
 
 // Скрыть экран блокировки
 function bioUnlock(){
-  _bioLocked   = false;
+  _bioLocked   = false;_sendActiveChatState();
   _bioUnlocked = true;
   var scr = document.getElementById('bioLockScreen');
   if(scr) scr.classList.remove('visible');
@@ -13156,13 +13234,13 @@ document.addEventListener('visibilitychange', function(){
 
 // Median callback при сворачивании/закрытии приложения (Android)
 window.gonative_app_paused = function(){
-  wsAudit('median_paused');
+  wsAudit('median_paused');K.nativePaused=true;_sendActiveChatState();
   if(_nativePickerOpen){wsAudit('native_media_picker_median_paused');return;}
   if(wsUp) wsSend({type:'presence-hide'});
 };
 // Median callback при возврате в приложение (Android)
 window.gonative_app_resumed = function(){
-  wsAudit('median_resumed');
+  wsAudit('median_resumed');K.nativePaused=false;
   const wasNativePicker=_nativePickerOpen;
   _nativePickerOpen=false;
   ensureWS();
@@ -13170,9 +13248,10 @@ window.gonative_app_resumed = function(){
   if(IS_MEDIAN)setTimeout(_probeMedianWebSocket,350);
   setTimeout(()=>registerMedianFcmToken().catch(()=>{}),800);
   setTimeout(()=>registerMedianFcmToken().catch(()=>{}),4000);
-  if(wsUp) wsSend({type:'presence-show'});
+  if(wsUp){wsSend({type:'presence-show'});K.sentPeer=null;}
   if(activePid && wsUp) wsSend({type:'query-presence', target:activePid});
   if(lsGet('bc_bio_lock', false) && !_bioUnlocked) bioLock();
+  _sendActiveChatState();
 };
 
 // ── Клавиатура ──────────────────────────────────────────────────────────────
@@ -13850,7 +13929,7 @@ function openUserProfile(id){
     ?act('edit',UP_ICO.edit,'Изменить')+act('music',UP_ICO.music,'Музыка')+act('copy',UP_ICO.copy,'Копировать ID')
     :act('write',UP_ICO.write,'Написать')+act('call',UP_ICO.call,'Позвонить')+act('copy',UP_ICO.copy,'Копировать ID');
   m.innerHTML=`<div class="modal up-sheet"><div class="profile-topbar"><button class="back-btn" data-act="close">‹</button><div class="bar-title">${me?'Мой профиль':'Профиль'}</div></div>
-    <div class="up-hero"><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known||me?(p.name||id):id)}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div></div>
+    <div class="up-hero"><div class="up-av">${avatarMarkup(p.avatar||'👤')}</div><div class="up-name">${esc(known||me?(p.name||id):id)}</div><div class="gm-sub${on?' on':''}">${on?'В сети':'Был(а) недавно'}</div></div>
     <div class="up-actions">${actions}</div>
     <div id="pmProfileMusic" class="gm-card pm-card" hidden></div>
     <div class="gm-card up-info"><div class="up-field"><div class="up-about${p.about?'':' empty'}">${p.about?esc(p.about):'Не указано'}</div><span>Описание</span></div><div class="up-field" data-act="copy"><code>@${esc(id)}</code><span>ID · нажмите, чтобы скопировать</span></div>${me?'':'<div class="up-field" data-act="safety" hidden><code>Проверить шифрование</code><span>Код безопасности</span></div>'}</div>${me?'':'<div id="upShared"></div>'}</div>`;
@@ -13910,10 +13989,10 @@ function renderGroupProfile(g){
   const rb=$('groupLinkResetBtn');if(rb)rb.style.display=owner?'block':'none';
   const lb=$('groupLeaveBtn');if(lb)lb.style.display=(isMember&&!owner)?'block':'none';
   const row=id=>{const p=_memberProfile(id),role=_groupRole(g,id),on=id===MY_ID||!!online[id];
-    return `<div class="group-member-row" onclick="if(!event.target.closest('button'))openUserProfile('${esc(id)}')"><div class="gm-av">${avatarMarkup(p.avatar)}</div><div class="member-main"><div class="gm-name">${esc(p.name||id)}${id===MY_ID?' (вы)':''}</div><div class="gm-sub${on?' on':''}">${on?'в сети':'не в сети'}</div></div>${role!=='member'?'<span class="member-owner">админ</span>':''}${canAdmin&&role!=='owner'&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`;};
+    return `<div class="group-member-row" onclick="if(!event.target.closest('button'))openUserProfile('${esc(id)}')"><div class="gm-av">${avatarMarkup(p.avatar)}</div><div class="member-main"><div class="gm-name">${esc(p.name||id)}${id===MY_ID?' (вы)':''}</div><div class="gm-sub${on?' on':''}">${on?'В сети':'Был(а) недавно'}</div></div>${role!=='member'?'<span class="member-owner">админ</span>':''}${canAdmin&&role!=='owner'&&id!==MY_ID?`<button class="group-member-remove" onclick="removeGroupMember('${esc(id)}')">Удалить</button>`:''}</div>`;};
   const all=g.groupMembers||[],on=all.filter(id=>id===MY_ID||online[id]),off=all.filter(id=>!on.includes(id));
   const sec=(t,l)=>l.length?`<div class="gm-card"><div class="section-label">${t} — ${l.length}</div>${l.map(row).join('')}</div>`:'';
-  $('groupMembersList').innerHTML=sec('В сети',on)+sec('Не в сети',off)||'<div class="group-modal-hint">Участников пока нет</div>';
+  $('groupMembersList').innerHTML=sec('В сети',on)+sec('Был(а) недавно',off)||'<div class="group-modal-hint">Участников пока нет</div>';
 }
 // Текст приглашения: подпись + ссылка одним сообщением (как в мессенджерах). Сама ссылка подписи не содержит.
 function _groupInviteText(g,link){return `Приглашение в группу K-Chat «${g.groupName}»:\n${link}`;}
@@ -15405,7 +15484,7 @@ function kcCalendar(){
 // На главном экране используются штатные вкладки и счётчики непрочитанного.
 // Статус архива хранится в той же зашифрованной записи, что и закрепление чата.
 function kcKeepArchived(pid){
-  return isChatMuted(pid)||opt('keepArchived',false)||
+  return opt('muteArchive',false)||isChatMuted(pid)||opt('keepArchived',false)||
     (opt('keepArchivedFolders',false)&&kcFolders().some(f=>f.ids.includes(pid)));
 }
 async function kcArchiveMove(pid,value){
@@ -15419,22 +15498,16 @@ async function kcArchiveMove(pid,value){
 function kcArchiveSettings(){
   return kcPage('Архив',p=>{
     const main=kcSection(p);
-    kcOption(main,'archive','Открыть архив','Посмотреть все чаты в архиве',()=>{
+    kcOption(main,'archive','Открыть архив','Посмотреть все чаты в архиве',async()=>{
       closeSettingsModal();
+      if(activePid)await window.leaveChat();
       if(currentScreen!=='scr-home')goHome();
       return kcArchiveView(true);
     });
     kcSwitch(main,'hideArchive','eye-off','Скрывать архив','Чтобы увидеть архив, потяните список чатов вниз',()=>{
       K.revealArchive=false;renderChatList();
     });
-    const keep=kcSection(p,'Новые сообщения');
-    kcSwitch(keep,'keepArchived','archive','Оставлять в архиве','Чаты с уведомлениями останутся в архиве при новых сообщениях',sync,false);
-    const folders=kcSwitch(keep,'keepArchivedFolders','folder','Чаты из папок','Оставлять в архиве чаты, добавленные в ваши папки',null,false);
-    function sync(){
-      folders.hidden=folders.previousElementSibling.hidden=opt('keepArchived',false);
-    }
-    sync();
-    p.append(kcEl('div','pf-note','Чаты с отключёнными уведомлениями всегда остаются в архиве.'));
+    kcArchiveOptions(p);
   });
 }
 function kcArchiveView(on){
@@ -15493,7 +15566,8 @@ function kcArchiveInit(){
     if(!g.mode){
       if(Math.max(Math.abs(x),Math.abs(y))<=7)return;
       if(g.pull&&y>Math.abs(x)*1.3&&canPull())g.mode='pull';
-      else if(g.swipe&&x>Math.abs(y)*1.5&&g.item.isConnected)g.mode='swipe';
+      else if(g.swipe&&Math.abs(x)>Math.abs(y)*1.5&&g.item.isConnected&&(x>0||g.item!==row))
+        g.mode=x>0?'swipe':'pin';
       else return end(false);
     }
     if(e.cancelable)e.preventDefault();
@@ -15502,10 +15576,13 @@ function kcArchiveInit(){
       hint.textContent=g.ready?'Отпустите, чтобы показать архив':'Потяните для вывода архива';
       hint.style.height=Math.max(0,Math.min(66,y*.68))+'px';
     }else{
-      g.ready=x>=80;
-      g.item.dataset.swipe=g.item===row?'Скрыть':g.item.dataset.archived?'Вернуть':'В архив';
+      const pin=g.mode==='pin',distance=pin?-x:x;
+      g.ready=distance>=80&&distance>Math.abs(y);
+      g.item.dataset.swipe=pin?(g.item.classList.contains('pinned-chat')?'Открепить':'Закрепить'):
+        g.item===row?'Скрыть':g.item.dataset.archived?'Вернуть':'В архив';
+      g.item.classList.toggle('swipe-pin',pin);
       g.item.classList.toggle('archive-ready',g.ready);
-      g.item.style.transform='translateX(-'+Math.max(0,Math.min(96,x))+'px)';
+      g.item.style.transform='translateX('+(pin?1:-1)*Math.max(0,Math.min(96,distance))+'px)';
     }
   }
   function end(apply,e){
@@ -15517,9 +15594,12 @@ function kcArchiveInit(){
       if(apply&&g.ready&&canPull())reveal();
     }else{
       const item=g.item;
-      item.style.transform='';delete item.dataset.swipe;item.classList.remove('archive-ready');
+      item.style.transform='';delete item.dataset.swipe;item.classList.remove('archive-ready','swipe-pin');
       if(!apply||!g.ready||!item.isConnected)return;
-      if(item===row)hide();
+      if(g.mode==='pin'){
+        const toggle=item.classList.contains('pinned-chat')?unpinChat:pinChat;
+        _vib('tick');toggle(item.dataset.chat).catch(storageWarning);
+      }else if(item===row)hide();
       else kcArchiveMove(item.dataset.chat,!item.dataset.archived).catch(storageWarning);
     }
   }
@@ -16815,7 +16895,7 @@ function kcCalls(){
 }
 
 function kcInit(){
-  kcArchiveInit();
+  kcArchiveInit();kcWatchChatCover();
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(kcFitPresence).observe($('peerStatus'));
   else window.addEventListener('resize',kcFitPresence);
   document.fonts?.ready.then(kcFitPresence);
