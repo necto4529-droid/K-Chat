@@ -12,7 +12,7 @@
 (function(){
 'use strict';
 
-const K={folder:'',draftPid:'',search:0,opened:'',busy:new Set(),failedStore:false,visibility:0,transition:false,reading:new Set(),packs:[],hiddenPacks:new Set(),calls:[],scheduled:[],scheduleBusy:false,views:new Map(),status:{},ready:false};
+const K={folder:'',draftPid:'',search:0,opened:'',busy:new Set(),failedStore:false,visibility:0,transition:false,reading:new Set(),packs:[],stars:[],hiddenPacks:new Set(),calls:[],scheduled:[],scheduleBusy:false,views:new Map(),status:{},ready:false};
 const opt=(name,def=true)=>lsGet('k7.opt.'+name,def);
 function storageWarning(){if(!K.warnAt||Date.now()-K.warnAt>4000){K.warnAt=Date.now();toast('Запись не удалась. Проверьте свободное место и повторите.','err');}}
 // Адрес сигнального сервера. Для локальной отладки можно открыть
@@ -5322,6 +5322,7 @@ function _spShow(name){
   if(_spCur==='sec'){try{_secRefresh();}catch(e){}}
 }
 window.settingsBack=()=>{
+  if(kcHold?.layer)return kcPeekBack(kcHold);
   if($('kPanel'))return kcDismiss();
   if(_spCur==='extra')return kcPop();
   if(_spCur)_spShow('');else closeSettingsModal();
@@ -6063,6 +6064,7 @@ const _CI={mic:'<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 
 function _callBtn(act,cls,icon,label){return `<div class="call-act"><button data-a="${act}" class="${cls}" aria-label="${label}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${_CI[icon]}</svg></button><span>${label}</span></div>`;}
 function _callUI(status){
   const c=CALL;if(!c)return;
+  if(!c.mini&&kcHold)kcCancelStickerHold();
   let o=$('callScreen');
   if(!o){o=document.createElement('div');o.id='callScreen';document.body.appendChild(o);}
   if(status)c.status=status;
@@ -12726,6 +12728,7 @@ function _stickerOutsideClick(e){
   const panel=$('stickerPanel');
   if(!panel)return;
   if($('kPanel')||kcStack.length||e.target.closest?.('#settingsModal,#kPanel,#confirmOverlay'))return;
+  if(e.target.closest?.('#kcStickerPeek'))return;
   if(!panel.contains(e.target)){
     const ab=document.querySelector('.attach-btn');
     if(ab&&ab.contains(e.target))return;
@@ -12767,6 +12770,16 @@ function renderStickerTabs(){
   const rec=kcRecent();
   const add=kcBind(kcEl('div','sticker-pack-tab'),()=>kcMenu('packs'));
   add.innerHTML=PM_I.plus;add.title='Мои стикерпаки';add.setAttribute('aria-label',add.title);wrap.appendChild(add);
+  if(K.stars.length){
+    const tab=kcBind(kcEl('div','sticker-pack-tab'+(stickerActivePack===KC_STAR_TAB?' active':'')),()=>{
+      stickerActivePack=KC_STAR_TAB;stickerSearchQuery='';
+      const se=$('stickerSearch');if(se){se.value='';se.blur();}
+      renderStickerTabs();renderStickerGrid(KC_STAR_TAB,'');
+      $('stickerGridWrap').scrollTop=0;
+    });
+    tab.dataset.favorites='1';tab.title='Избранные стикеры';
+    tab.setAttribute('aria-label',tab.title);tab.innerHTML=kcIcon('star');wrap.append(tab);
+  }
   kcPacks().forEach((pack,idx)=>{
     // Пропускаем "Недавние" если там пусто
     if(pack.id==='recent'&&rec.length===0)return;
@@ -12805,7 +12818,12 @@ function renderStickerGrid(packIdx,query){
   let title='';
   const q=(query||'').trim().toLowerCase();
 
-  if(q){
+  const starred=!q&&packIdx===KC_STAR_TAB&&K.stars.length>0;
+  grid.dataset.starred=starred?'1':'0';
+  if(starred){
+    stickers=K.stars.map(item=>item.pic);title='ИЗБРАННОЕ';
+    if(K.stars.some(x=>x.hash))title+=' · С ФОТО ОТПРАВЛЯЕТСЯ ВЕСЬ НАБОР';
+  }else if(q){
     stickers=kcStickerSearch(q);
     const count=stickers.length;
     if(!count){
@@ -12849,7 +12867,9 @@ function renderStickerGrid(packIdx,query){
   stickers.forEach((emoji,i)=>{
     const cell=document.createElement('div');
     cell.className='sticker-cell';
-    kcSticker(cell,emoji);
+    const pack=chosenPack||searchSources[i-(stickers.length-searchSources.length)];
+    const source=starred?{star:K.stars[i]}:kcPackSource(emoji,pack);
+    kcSticker(cell,emoji,source);
     cell.tabIndex=0;cell.setAttribute('role','button');
     cell.setAttribute('aria-label','Отправить стикер '+(i+1));
     cell.onkeydown=e=>{if(e.key==='Enter'&&!e.repeat){e.preventDefault();cell.click();}};
@@ -12863,28 +12883,33 @@ function renderStickerGrid(packIdx,query){
       e.stopPropagation();
       cell.classList.add('sending');
       setTimeout(()=>cell.classList.remove('sending'),360);
-      const pack=chosenPack||searchSources[i-(stickers.length-searchSources.length)];
-      sendSticker(emoji,kcPackSource(emoji,pack)).catch(storageWarning);
+      sendSticker(emoji,source).catch(storageWarning);
     };
     grid.appendChild(cell);
   });
 }
 
-async function sendSticker(emoji,source=kcPackSource(emoji)){
-  const pid=activePid,quote=replyTo;
+async function sendSticker(emoji,source=kcPackSource(emoji),pid=activePid,quote=replyTo){
   if(!pid)return;
   if(isContactBlocked(pid))return;
   _vib('impactLight'); // тактильный отклик — стикер отправлен
+  if(source?.star){
+    try{source=await kcStarSource(source.star);}
+    catch(e){toast('Не удалось загрузить набор из избранного','err');return;}
+  }
   // Снимок делаем в момент выбора, до возможного редактирования и повтора из очереди.
   const snapshot=source?.snapshot||(source?.local?await kcLocalSet(source.local):null);
   const info=snapshot?{setHash:snapshot.id,setSlot:source.slot}:source?.builtin?{builtinPack:source.builtin.id}:{};
   if(snapshot)emoji=snapshot.data.stickers[source.slot];
   if(!emoji)return;
-  if(await _groupByPid(pid)){kcRecentAdd(emoji);await _sendGroupMessage('',null,emoji,pid,quote,null,info,snapshot);if(pid===activePid&&quote===replyTo)cancelReply();return;}
+  if(await _groupByPid(pid)){
+    kcRecentAdd(emoji);const id=await _sendGroupMessage('',null,emoji,pid,quote,null,info,snapshot);
+    if(id&&pid===activePid&&quote===replyTo)cancelReply();return id;
+  }
   if(pid===MY_ID){
     const ts=Date.now(),m={id:uid(),type:'sent',sticker:emoji,...info,replyTo:quote,reactions:{},delivered:true,time:new Date(ts).toISOString()};
     await upsertMsg(pid,m,snapshot);await updateChat(pid,{lastMsg:'Стикер',lastMsgTime:ts});appendOrReloadMsg(pid,m);
-    if(activePid===pid&&replyTo===quote)cancelReply();return;
+    if(activePid===pid&&replyTo===quote)cancelReply();return m.id;
   }
   const key=await getKey(pid);
   if(!key){toast('Сначала установите ключ шифрования','warn');return;}
@@ -12902,7 +12927,7 @@ async function sendSticker(emoji,source=kcPackSource(emoji)){
   if(!wsUp)toast('Стикер будет отправлен при подключении','warn');
   _outboxPush({msgId,peerId:pid,type:'sticker',emoji,...info,replyTo:quote||null,ts,nextTry:0,attempts:0});
   await kcQueueSaved();if(!wsUp)_markMsgPending(pid,msgId);
-  if(wsUp)_outboxDrainSoon();
+  if(wsUp)_outboxDrainSoon();return msgId;
 }
 // ── КОНЕЦ СТИКЕРОВ ──
 
@@ -15011,6 +15036,7 @@ const kcIcons={
   "pin": "<svg class=\"lucide-icon lucide lucide-pin\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 17v5\"/><path d=\"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z\"/></svg>",
   "mic": "<svg class=\"lucide-icon lucide lucide-mic\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z\"/><path d=\"M19 10v2a7 7 0 0 1-14 0v-2\"/><line x1=\"12\" x2=\"12\" y1=\"19\" y2=\"22\"/></svg>",
   "phone": "<svg class=\"lucide-icon lucide lucide-phone\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z\"/></svg>",
+  "star": '<svg class="lucide-icon lucide lucide-star" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 3.1 6.3 6.9 1-5 4.85 1.18 6.85L12 17.75 5.82 21 7 14.15 2 9.3l6.9-1Z"/></svg>',
   "send-horizontal": "<svg class=\"lucide-icon lucide lucide-send-horizontal\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m3 3 3 9-3 9 19-9Z\"/><path d=\"M6 12h16\"/></svg>",
   "image": "<svg class=\"lucide-icon lucide lucide-image\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" ry=\"2\"/><circle cx=\"9\" cy=\"9\" r=\"2\"/><path d=\"m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21\"/></svg>",
   "timer": "<svg class=\"lucide-icon lucide lucide-timer\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"10\" x2=\"14\" y1=\"2\" y2=\"2\"/><line x1=\"12\" x2=\"15\" y1=\"14\" y2=\"11\"/><circle cx=\"12\" cy=\"14\" r=\"8\"/></svg>",
@@ -15601,9 +15627,73 @@ function kcStickerSearch(q){
   const base=typeof searchStickers==='function'?kcAvailableStickers(searchStickers(q)):[];
   return base.concat(K.packs.filter(p=>p.name.toLowerCase().includes(q)).flatMap(p=>p.stickers));
 }
-// Один жест для панели отправки, поиска, просмотра набора и его редактора.
-// До удержания вертикальное движение остаётся обычной прокруткой.
-const kcCellValues=new WeakMap();
+// У избранных стикеров собственная вкладка. История чатов от неё не зависит.
+const KC_STAR_TAB=-1,KC_STARS='k7.stickerFavorites';
+const kcStarSetKey=id=>'k7.starSet.'+id;
+function kcSameStar(a,b){
+  return a.hash||b.hash?a.hash===b.hash&&a.slot===b.slot:a.pic===b.pic&&a.builtin===b.builtin;
+}
+async function kcStarChoice(pic,source){
+  if(source?.star)return {entry:source.star};
+  const snapshot=source?.snapshot||(source?.local?await kcLocalSet(source.local):null);
+  if(!snapshot)return {entry:{pic,builtin:source?.builtin?.id}};
+  const slot=source.slot;
+  return {entry:{pic:snapshot.data.stickers[slot],hash:snapshot.id,slot},snapshot};
+}
+async function kcReadStars(){
+  const items=await _metaGet(KC_STARS);
+  return Array.isArray(items)?items:[];
+}
+async function kcStarSource(entry){
+  if(!entry.hash)return {builtin:kcBuiltin(entry.pic,entry.builtin)};
+  const data=await _metaGet(kcStarSetKey(entry.hash));
+  if(!data||data.stickers[entry.slot]!==entry.pic)throw Error('sticker set missing');
+  return {snapshot:{id:entry.hash,data},slot:entry.slot};
+}
+// Одну копию каждой версии набора разделяют все её избранные стикеры.
+// Индекс и набор записываются вместе. При ошибке остаётся прежняя версия.
+async function kcSaveStars(entries,add,drop){
+  const index=await _vSealJson(entries,'meta:'+KC_STARS);
+  const key=add&&kcStarSetKey(add.id);
+  const pack=add&&await _vSealJson(add.data,'meta:'+key);
+  if(!index||(add&&!pack))throw Error('vault unavailable');
+  const db=await openMessagesDB();
+  await new Promise((ok,no)=>{
+    const tx=db.transaction('meta','readwrite'),store=tx.objectStore('meta');
+    tx.oncomplete=()=>ok();
+    tx.onabort=()=>no(tx.error||Error('star transaction aborted'));
+    try{
+      store.put(index,KC_STARS);
+      if(add)store.put(pack,key);
+      if(drop)store.delete(kcStarSetKey(drop));
+    }catch(err){tx.abort();no(err);}
+  });
+}
+function kcSetStar(choice,remove){
+  return withChatLock(KC_STARS,async()=>{
+    const {entry,snapshot}=choice;
+    const before=await kcReadStars(),has=before.some(x=>kcSameStar(entry,x));
+    if(has!==remove){K.stars=before;return;}
+    const next=remove?before.filter(x=>!kcSameStar(entry,x)):[entry,...before];
+    const add=!remove&&entry.hash&&!before.some(x=>x.hash===entry.hash);
+    const drop=remove&&entry.hash&&!next.some(x=>x.hash===entry.hash);
+    if(add&&!snapshot)throw Error('sticker changed');
+    await kcSaveStars(next,add?snapshot:null,drop?entry.hash:null);
+    K.stars=next;
+  });
+}
+function kcRefreshStars(){
+  if(stickerActivePack===KC_STAR_TAB&&!K.stars.length)stickerActivePack=kcRecent().length?0:1;
+  const grid=$('stickerGrid'),showStars=grid.dataset.starred==='1';
+  renderStickerTabs();
+  if(showStars)renderStickerGrid(stickerActivePack,'');
+  const tab=$('stickerTabScroll')?.querySelector('[data-favorites]');
+  if(tab&&$('stickerPanel').classList.contains('open'))tab.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+
+// Пока палец на сетке, его можно перемещать между стикерами.
+// После отпускания меню принимает только новое нажатие.
+const kcCellValues=new WeakMap(),kcCellSources=new WeakMap();
 let kcHold=null,kcIgnoreClickUntil=0;
 function kcEndStickerPreview(cancel=false){
   const h=kcHold;if(!h)return;
@@ -15612,41 +15702,143 @@ function kcEndStickerPreview(cancel=false){
   if(h.layer||cancel)kcIgnoreClickUntil=performance.now()+550;
   h.cell.classList.remove('kc-peek-active');
   h.layer?.remove();
+  if(h.keyboard&&h.cell.isConnected&&!document.hidden)h.cell.focus({preventScroll:true});
 }
 function kcCancelStickerHold(){kcEndStickerPreview(true);}
+function kcFitStickerPreview(){
+  const h=kcHold;if(!h?.layer)return;
+  const view=window.visualViewport;
+  const w=view?.width||innerWidth,vh=view?.height||innerHeight;
+  const side=vh<460&&w>490;
+  const size=side?Math.min(260,vh*.72,w*.4):Math.min(292,w*.68,vh*.46,Math.max(64,vh-150));
+  h.layer.style.setProperty('--peek-size',size+'px');
+  h.layer.style.setProperty('--peek-h',vh+'px');
+  h.layer.style.setProperty('--peek-top',(view?.offsetTop||0)+'px');
+  h.layer.classList.toggle('kc-peek-side',side);
+}
+function kcPeekButton(icon,label,action){
+  const b=kcButton('',action,'ctx-item');
+  const i=kcEl('span');i.innerHTML=kcIcon(icon);i.setAttribute('aria-hidden','true');
+  b.append(i,kcEl('span','',label));return b;
+}
+async function kcPeekFavorite(h){
+  if(kcHold!==h||h.kind!=='menu'||h.busy||!h.choice)return;
+  h.busy=true;h.send.disabled=h.favorite.disabled=true;
+  const remove=h.remove;
+  try{
+    await kcSetStar(h.choice,remove);
+    if(kcHold===h)kcEndStickerPreview();
+    kcRefreshStars();toast(remove?'Стикер убран из избранного':'Стикер добавлен в избранное');
+  }catch(err){
+    h.busy=false;h.send.disabled=h.favorite.disabled=false;storageWarning();
+  }
+}
+async function kcPeekSend(h){
+  if(kcHold!==h||h.kind!=='menu'||h.busy)return;
+  const source=kcCellSources.get(h.cell),pic=kcCellValues.get(h.cell);
+  if(!h.target)return kcChooseStickerChat(h,pic,source);
+  if(h.target!==activePid||currentScreen!=='scr-chat')return kcEndStickerPreview();
+  if(isContactBlocked(h.target))return toast('Контакт заблокирован','warn');
+  h.busy=true;
+  const inSet=h.grid.closest('.kc-set');
+  kcEndStickerPreview();
+  if(inSet&&inSet.isConnected)kcDismiss();
+  await sendSticker(pic,source,h.target);
+}
+// Настройки могут быть открыты с главного экрана. Для отправки из редактора
+// чат выбирается явно, черновик набора при этом остаётся на месте.
+async function kcChooseStickerChat(h,pic,source){
+  if(h.chooser)return;
+  const chats=(await loadChats()).filter(c=>!isContactBlocked(c.peerId));
+  if(kcHold!==h||h.busy)return;
+  if(!chats.length)return toast('Нет доступных чатов');
+  const page=kcEl('div','modal-overlay page open'),box=kcEl('div','modal');
+  h.chooser=page;
+  const top=kcEl('div','profile-topbar');
+  const back=kcButton('‹',()=>kcPeekBack(h),'back-btn');
+  top.append(back,kcEl('div','bar-title','Отправить стикер'));box.append(top);
+  const set=source?.local||source?.snapshot?.data;
+  if(set)box.append(kcEl('div','group-modal-hint',set.stickers.length>1?'Вместе со стикером отправится набор «'+set.name+'».':'Отправится только этот стикер.'));
+  let selected=null;
+  const send=kcButton('Отправить',async()=>{
+    if(kcHold!==h||h.busy||!selected)return;
+    h.busy=true;
+    const target=selected.dataset.pid;
+    kcEndStickerPreview();
+    const sent=await sendSticker(pic,source,target,null);
+    if(sent&&(wsUp||target===MY_ID))toast('Стикер добавлен в чат');
+  },'btn fw-send');
+  send.hidden=true;
+  for(const c of chats){
+    const row=kcButton('',()=>{
+      selected?.classList.remove('sel');selected=row;row.classList.add('sel');send.hidden=false;
+    },'fw-row');
+    row.dataset.pid=c.peerId;
+    const av=kcEl('span','gm-av');av.innerHTML=avatarMarkup(c.avatar||'👤');
+    row.append(av,kcEl('span','fw-name',c.peerName||c.peerId),kcEl('i'));box.append(row);
+  }
+  box.append(send);page.append(box);h.layer.append(page);if(h.keyboard)back.focus({preventScroll:true});
+}
+function kcPeekBack(h){
+  if(h.chooser){h.chooser.remove();h.chooser=null;if(h.keyboard)h.send.focus({preventScroll:true});}
+  else kcCancelStickerHold();
+}
 function kcShowStickerPreview(h,cell){
-  if(kcHold!==h||!cell.isConnected||!cell.getClientRects().length)return kcCancelStickerHold();
+  if(kcHold!==h)return;
+  if(!cell.isConnected||!cell.getClientRects().length)return kcCancelStickerHold();
   if(!h.layer){
     h.layer=kcEl('div','autodel-backdrop');h.layer.id='kcStickerPeek';
-    h.layer.setAttribute('aria-hidden','true');
+    h.layer.setAttribute('role','dialog');h.layer.setAttribute('aria-modal','true');
+    h.layer.setAttribute('aria-label','Предпросмотр стикера');
     h.stage=kcEl('div','kc-peek-stage');
-    h.layer.append(h.stage);document.body.append(h.layer);
-    _vib('tick');
+    h.menu=kcEl('div','ctx-menu');
+    h.send=kcPeekButton('send-horizontal','Отправить',()=>kcPeekSend(h));
+    h.favorite=kcPeekButton('star','В избранное',()=>kcPeekFavorite(h));
+    h.menu.append(h.send,h.favorite);h.layer.append(h.stage,h.menu);
+    h.layer.oncontextmenu=e=>e.preventDefault();
+    h.layer.onclick=e=>{
+      e.stopPropagation();
+      if(h.kind==='menu'&&e.target===h.layer)kcPeekBack(h);
+    };
+    document.body.append(h.layer);kcFitStickerPreview();_vib('tick');
   }
   h.cell.classList.remove('kc-peek-active');
   h.cell=cell;cell.classList.add('kc-peek-active');
+  const pic=kcCellValues.get(cell),source=kcCellSources.get(cell);
   h.stage.textContent='';
-  kcSticker(h.stage,kcCellValues.get(cell));
-  const img=h.stage.querySelector('img');if(img)img.loading='eager';
-  // Не закрываем пальцем увеличенную картинку. При переходе по ряду рамка остаётся на месте.
-  const view=window.visualViewport;
-  const height=view?.height||innerHeight,top=view?.offsetTop||0;
-  const size=Math.min(300,(view?.width||innerWidth)*.68,height*.42);
-  const y=cell.getBoundingClientRect().top-top;
-  const above=y-24-size,below=y+cell.offsetHeight+24;
-  const pos=above>=8?Math.min(above,(height-size)*.42):below+size<=height-8?below:(height-size)/2;
-  h.stage.style.setProperty('--peek-size',size+'px');
-  h.stage.style.top=Math.round(top+pos)+'px';
+  const art=kcEl('div','kc-sticker-art');h.stage.append(art);kcSticker(art,pic);
+  const img=art.querySelector('img');if(img)img.loading='eager';
+  const ticket=++h.revision;
+  h.choice=null;h.favorite.disabled=true;
+  h.favorite.lastChild.textContent='В избранное';
+  kcStarChoice(pic,source).then(choice=>{
+    if(kcHold!==h||h.revision!==ticket)return;
+    h.choice=choice;h.remove=K.stars.some(x=>kcSameStar(x,choice.entry));
+    h.favorite.lastChild.textContent=h.remove?'Убрать из избранного':'В избранное';
+    h.favorite.classList.toggle('kc-favorited',h.remove);
+    h.favorite.disabled=h.busy;
+  }).catch(()=>{if(kcHold===h&&h.revision===ticket)toast('Не удалось открыть стикер','err');});
+}
+function kcReleaseStickerHold(){
+  const h=kcHold;if(!h||h.kind==='menu')return;
+  if(!h.layer)return kcEndStickerPreview();
+  h.scroll?.removeEventListener('scroll',kcCancelStickerHold);
+  h.kind='menu';h.layer.classList.add('kc-peek-open');
+  if(document.activeElement===$('stickerSearch'))$('stickerSearch').blur();
+  if(h.keyboard)h.send.focus({preventScroll:true});
 }
 function kcBeginStickerHold(cell,point,kind,id){
+  if(kcHold?.kind==='menu')return;
   kcCancelStickerHold();kcIgnoreClickUntil=0;
   const grid=cell.closest('.sticker-grid');if(!grid)return;
-  const h=kcHold={cell,grid,kind,id,x:point.clientX,y:point.clientY,scroll:grid.closest('.sticker-grid-wrap')};
+  const chat=currentScreen==='scr-chat'&&activePid&&!grid.closest('#kcPage')&&!kcStack.length;
+  const h=kcHold={cell,grid,kind,id,x:point.clientX,y:point.clientY,scroll:grid.closest('.sticker-grid-wrap'),
+    keyboard:kind==='key',target:chat?activePid:null,revision:0,busy:false};
   h.scroll?.addEventListener('scroll',kcCancelStickerHold,{passive:true});
   h.timer=setTimeout(()=>kcShowStickerPreview(h,cell),300);
 }
 function kcMoveStickerHold(point){
-  const h=kcHold;if(!h)return;
+  const h=kcHold;if(!h||h.kind==='menu')return;
   const {clientX:x,clientY:y}=point;
   if(!h.layer){
     if(Math.hypot(x-h.x,y-h.y)>9)kcCancelStickerHold();
@@ -15658,23 +15850,27 @@ function kcMoveStickerHold(point){
 function kcTouchSticker(e){
   if(e.type==='touchstart'){
     if(e.touches.length!==1)return kcCancelStickerHold();
-    const t=e.touches[0];kcBeginStickerHold(e.currentTarget,t,'touch',t.identifier);
-    return;
+    const t=e.touches[0];kcBeginStickerHold(e.currentTarget,t,'touch',t.identifier);return;
   }
   if(kcHold?.kind!=='touch')return;
   if(e.type==='touchcancel')return kcCancelStickerHold();
   if(kcHold.layer&&e.cancelable)e.preventDefault();
-  if(e.type==='touchend')return kcEndStickerPreview();
+  if(e.type==='touchend')return kcReleaseStickerHold();
   const t=e.touches[0];
   if(e.touches.length!==1||t.identifier!==kcHold.id)return kcCancelStickerHold();
   kcMoveStickerHold(t);
 }
-function kcPreviewCell(cell,v){
-  kcCellValues.set(cell,v);
+function kcPreviewCell(cell,v,source){
+  kcCellValues.set(cell,v);kcCellSources.set(cell,source);
   cell.tabIndex=0;
-  cell.oncontextmenu=cell.ondragstart=e=>e.preventDefault();
+  cell.oncontextmenu=e=>{
+    e.preventDefault();
+    if(kcHold||e.button!==2)return;
+    kcBeginStickerHold(cell,e,'pointer',e.pointerId);
+    const h=kcHold;if(h){clearTimeout(h.timer);kcShowStickerPreview(h,cell);kcReleaseStickerHold();}
+  };
+  cell.ondragstart=e=>e.preventDefault();
   cell.addEventListener('touchstart',kcTouchSticker,{passive:true});
-  // Не даём браузеру захватить прокрутку после появления предпросмотра.
   cell.addEventListener('touchmove',kcTouchSticker,{passive:false});
   cell.addEventListener('touchend',kcTouchSticker,{passive:false});
   cell.addEventListener('touchcancel',kcTouchSticker,{passive:true});
@@ -15682,40 +15878,58 @@ function kcPreviewCell(cell,v){
 function kcInitStickerPreview(){
   const current=e=>kcHold?.kind==='pointer'&&kcHold.id===e.pointerId;
   document.addEventListener('pointerdown',e=>{
+    if(kcHold?.kind==='menu'){
+      kcHold.pressed=kcHold.layer.contains(e.target)?e.target:null;
+      return;
+    }
     if(e.isPrimary===false&&e.pointerType==='touch'&&kcHold){kcCancelStickerHold();return;}
     kcCancelStickerHold();kcIgnoreClickUntil=0;
     const cell=e.target.closest?.('.sticker-cell');
     if(e.button===0&&cell&&kcCellValues.has(cell))kcBeginStickerHold(cell,e,'pointer',e.pointerId);
   },true);
   document.addEventListener('pointermove',e=>{if(current(e))kcMoveStickerHold(e);},true);
-  document.addEventListener('pointerup',e=>{if(current(e))kcEndStickerPreview();},true);
+  document.addEventListener('pointerup',e=>{if(current(e))kcReleaseStickerHold();},true);
   document.addEventListener('pointercancel',e=>{if(current(e))kcCancelStickerHold();},true);
-  // Браузер может прислать click после удержания. Следующее нажатие снимает блокировку.
   document.addEventListener('click',e=>{
-    if((kcHold?.layer||performance.now()<kcIgnoreClickUntil)&&e.target.closest?.('.sticker-grid')){
+    const h=kcHold;
+    // После удержания некоторые браузеры посылают click уже по кнопке под пальцем.
+    const stray=h?.layer?.contains(e.target)&&(e.detail>0||e.pointerType==='touch'||e.sourceCapabilities?.firesTouchEvents)&&!h.pressed;
+    if(stray||((h?.layer||performance.now()<kcIgnoreClickUntil)&&e.target.closest?.('.sticker-grid'))){
       e.preventDefault();e.stopImmediatePropagation();
     }
+    if(h)h.pressed=null;
   },true);
   document.addEventListener('keydown',e=>{
-    if(kcHold&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();kcCancelStickerHold();return;}
+    const h=kcHold;
+    if(h&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();kcPeekBack(h);return;}
+    if(h?.kind==='menu'){
+      if(e.key==='Tab'){
+        const list=[...(h.chooser||h.menu).querySelectorAll('button:not([disabled]):not([hidden])')];
+        const i=list.indexOf(document.activeElement);
+        e.preventDefault();list[(i+(e.shiftKey?-1:1)+list.length)%list.length]?.focus();
+      }else if(!h.layer.contains(e.target)&&(e.key==='Enter'||e.key===' ')){
+        e.preventDefault();e.stopImmediatePropagation();
+      }
+      return;
+    }
     const cell=e.target.closest?.('.sticker-cell');if(!cell||!kcCellValues.has(cell))return;
     kcIgnoreClickUntil=0;
     if(e.key!==' ')return;
     e.preventDefault();e.stopImmediatePropagation();
     if(!e.repeat){kcBeginStickerHold(cell,e,'key',0);if(kcHold){clearTimeout(kcHold.timer);kcShowStickerPreview(kcHold,cell);}}
   },true);
-  document.addEventListener('keyup',e=>{if(kcHold?.kind==='key'&&e.key===' ')kcEndStickerPreview();},true);
-  document.addEventListener('focusout',e=>{
-    if(kcHold?.kind==='key'&&e.target===kcHold.cell)kcCancelStickerHold();
-  });
+  document.addEventListener('keyup',e=>{if(kcHold?.kind==='key'&&e.key===' '){e.preventDefault();kcReleaseStickerHold();}},true);
+  document.addEventListener('focusout',e=>{if(kcHold?.kind==='key'&&e.target===kcHold.cell)kcCancelStickerHold();});
   document.addEventListener('visibilitychange',()=>{if(document.hidden)kcCancelStickerHold();});
   window.addEventListener('blur',kcCancelStickerHold);
   window.addEventListener('pagehide',kcCancelStickerHold);
-  window.addEventListener('resize',kcCancelStickerHold);
+  window.addEventListener('resize',kcFitStickerPreview);
+  window.visualViewport?.addEventListener('resize',kcFitStickerPreview);
+  window.visualViewport?.addEventListener('scroll',kcFitStickerPreview);
 }
 
-function kcSticker(el,v){
-  if(el.classList.contains('sticker-cell'))kcPreviewCell(el,v);
+function kcSticker(el,v,source){
+  if(el.classList.contains('sticker-cell'))kcPreviewCell(el,v,source);
   if(kcPicture(v)){
     const img=kcEl('img','sticker-fallback-img kSticker');img.src=v;img.alt='Стикер';img.loading='lazy';el.append(img);
   }else if(typeof renderStickerVisual==='function')renderStickerVisual(el,v);else el.textContent=v;
@@ -16011,7 +16225,7 @@ async function kcOpenSet(pid,m){
     const selected=src?.slot??set.stickers.indexOf(m.sticker);
     for(const [i,pic] of set.stickers.entries()){
       const cell=kcEl('div','sticker-cell');
-      kcSticker(cell,pic);
+      kcSticker(cell,pic,builtin?{builtin}:snap?{snapshot:snap,slot:i}:null);
       cell.setAttribute('aria-label','Предпросмотр стикера '+(i+1));
       if(i===selected)cell.classList.add('active');
       grid.append(cell);
@@ -16145,7 +16359,12 @@ function kcEditPack(pack){
       gallery.parentNode.hidden=!items.length;grid.textContent='';
       note.textContent=items.length?items.length+' из 60 · Нажмите на стикер, чтобы убрать его из набора.':'До 60 статичных стикеров. Для прозрачного фона выберите PNG или WebP.';
       items.forEach((pic,n)=>{
-        const cell=kcEl('div','sticker-cell');kcSticker(cell,pic);
+        const cell=kcEl('div','sticker-cell');
+        // Не публикуем остальные несохранённые фотографии редактора.
+        const saved=items.length===pack.stickers.length&&items.every((v,i)=>v===pack.stickers[i]);
+        const slot=saved?n:-1;
+        const local=slot>=0?pack:{name:'Отдельный стикер',stickers:[pic],square:1};
+        kcSticker(cell,pic,{local,slot:Math.max(0,slot)});
         cell.setAttribute('aria-label','Убрать стикер '+(n+1));
         grid.append(kcBind(cell,()=>{items.splice(n,1);refresh();}));
       });
@@ -16366,7 +16585,8 @@ function kcInit(){
   window.addEventListener('online',kcNetwork);navigator.connection?.addEventListener?.('change',kcNetwork);
   _vaultReady.then(async()=>{
     kcTabs();
-    const [packs,jobs,status,hidden]=await Promise.all(['k7.packs','k7.schedule','k7.status','k7.hiddenPacks'].map(_metaGet));
+    const [packs,jobs,status,hidden,stars]=await Promise.all([...['k7.packs','k7.schedule','k7.status','k7.hiddenPacks'].map(_metaGet),kcReadStars().catch(()=>{storageWarning();return [];})]);
+    K.stars=stars;
     K.hiddenPacks=new Set(Array.isArray(hidden)?hidden:[]);
     K.packs=packs||[];K.scheduled=jobs||[];K.status=status||{};K.ready=true;
     kcArm();await kcSyncStatus();renderChatList();
