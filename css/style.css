@@ -2693,3 +2693,5 @@ body:has(#mediaViewer) .toast{z-index:16000}
   #homeBody .chat-item>*+*{margin-left:14px}
   .ctx-menu .ctx-item>span+span{margin-left:10px}
 }
+
+body.kc-background * {animation-play-state:paused!important}
