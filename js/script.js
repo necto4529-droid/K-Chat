@@ -11,7 +11,7 @@ const SIGNAL_URL=(function(){
     const qp=new URLSearchParams(location.search).get('server');
     if(qp&&/^wss?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(qp))return qp;
   }catch(e){}
-  return 'wss://signal-server-aipd.onrender.com';
+  return 'wss://5.230.179.99';
 })();
 
 // ── СЕКРЕТ УСТРОЙСТВА ────────────────────────────────────────────────────────
@@ -3474,7 +3474,7 @@ function kcFeature(name){
   const cache=K.features||(K.features=new Map());
   if(!cache.has(name))cache.set(name,new Promise((resolve,reject)=>{
     const script=document.createElement('script'),key='kc73_'+name;
-    script.src='js/'+name+'.js?v=7.4.2';
+    script.src='js/'+name+'.js?v=7.4.3';
     script.onerror=()=>{cache.delete(name);script.remove();reject(Error('Не удалось загрузить модуль'));};
     script.onload=()=>{
       const fn=window[key];delete window[key];
