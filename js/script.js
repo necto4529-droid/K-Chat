@@ -2868,6 +2868,7 @@ async function _sendActivityStop(pid){await _sendActivitySignal(pid,null);}
 
 const _sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function kcNetworkWindow(){
+  if(CALL?.relay)return 1;
   const net=_netQuality?.type;
   return /edge|2g/.test(net)?2:net==='3g'?4:8;
 }
@@ -2883,7 +2884,15 @@ async function _blobFromId(blobId){
   }catch(e){return null;}
 }
 // Ждём, пока WebSocket-буфер разгрузится — защита от переполнения на больших файлах.
+async function kcFileTurn(){
+  // Во время разговора останавливаем очередную порцию, уже принятые части сохраняются.
+  const call=CALL;
+  if(!call?.relay)return;
+  if(!call.fileNotice){call.fileNotice=true;toast('Передача файлов продолжится после звонка');}
+  while(wsUp&&CALL===call&&call.relay)await _sleep(350);
+}
 async function _waitWsBuffer(maxBytes=MAX_WS_BUFFER,timeoutMs=20000){
+  await kcFileTurn();
   const t0=Date.now();
   while(ws&&ws.readyState===WebSocket.OPEN&&(ws.bufferedAmount>maxBytes||_wsQueue.length>5)){
     if(Date.now()-t0>timeoutMs)throw Error('transfer stalled');
@@ -3120,6 +3129,8 @@ async function _driveDownload(ft){
         ft.state='paused';resetDownloadSpinner(ft.fileId);break;
       }
       if(ft.total&&ft.next>=ft.total){await _finalizeDownload(ft);if(ft.state==='downloading')continue;return;}
+      await kcFileTurn();
+      if(ft.state!=='downloading'||!wsUp)continue;
       const res=await _openDownloadWindow(ft.fileId,ft.next,ft.groupId);
       if(ft.state!=='downloading')break;
       if(!res||res.timeout){
@@ -3383,7 +3394,7 @@ function kcFeature(name){
   const cache=K.features||(K.features=new Map());
   if(!cache.has(name))cache.set(name,new Promise((resolve,reject)=>{
     const script=document.createElement('script'),key='kc73_'+name;
-    script.src='js/'+name+'.js?v=7.3.0';
+    script.src='js/'+name+'.js?v=7.4.1';
     script.onerror=()=>{cache.delete(name);script.remove();reject(Error('Не удалось загрузить модуль'));};
     script.onload=()=>{
       const fn=window[key];delete window[key];
@@ -4093,7 +4104,7 @@ async function onWS(msg){
       // После смены сети серверный call-pair уже может существовать, но
       // собеседник мог потерять последние служебные пакеты. Повторный answer
       // безопасен и заново подтверждает активную пару без создания звонка.
-      _callFlush();_askPendingCall();if(CALL?.relay)_callResume(CALL,'registered');
+      _callFlush();_askPendingCall();if(CALL?.relay){kcResetPath(CALL,Date.now());_callResume(CALL,'registered');}
       kcRegistered();
       // ГАРАНТИРОВАННАЯ ДОСТАВКА: _drainOutbox при reconnect
       _drainOutbox().catch(()=>{});
@@ -6875,6 +6886,7 @@ function _callUI(status){
   let o=$('callScreen');
   if(!o){o=document.createElement('div');o.id='callScreen';document.body.appendChild(o);}
   if(status)c.status=status;
+  o.dataset.q=c.relay?kcCallQuality(c,Date.now()):'good';
   const p=_memberProfile(c.peer),ringing=!c.outgoing&&!c.accepted;
   o.classList.toggle('waiting',!c.since);
   o.innerHTML=`<div class="call-top">🔒 Сквозное шифрование<i class="call-bars"><b></b><b></b><b></b></i></div><div class="call-mid"><div class="call-ring"><div class="call-av">${avatarMarkup(p.avatar||'👤')}</div></div><div class="call-name">${esc(p.name||c.peer)}</div><div class="call-st">${esc(c.status)}</div></div><div class="call-btns">${ringing?_callBtn('end','no','phone','Отклонить')+_callBtn('accept','ok','phone','Принять'):_callBtn('mute',c.muted?'on':'',c.muted?'off':'mic','Микрофон')+(c.canRoute?_callBtn('spk',c.speaker?'on':'','spk','Динамик'):'')+_callBtn('end','no','phone','Завершить')}</div>`;
@@ -6997,9 +7009,9 @@ navigator.mediaDevices?.addEventListener?.('devicechange',()=>{
 let _probing=false;
 function _callProbe(){
   if(_probing||!wsUp||ws?.readyState!==WebSocket.OPEN)return;
-  _probing=true;const sock=ws,before=_lastPong,owner=CALL;
+  _probing=true;const sock=ws,before=_lastPong,owner=CALL,last=owner?.last;
   try{sock.send(encodeMessage({type:'ping'}));}catch(_){_probing=false;return;}
-  setTimeout(()=>{_probing=false;if(CALL&&CALL===owner&&ws===sock&&_lastPong<=before){wsUp=false;sock.close();ensureWS();}},4000);
+  setTimeout(()=>{_probing=false;if(CALL&&CALL===owner&&ws===sock&&_lastPong<=before&&CALL.last===last){wsUp=false;sock.close();ensureWS();}},4000);
 }
 window.addEventListener('online',()=>{if(CALL)_callProbe();});
 // Не даём экрану погаснуть во время звонка: иначе телефон экономит Wi-Fi и звук рвётся.
@@ -7283,10 +7295,55 @@ class Play extends AudioWorkletProcessor{
   }
 }
 registerProcessor('k-cap',Cap);registerProcessor('k-play',Play);`;
+// Обновляем состояние отправки по длительности очереди, независимо от частоты кадров.
+// Снижение битрейта относится только к исходящему потоку, пропуски входящего его не меняют.
+function kcCallPressure(c,bytes,now){
+  const q=c.link||(c.link={at:now,pressure:0,clean:0,breaks:[],until:0});
+  const elapsed=now-q.at;q.at=now;
+  // Долгая пауза самого WebView не является измерением сети.
+  if(elapsed<0||elapsed>500){q.pressure=q.clean=0;q.deep=false;c.slow=false;return;}
+  if(bytes>=8000){
+    q.pressure=Math.min(3000,q.pressure+elapsed);q.clean=0;
+    if(!c.muted&&q.pressure>=1400)c.slow=true;
+    if(c.slow&&q.pressure>=2750)q.deep=true;
+  }else if(bytes<3000){
+    q.pressure=Math.max(0,q.pressure-2*elapsed);q.clean+=elapsed;
+    if(q.clean>=750)q.deep=false;
+    if(q.clean>=2200)c.slow=false;
+  }else{
+    q.pressure=Math.max(0,q.pressure-elapsed*.5);q.clean=0;
+  }
+}
+function kcCallBreak(c,now){
+  if(!c.link||c.farMuted||!c.since||now-c.since<1800||now<c.link.until)return;
+  const list=c.link.breaks;
+  if(!list.length||now-list[list.length-1]>=350)list.push(now);
+  if(list.length>12)list.shift();
+}
+function kcCallLost(c,now){
+  return !wsUp||now-c.last>(c.farMuted?6500:3600);
+}
+function kcCallQuality(c,now){
+  if(kcCallLost(c,now))return 'bad';
+  if(!c.since||!c.link)return 'good';
+  const q=c.link;
+  q.breaks=q.breaks.filter(at=>now-at<6500);
+  if(c.farMuted)q.breaks=[];
+  const age=now-c.last;
+  if((!c.farMuted&&age>1800)||q.breaks.length>=4||(c.slow&&q.pressure>=2900))return 'bad';
+  if(c.slow||(!c.farMuted&&age>850)||q.breaks.length>=2)return 'mid';
+  return 'good';
+}
+function kcResetPath(c,now){
+  c.slow=false;
+  c.link={at:now,pressure:0,clean:0,breaks:[],until:now+1800};
+}
+
+
 function kcCallStatus(c,now=Date.now()){
   if(!wsUp)return 'Нет связи, переподключаемся…';
   if(!c.since)return 'Соединение…';
-  if(now-c.last>3000)return 'Переподключение…';
+  if(kcCallLost(c,now))return 'Переподключение…';
   const t=Math.max(0,Math.floor((now-c.since)/1000));
   const duration=Math.floor(t/60)+':'+String(t%60).padStart(2,'0');
   return duration+(c.farMuted?' · Собеседник выключил микрофон':'');
@@ -7316,7 +7373,8 @@ async function _startAudio(c){
   if(CALL!==c)return;
   const src=c.src=ctx.createMediaStreamSource(c.stream),cap=c.cap=new AudioWorkletNode(ctx,'k-cap');
   c.node=new AudioWorkletNode(ctx,'k-play',{numberOfInputs:0,outputChannelCount:[1]});
-  c.node.port.onmessage=e=>{c.lastGap=Date.now();c.buffer=Math.round(e.data/24);};
+  kcResetPath(c,Date.now());
+  c.node.port.onmessage=e=>{if(CALL===c){kcCallBreak(c,Date.now());c.buffer=Math.round(e.data/24);}};
   const st={p:0,i:0};let chain=Promise.resolve(),chainPending=0,out=Promise.resolve(),outPending=0,ts=0;c.last=Date.now();
   const send=pkt=>{
     // Не накапливаем устаревший звук при медленном шифровании/сокете.
@@ -7339,8 +7397,10 @@ async function _startAudio(c){
     chainPending++;
     chain=chain.then(async()=>{
     if(CALL!==c||!wsUp||ws?.readyState!==WebSocket.OPEN)return;
-    const busy=ws.bufferedAmount||0;if(busy>40000)return; // сеть стоит: не копим задержку
-    c.slow=busy>8000||(c.slow&&busy>1500); // не успевает: временно сжимаем сильнее
+    const busy=ws.bufferedAmount||0;
+    kcCallPressure(c,busy,Date.now());
+    // Отбрасываем стареющий звук при длительном заторе, короткий всплеск допускаем.
+    if(busy>262144||busy>40000&&c.link.pressure>=160)return;
     const caps=c.dec&&!c.noOpus?128:0;
     if(c.muted){
       if(Date.now()-(c.quietSent||0)<2000)return;
@@ -7350,7 +7410,8 @@ async function _startAudio(c){
     // Подавление эха оставляем встроенному AEC. Не приглушаем второго говорящего.
     if(c.peerOpus&&c.enc&&!c.noOpus){
       try{
-      c.encCfg(c.slow?16000:32000);
+      if(c.enc.encodeQueueSize>=8)return;
+      c.encCfg(c.slow?(c.link.deep?16000:24000):32000);
       const ad=new AudioData({format:'s16',sampleRate:24000,numberOfFrames:pcm.length,numberOfChannels:1,timestamp:ts,data:pcm});
       ts+=20000;try{c.enc.encode(ad);}finally{ad.close();}return;
       }catch(err){console.warn('opus fallback',err);_disableCallOpus(c);}
@@ -7375,10 +7436,10 @@ async function _startAudio(c){
     if(!c.direct&&c.out.paused)c.out.play().catch(()=>{});
     if(c.stream.getAudioTracks()[0]?.readyState==='ended')_callRemic(c);
     // Тишина от собеседника: заново связываем пару на сервере (он мог перезапуститься) и проверяем свой сокет.
-    if(lag>3000&&wsUp&&now-(c.paired||0)>3000){c.paired=now;_callSig(c,'answer',{resume:true,opus:!!c.opusLocal}).catch(()=>{});_callProbe();}
+    if(kcCallLost(c,now)&&wsUp&&now-(c.paired||0)>3000){c.paired=now;_callSig(c,'answer',{resume:true,opus:!!c.opusLocal}).catch(()=>{});_callProbe();}
     c.status=kcCallStatus(c,now);
     const el=document.querySelector('#callScreen .call-st');if(el)el.textContent=c.status;
-    const box=$('callScreen');if(box){box.dataset.q=!wsUp||lag>3000?'bad':c.slow||(!c.farMuted&&lag>350)||now-(c.lastGap||0)<5000?'mid':'good';box.classList.toggle('waiting',!c.since);}
+    const box=$('callScreen');if(box){box.dataset.q=kcCallQuality(c,now);box.classList.toggle('waiting',!c.since);}
   },1000);
 }
 const _callAudioQueue=[];let _callAudioBusy=false;
@@ -7393,6 +7454,7 @@ async function _decodeCallAudio(m){
   c.last=Date.now();c.since=c.since||c.last;$('callScreen')?.classList.remove('waiting');
   if(c.farMuted!==(type===1)){
     c.farMuted=type===1;
+    if(c.link){c.link.breaks=[];c.link.until=c.last+1300;}
     if(c.farMuted&&opt('muteNotice'))toast('Собеседник выключил микрофон');
     const el=$('callScreen')?.querySelector('.call-st');
     if(el){el.textContent=c.status=kcCallStatus(c,c.last);$('callScreen').classList.toggle('peer-muted',c.farMuted);}
@@ -7793,7 +7855,7 @@ window.openChatById=async function(pid){
   // ВАЖНО: сначала готовим данные и разметку, и только потом запускаем
   // анимацию перехода. Раньше экран уезжал, а затем главный поток блокировался
   // на IndexedDB и построении сотен строк — отсюда «зависло-прыгнуло».
-  kcRemember();K.transition=true;K.opened='';
+  kcRemember();kcStopAnchor();K.unreadAnchor=null;K.transition=true;K.opened='';
   _sendActiveChatState();
   const token=++_openingToken;
   closeFab();resetMsgSearch();exitSelectionMode();clearMediaPreview();
@@ -7837,7 +7899,9 @@ window.openChatById=async function(pid){
 
   // Теперь переход: контент уже готов, главный поток свободен.
   goScreen('scr-chat');
-  K.transition=false;K.opened=pid;await kcRestore(pid,chat);if(token!==_openingToken)return;
+  try{await kcRestore(pid,chat);}catch(e){console.warn('[history] restore',e);}
+  if(token!==_openingToken)return;
+  K.transition=false;K.opened=pid;kcScroll();
   _sendActiveChatState();
   initPinnedBar(pid);
   initAutoDelBtn(pid);
@@ -8149,7 +8213,233 @@ window.handleMediaSelect=async e=>{
     if(pendingFiles.length)updateFilePreview();
   }
 };
+// ── Сжатие видео до 1080p перед отправкой (как в Telegram) ─────────────────
+// Раздел «Видео» в меню вложений всегда уменьшает ролик до 1080p (длинная сторона
+// ≤ 1920, короткая ≤ 1080), частота кадров ≤ 30. Ролики, которые уже не больше
+// 1080p, уходят без перекодирования. Раздел «Файл» отправляет оригинал без изменений.
+// Кодирование выполняет браузер: canvas → MediaRecorder (H.264/MP4, иначе WebM).
+// Идёт в реальном времени, поэтому минутный ролик сжимается около минуты.
+const VIDEO_MAX_LONG=1920,VIDEO_MAX_SHORT=1080,VIDEO_OUT_FPS=30,VIDEO_OUT_BPS=5000000;
+function _vcPickMime(){
+  if(typeof MediaRecorder==='undefined'||!MediaRecorder.isTypeSupported)return '';
+  if(!(window.HTMLCanvasElement&&HTMLCanvasElement.prototype.captureStream))return '';
+  const c=['video/mp4;codecs=avc1.640028,mp4a.40.2','video/mp4;codecs=avc1.4D4028,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2','video/webm;codecs=vp8,opus','video/webm;codecs=vp9,opus','video/webm'];
+  return c.find(m=>{try{return MediaRecorder.isTypeSupported(m);}catch(e){return false;}})||'';
+}
+function _vcNeeds(w,h){return Math.max(w,h)>VIDEO_MAX_LONG+16||Math.min(w,h)>VIDEO_MAX_SHORT+16;}
+function _vcTarget(w,h){
+  const k=Math.min(1,VIDEO_MAX_LONG/Math.max(w,h),VIDEO_MAX_SHORT/Math.min(w,h));
+  const even=x=>Math.max(2,Math.round(x*k/2)*2);
+  return {w:even(w),h:even(h)};
+}
+function _vcLoadMeta(url){
+  return new Promise(res=>{
+    const v=document.createElement('video');
+    v.muted=true;v.playsInline=true;v.preload='metadata';
+    const to=setTimeout(()=>res(null),10000);
+    v.onloadedmetadata=()=>{clearTimeout(to);res({w:v.videoWidth,h:v.videoHeight,d:v.duration});v.removeAttribute('src');v.load();};
+    v.onerror=()=>{clearTimeout(to);res(null);};
+    v.src=url;
+  });
+}
+// MediaRecorder пишет WebM без длительности. Добавляем элемент Duration в блок Info,
+// чтобы плеер показывал время и позволял перематывать.
+async function _webmInjectDuration(blob,sec){
+  try{
+    if(!(sec>0)||!isFinite(sec))return blob;
+    const head=new Uint8Array(await blob.slice(0,4096).arrayBuffer());
+    let p=-1;
+    for(let i=0;i<head.length-4;i++){if(head[i]===0x15&&head[i+1]===0x49&&head[i+2]===0xA9&&head[i+3]===0x66){p=i;break;}}
+    if(p<0)return blob;
+    const s0=p+4,first=head[s0];
+    let n=1;while(n<=8&&!(first&(0x80>>(n-1))))n++;
+    if(n>8)return blob;
+    let size=first&(0xFF>>n);
+    for(let k=1;k<n;k++)size=size*256+head[s0+k];
+    const cs=s0+n,ce=cs+size;
+    if(ce>head.length)return blob;
+    for(let i=cs;i<ce-1;i++){if(head[i]===0x44&&head[i+1]===0x89)return blob;}
+    const add=new Uint8Array(11);
+    add[0]=0x44;add[1]=0x89;add[2]=0x88;
+    new DataView(add.buffer).setFloat64(3,sec*1000,false);
+    const newSize=size+11;
+    if(newSize>Math.pow(2,7*n)-2)return blob;
+    const sb=new Uint8Array(n);let t=newSize;
+    for(let k=n-1;k>=0;k--){sb[k]=t%256;t=Math.floor(t/256);}
+    sb[0]|=(0x80>>(n-1));
+    return new Blob([head.slice(0,s0),sb,head.slice(cs,ce),add,blob.slice(ce)],{type:blob.type});
+  }catch(e){return blob;}
+}
+// Панель прогресса: нижнее меню в стиле панели автоудаления (kcLayer, kcAction).
+// Закрытие по касанию фона отключено, чтобы не прервать сжатие случайно.
+// Кнопка «Отменить сжатие», Esc и открытие другой панели останавливают подготовку.
+let _vcCur=null;
+function _vcStop(){
+  const c=_vcCur;if(!c)return;
+  c.ui.cancelled=true;
+  if(c.ui.failFn)c.ui.failFn(new Error('cancelled'));
+}
+function _vcStart(name,idx=0,total=1){
+  const ui={cancelled:false,failFn:null,aborted:null,progress:null,opened:false,open:null};
+  // Панель открывается только когда уже известно, что видео нужно сжимать,
+  // поэтому обычные ролики не вызывают мерцания.
+  ui.open=()=>{
+    if(ui.opened)return;ui.opened=true;
+    let c=_vcCur;
+    const panel=$('kPanel');
+    if(!c||!panel||panel.dataset.vc!=='1'||!panel.isConnected){
+      const body=kcLayer('Сжатие видео');
+      const cover=$('kPanel');cover.dataset.vc='1';
+      cover.onclick=null;
+      const shade=cover.querySelector('.autodel-backdrop');if(shade)shade.onclick=null;
+      const row=kcEl('div','autodel-opt vc-info');
+      const text=kcEl('div','autodel-opt-label vc-text');
+      const nameEl=kcEl('div','vc-name'),subEl=kcEl('div','vc-sub');
+      text.append(nameEl,subEl);
+      const pct=kcEl('span','vc-pct','0%');
+      row.append(kcRowIcon('video','autodel-opt-icon'),text,pct);
+      const track=kcEl('div','vc-track'),fill=kcEl('i');track.append(fill);
+      const wrap=kcEl('div','vc-progress');wrap.append(track);
+      body.append(row,wrap,kcEl('div','vc-hint','Не закрывайте приложение: видео уменьшается до 1080p, чтобы оно открылось на любом телефоне.'),kcEl('div','autodel-divider'));
+      kcAction(body,'x','Отменить сжатие',()=>_vcStop());
+      cover.onDismiss=()=>_vcStop();
+      c=_vcCur={els:{nameEl,subEl,pct,fill},ui:null};
+    }
+    c.ui=ui;
+    const {nameEl,subEl,pct,fill}=c.els;
+    const prefix=total>1?`Видео ${idx+1} из ${total} · `:'';
+    nameEl.textContent=name||'Видео';
+    subEl.textContent=prefix+'Подготовка…';
+    pct.textContent='0%';fill.style.width='0%';
+    hideProgressToast();
+    const fmt=t=>{t=Math.max(0,Math.floor(t));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');};
+    ui.progress=(ratio,cur,dur)=>{
+      const v=Math.round(Math.min(1,Math.max(0,ratio))*100);
+      fill.style.width=v+'%';pct.textContent=v+'%';
+      subEl.textContent=prefix+(dur?fmt(cur)+' из '+fmt(dur):'Идёт сжатие…');
+    };
+    if(ui.cancelled)ui.failFn&&ui.failFn(new Error('cancelled'));
+  };
+  return ui;
+}
+function _vcEnd(){
+  const cover=$('kPanel');
+  _vcCur=null;
+  if(!cover||cover.dataset.vc!=='1')return;
+  cover.onDismiss=null;cover.classList.remove('open');
+  setTimeout(()=>{if(cover.isConnected)cover.remove();},260);
+}
+// Возвращает {blob,name,type,size,duration,w,h} либо null, если сжатие не нужно или недоступно.
+// Бросает Error('cancelled') при отмене и обычную ошибку при сбое кодирования.
+async function _compressVideo1080(file,ui){
+  const mime=_vcPickMime();
+  if(!mime)return null;
+  const url=URL.createObjectURL(file);
+  let v=null,ac=null,rec=null,wake=null,timer=null,done=false;
+  const onVis=()=>{
+    if(done||!v||!rec)return;
+    try{
+      if(document.hidden){v.pause();if(rec.state==='recording')rec.pause();}
+      else{if(rec.state==='paused')rec.resume();v.play().catch(()=>{});}
+    }catch(e){}
+  };
+  const cleanup=()=>{
+    done=true;clearInterval(timer);
+    try{document.removeEventListener('visibilitychange',onVis);}catch(e){}
+    try{if(rec&&rec.state!=='inactive')rec.stop();}catch(e){}
+    try{if(v){v.pause();v.removeAttribute('src');v.load();v.remove();}}catch(e){}
+    try{if(ac)ac.close();}catch(e){}
+    try{if(wake)wake.release();}catch(e){}
+    try{URL.revokeObjectURL(url);}catch(e){}
+  };
+  try{
+    const meta=await _vcLoadMeta(url);
+    if(!meta||!meta.w||!meta.h)return null;
+    if(!_vcNeeds(meta.w,meta.h))return null;
+    if(ui.open)ui.open();
+    const dur=(isFinite(meta.d)&&meta.d>0)?meta.d:0;
+    const tg=_vcTarget(meta.w,meta.h);
+    wsAudit('video_compress_start',{from:meta.w+'x'+meta.h,to:tg.w+'x'+tg.h,duration:Math.round(dur),mime,size:file.size});
+
+    v=document.createElement('video');
+    v.playsInline=true;v.preload='auto';v.muted=false;v.volume=1;
+    v.style.cssText='position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.body.appendChild(v);
+    v.src=url;
+    await new Promise((res,rej)=>{
+      const to=setTimeout(()=>rej(new Error('video-load-timeout')),15000);
+      v.onloadeddata=()=>{clearTimeout(to);res();};
+      v.onerror=()=>{clearTimeout(to);rej(new Error('video-decode'));};
+    });
+
+    const cv=document.createElement('canvas');cv.width=tg.w;cv.height=tg.h;
+    const ctx=cv.getContext('2d',{alpha:false});
+    ctx.drawImage(v,0,0,tg.w,tg.h);
+    const stream=cv.captureStream(VIDEO_OUT_FPS);
+    // Звук берём через WebAudio и не подключаем к динамику: пользователь ничего не слышит.
+    try{
+      const AC=window.AudioContext||window.webkitAudioContext;
+      if(AC){
+        ac=new AC();
+        const src=ac.createMediaElementSource(v),dst=ac.createMediaStreamDestination();
+        src.connect(dst);
+        dst.stream.getAudioTracks().forEach(tr=>stream.addTrack(tr));
+        if(ac.resume)ac.resume().catch(()=>{});
+      }
+    }catch(e){}
+
+    const chunks=[];
+    rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:VIDEO_OUT_BPS,audioBitsPerSecond:128000});
+    rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
+    const stopped=new Promise(res=>{rec.onstop=res;});
+    const failed=new Promise((_,rej)=>{ui.failFn=rej;});
+    failed.catch(()=>{});
+    if(ui.cancelled)throw new Error('cancelled');
+    rec.start(1000);
+
+    const draw=()=>{try{ctx.drawImage(v,0,0,tg.w,tg.h);}catch(e){}};
+    const tick=()=>{
+      if(done)return;
+      draw();
+      if(v.requestVideoFrameCallback)v.requestVideoFrameCallback(tick);else requestAnimationFrame(tick);
+    };
+    tick();
+
+    document.addEventListener('visibilitychange',onVis);
+    try{if(navigator.wakeLock)wake=await navigator.wakeLock.request('screen');}catch(e){}
+
+    const ended=new Promise((res,rej)=>{v.onended=res;v.onerror=()=>rej(new Error('video-decode'));});
+    await v.play();
+
+    let lastT=-1,lastAdv=Date.now();
+    timer=setInterval(()=>{
+      if(done)return;
+      if(ui.aborted&&ui.aborted()){ui.cancelled=true;ui.failFn(new Error('cancelled'));return;}
+      const ct=v.currentTime||0;
+      if(ct>lastT+0.05){lastT=ct;lastAdv=Date.now();}
+      else if(!document.hidden&&!v.paused&&!v.ended&&Date.now()-lastAdv>15000)ui.failFn(new Error('stalled'));
+      const total=dur||(isFinite(v.duration)?v.duration:0);
+      if(ui.progress)ui.progress(total?ct/total:0,ct,total);
+    },500);
+
+    await Promise.race([ended,failed]);
+    await new Promise(r=>setTimeout(r,250));
+    draw();
+    if(rec.state!=='inactive')rec.stop();
+    await stopped;
+
+    const type=mime.split(';')[0];
+    let blob=new Blob(chunks,{type});
+    if(blob.size<2048)throw new Error('empty-result');
+    if(type==='video/webm')blob=await _webmInjectDuration(blob,dur||(isFinite(v.duration)?v.duration:0));
+    const ext=type==='video/mp4'?'.mp4':'.webm';
+    const base=(file.name||'video').replace(/\.[^.\\/]+$/,'');
+    wsAudit('video_compress_done',{type,w:tg.w,h:tg.h,before:file.size,after:blob.size});
+    return {blob,name:base+ext,type,size:blob.size,duration:dur,w:tg.w,h:tg.h};
+  }finally{cleanup();}
+}
 window.handleVideoSelect=async e=>{
+  const token=_openingToken,pid=activePid;
   _nativePickerOpen=false;
   if(processingFiles)return;
   const files=Array.from(e.target.files);
@@ -8157,19 +8447,43 @@ window.handleVideoSelect=async e=>{
   $('videoInput').value='';
   processingFiles=true;
   setInputsDisabled(true);
-  showProcessingToast('Подготовка видео…');
+  // Индикатор подготовки показываем только если проверка затянулась: для обычных роликов он не мигает.
+  let prepTimer=setTimeout(()=>showProcessingToast('Подготовка видео…'),700);
+  let warned=false;
   try{
-    for(const f of files){
+    for(let idx=0;idx<files.length;idx++){
+      const f=files[idx];
       if(f.size>MAX_FILE_SIZE){
         toast('Файл слишком большой','err');
+        warned=true;
         continue;
       }
-      pendingFiles.push({name:f.name,type:f.type,data:null,size:f.size,blob:f,isMedia:false,isVideo:true});
+      let item={name:f.name,type:f.type,data:null,size:f.size,blob:f,isMedia:false,isVideo:true};
+      const ui=_vcStart(f.name,idx,files.length);
+      ui.aborted=()=>token!==_openingToken||pid!==activePid;
+      {const open0=ui.open;ui.open=()=>{clearTimeout(prepTimer);open0();};}
+      try{
+        const r=await _compressVideo1080(f,ui);
+        if(r)item={...item,name:r.name,type:r.type,size:r.size,blob:r.blob};
+      }catch(err){
+        if(err&&err.message==='cancelled'){
+          if(token!==_openingToken||pid!==activePid)return;
+          break;
+        }
+        wsAudit('video_compress_failed',{error:String(err&&err.message||err),name:f.name,size:f.size});
+        toast('Не удалось уменьшить видео — будет отправлен оригинал','warn');
+        warned=true;
+      }
+      if(ui.cancelled)break;
+      if(token!==_openingToken||pid!==activePid)return;
+      pendingFiles.push(item);
     }
   }finally{
+    clearTimeout(prepTimer);
+    _vcEnd();
     processingFiles=false;
     setInputsDisabled(false);
-    hideProgressToast();
+    if(!warned)hideProgressToast();
     if(pendingFiles.length)updateFilePreview();
   }
 };
@@ -10326,12 +10640,12 @@ function scheduleAlbumRender(pid){
   },90));
 }
 async function loadChatHistory(pid,reset=false){
-  const started=performance.now();
+  const started=performance.now(),opening=_openingToken;
   // Групповые сообщения лежат под groupId, а активный чат — 'group:<id>'.
   if(typeof pid==='string'&&pid.startsWith('group:'))pid=pid.slice(6);
   const area=$('messagesArea');let msgs;
-  try{msgs=await kcTail(pid);}catch(e){storageWarning();if(activePid.replace(/^group:/,'')===pid&&reset){K.transition=false;K.opened='';activePid='';goHome();++_openingToken;}return;}const total=msgs.length;
-  if(activePid.replace(/^group:/,'')!==pid)return;
+  try{msgs=await kcTail(pid);}catch(e){if(opening!==_openingToken)return;storageWarning();if(activePid.replace(/^group:/,'')===pid&&reset){K.transition=false;K.opened='';activePid='';goHome();++_openingToken;}return;}const total=msgs.length;
+  if(opening!==_openingToken||activePid.replace(/^group:/,'')!==pid)return;
   if(reset)K.after=null;else if(K.after)return;
   const INITIAL_BATCH=30;
   const items=_buildDisplayItems(msgs);
@@ -10429,7 +10743,7 @@ async function loadChatHistory(pid,reset=false){
 
 // Догрузка более старых сообщений порциями по 30 при скролле к верхнему краю.
 async function loadOlderMessages(){
-  if(_loadingOlder||_historyNoMore||!activePid)return;
+  if(_loadingOlder||_historyNoMore||!activePid||K.transition||K.jump?.token===_openingToken)return;
   const area=$('messagesArea');if(!area)return;
   _loadingOlder=true;
   try{
@@ -10440,7 +10754,7 @@ async function loadOlderMessages(){
     let start=Math.max(0,end-96);
     while(start>0&&ix.rows[start]?.a&&ix.rows[start-1].a===ix.rows[start].a)start--;
     const all=await kcRange(ix,start,end);
-    if(opening!==_openingToken)return;
+    if(opening!==_openingToken||K.jump?.token===opening||kcRows()[0]?.dataset.msgid!==first)return;
     if(_historyOldestTime===null){
       _historyNoMore=true;return;
     }
@@ -10478,7 +10792,7 @@ async function loadOlderMessages(){
 }
 function appendOrReloadMsg(pid,m){
   if(activePid!==pid)return;
-  if(K.after&&!kcRow(m.id)){if(m.type==='sent')kcLatest();else $('scrollDownBtn').classList.add('visible');return;}
+  if(K.after&&!kcRow(m.id)){if(m.type==='sent'&&m.sendState!=='failed')kcLatest();else $('scrollDownBtn').classList.add('visible');return;}
   const area=$('messagesArea');
   // Второй и последующие элементы альбома требуют перестройки блока,
   // чтобы уже показанные фотографии объединились без дублей в DOM.
@@ -10523,15 +10837,15 @@ function appendOrReloadMsg(pid,m){
   renderedCount=area.querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]').length;
   
   // ИСПРАВЛЕНИЕ: Автоскролл вниз если сообщение отправлено мною или если были в конце
-  if(m.type==='sent'||(wasBot&&kcVisible(pid))){
-    // Отправленные сообщения всегда автоскроллятся в конец
-    // Откладываем прокрутку на 100ms, чтобы поле ввода успело скстаться в одну строку
+  if(m.type==='sent'||(wasBot&&kcVisible(pid)&&!K.stopAnchor)){
+    const token=_openingToken;
+    kcStopAnchor();area.scrollTop=area.scrollHeight;
+    _isScrollingUp=false;_lastScrollPos=area.scrollTop;
+    // Уточняем после сворачивания поля ввода, если сам читатель не начал прокрутку.
+    const placed=area.scrollTop;
     requestAnimationFrame(()=>{
-      setTimeout(()=>{
-        if(activePid!==pid||K.transition)return;area.scrollTop=area.scrollHeight;
-        _isScrollingUp=false;
-        _lastScrollPos=area.scrollHeight;
-      },100);
+      if(token!==_openingToken||activePid!==pid||K.transition||K.after||Math.abs(area.scrollTop-placed)>2)return;
+      area.scrollTop=area.scrollHeight;_lastScrollPos=area.scrollTop;
     });
   }else{
     // Входящие сообщения: показываем бейдж если пользователь не в конце
@@ -10774,7 +11088,7 @@ window.onMsgSearch=()=>{clearTimeout(K.findTimer);clrSrch();K.findTimer=setTimeo
 // ── LEAVE / DELETE ──
 window.leaveChat=async()=>{
   kcEndStickerPreview();
-  const leaving=activePid;
+  const leaving=activePid;kcRemember();kcStopAnchor();clearTimeout(K.scrollTimer);K.unreadAnchor=null;
   // ИСПРАВЛЕНИЕ: перед выходом из чата — отправляем сигнал остановки typing и activity.
   // Собеседник немедленно уберёт "печатает..." (как в Telegram).
   if (activePid && wsUp) {
@@ -10787,7 +11101,7 @@ window.leaveChat=async()=>{
     // Отправляем activity=null (стоп всех активностей)
     _sendActivityStop(activePid).catch(()=>{});
   }
-  if(activePid!==leaving)return;kcRemember();K.opened='';K.transition=false;++_openingToken;
+  if(activePid!==leaving)return;K.opened='';K.transition=false;++_openingToken;
   activePid='';stopPeerActivity();_stopConnDots();cancelEdit();cancelReply();resetMsgSearch();exitSelectionMode();closeAll();clearMediaPreview();if(isRecording)cancelRecording();_stopPreviewAudio();$('voicePreviewBar').classList.remove('active');
   // Закрываем видеоплеер если открыт
   if(typeof closeVideoLightbox==='function') window.closeVideoLightbox();
@@ -15693,14 +16007,56 @@ function kcRestoreDraft(pid){
   requestAnimationFrame(()=>{if(pid===activePid){i.style.height='auto';if(i.value)i.style.height=Math.min(120,i.scrollHeight)+'px';}});
 }
 function kcRemember(){
-  const pid=activePid;if(!pid||K.opened!==pid)return;
+  const pid=activePid;if(!pid||K.opened!==pid||K.transition)return;
   kcDraft(pid);
-  if(!opt('position'))return;
-  const key='k7.position.'+pid;
-  if(kcBottom()){if(lsGet(key,null))lsDel(key);return;}
-  const el=kcRow([...kcVisibleIds()][0]);if(!el)return;
-  lsSet(key,{id:el.dataset.msgid,offset:el.getBoundingClientRect().top-$('messagesArea').getBoundingClientRect().top});
+  if(!opt('position')||K.jump?.token===_openingToken)return;
+  const area=$('messagesArea'),key='k7.position.'+pid;
+  if(!area.clientHeight)return;
+  if(!K.after&&area.scrollHeight-area.scrollTop-area.clientHeight<=8){
+    if(lsGet(key,null))lsDel(key);
+    return;
+  }
+  const frame=area.getBoundingClientRect(),rows=kcRows();
+  // Запоминаем и частично видимую строку, включая альбомы и длинный текст.
+  const i=rows.findIndex(r=>{const b=r.getBoundingClientRect();return b.height&&b.bottom>frame.top+1&&b.top<frame.bottom;});
+  if(i<0)return;
+  const row=rows[i],offset=row.getBoundingClientRect().top-frame.top;
+  const pos={id:row.dataset.msgid,offset,time:Number(row.dataset.msgtime)||0,next:rows[i+1]?.dataset.msgid,prev:rows[i-1]?.dataset.msgid};
+  const old=lsGet(key,null);
+  if(old?.id!==pos.id||Math.abs(old.offset-offset)>.5||old.next!==pos.next||old.prev!==pos.prev)lsSet(key,pos);
 }
+function kcStopAnchor(){K.stopAnchor?.();K.stopAnchor=null;}
+function kcAlign(pid,row,offset,token){
+  kcStopAnchor();
+  const area=$('messagesArea');
+  let stopped=false,observer,timer,expected=area.scrollTop;
+  const events=['wheel','pointerdown','touchstart','keydown'];
+  function stop(){
+    stopped=true;clearTimeout(timer);observer?.disconnect();
+    events.forEach(name=>area.removeEventListener(name,stop,true));
+    area.removeEventListener('scroll',onScroll);
+    if(K.stopAnchor===stop)K.stopAnchor=null;
+  }
+  function onScroll(){if(Math.abs(area.scrollTop-expected)>2)stop();}
+  function align(){
+    if(stopped||activePid!==pid||token!==_openingToken||!row.isConnected)return stop();
+    const b=row.getBoundingClientRect(),frame=area.getBoundingClientRect();
+    const top=Math.max(1-b.height,Math.min(offset,frame.height-8));
+    const diff=b.top-frame.top-top;
+    if(Math.abs(diff)>.5)area.scrollTop+=diff;
+    expected=area.scrollTop;
+  }
+  K.stopAnchor=stop;align();
+  if(stopped)return;
+  events.forEach(name=>area.addEventListener(name,stop,{capture:true,passive:true}));
+  area.addEventListener('scroll',onScroll,{passive:true});
+  if(window.ResizeObserver){
+    observer=new ResizeObserver(align);observer.observe(area);
+    for(const child of area.children){observer.observe(child);if(child===row||child.contains(row))break;}
+  }
+  requestAnimationFrame(align);timer=setTimeout(stop,4000);
+}
+
 function kcScroll(){
   if(!activePid||K.transition)return;
   clearTimeout(K.scrollTimer);
@@ -15713,7 +16069,7 @@ async function kcRead(){
   try{
     if(kcBottom()){
       const c=(await loadChats()).find(x=>x.peerId===pid);
-      if(kcVisible(pid)&&kcBottom()&&(c?.unread||c?.marked))await updateChat(pid,{unread:0,marked:false});
+      if(kcVisible(pid)&&kcBottom()&&(c?.unread||c?.marked)){K.unreadAnchor=null;await updateChat(pid,{unread:0,marked:false});}
     }
     if(wsUp&&kcVisible(pid)){_flushPendingAcks(pid);await _sendChatReadReceipt(pid);}
   }finally{K.reading.delete(pid);}
@@ -15748,6 +16104,7 @@ function kcWindow(items,start,end,earlier=false,later=false){
   area.innerHTML='';area.appendChild(frag);_historyOldestTime=items[start]?.first??null;_historyNoMore=!earlier&&start===0;
   K.after=later||end<items.length?items[end-1].ids[0]:null;renderedCount=end-start;initFloatingDate();
   if(K.after)kcMoreControls(area);
+  if(K.unreadAnchor?.pid===activePid){const mark=kcRow(K.unreadAnchor.first);if(mark)kcDivider(mark);}
 }
 // Ограничиваем число строк, но оставляем привязку по ID при смене направления.
 function kcLimitRows(older){
@@ -15784,14 +16141,14 @@ async function kcAround(ix,i,before,after){
   return {items,earlier:start>0,later:end<ix.rows.length};
 }
 async function kcNext(auto=false){
-  const pid=activePid,mark=K.after;if(!mark||K.advancing)return;
+  const pid=activePid,token=_openingToken,mark=K.after;if(!mark||K.advancing||K.transition)return;
   K.advancing=true;
   try{
     const ix=await kcIndex(pid),i=ix.byId.get(mark);
-    if(pid!==activePid||K.after!==mark)return;
+    if(token!==_openingToken||pid!==activePid||K.after!==mark)return;
     if(i===undefined)return kcLatest();
     const {items,earlier,later}=await kcAround(ix,i,75,96);
-    if(pid!==activePid||K.after!==mark)return;
+    if(token!==_openingToken||pid!==activePid||K.after!==mark)return;
     const idx=items.findIndex(it=>it.ids.includes(mark));if(idx<0)return kcLatest();
     const top=kcRow(mark)?.getBoundingClientRect().top;
     const end=Math.min(items.length,idx+31);
@@ -15803,31 +16160,58 @@ async function kcNext(auto=false){
 }
 
 async function kcLatest(){
-  const pid=activePid;K.after=null;await loadChatHistory(pid,true);
-  if(activePid===pid){$('scrollBadge').textContent='';_isScrollingUp=false;updateScrollBtn();kcScroll();}
+  kcStopAnchor();
+  const pid=activePid,jump={token:_openingToken};
+  if(!pid)return;
+  // Не запоминаем предыдущий экран, если чат закрыли до окончания чтения из IndexedDB.
+  K.jump=jump;K.after=null;
+  if(opt('position')&&lsGet('k7.position.'+pid,null))lsDel('k7.position.'+pid);
+  try{
+    await loadChatHistory(pid,true);
+    if(activePid!==pid||jump.token!==_openingToken||K.jump!==jump)return;
+    $('scrollBadge').textContent='';_isScrollingUp=false;updateScrollBtn();kcScroll();
+  }finally{if(K.jump===jump)K.jump=null;}
 }
 function kcDivider(row){
   $('kUnread')?.remove();const el=document.createElement('div');el.id='kUnread';el.className='sys-msg';el.append(kcEl('span','sys-msg-pill','Непрочитанные сообщения'));
   const base=row.closest('.msg-row-outer')||row;base.parentNode.insertBefore(el,base);
 }
 async function kcRestore(pid,chat){
-  const pos=opt('position')&&lsGet('k7.position.'+pid,null);
+  const token=_openingToken,pos=opt('position')&&lsGet('k7.position.'+pid,null);
   const unread=Math.max(0,Number(chat.unread)||0);
-  let first;
-  if(unread){
-    const incoming=(await kcIndex(pid)).rows.filter(m=>m.r||m.call);
-    first=incoming.slice(-unread)[0]?.id;
+  let first,row,offset=0;
+  if(pos?.id||unread){
+    const ix=await kcIndex(pid);
+    if(pid!==activePid||token!==_openingToken)return;
+    if(unread)first=ix.rows.filter(m=>m.r||m.call).slice(-unread)[0]?.id;
+    if(pos?.id&&ix.rows.length){
+      let target=[pos.id,pos.next,pos.prev].find(id=>id&&ix.byId.has(id));
+      if(!target&&pos.time){
+        let l=0,r=ix.rows.length;
+        while(l<r){const mid=(l+r)>>1;if(ix.rows[mid].t<pos.time)l=mid+1;else r=mid;}
+        target=ix.rows[Math.min(l,ix.rows.length-1)].id;
+      }
+      if(target){
+        const at=ix.byId.get(target);
+        const shown=kcRow(target);
+        if(!shown||kcRows().indexOf(shown)<6){
+          const part=await kcAround(ix,at,35,64);
+          if(pid!==activePid||token!==_openingToken)return;
+          kcWindow(part.items,0,part.items.length,part.earlier,part.later);
+        }
+        row=kcRow(target);
+        if(target===pos.id&&Number.isFinite(pos.offset))offset=pos.offset;
+      }
+    }
   }
-  if(activePid!==pid)return;
-  let row=await kcReveal(pid,first||pos?.id);
-  if(pid!==activePid)return;
-  if(row){
-    if(first)kcDivider(row);
-    const area=$('messagesArea');
-    area.scrollTop+=row.getBoundingClientRect().top-area.getBoundingClientRect().top-(first?40:pos.offset||0);
-  }
-  kcScroll();
+  if(!row&&first){row=await kcReveal(pid,first);offset=40;}
+  if(pid!==activePid||token!==_openingToken)return;
+  K.unreadAnchor=first?{pid,first}:null;
+  if(first&&kcRow(first))kcDivider(kcRow(first));
+  if(row)kcAlign(pid,row,offset,token);
+  if(K.after)$('scrollDownBtn').classList.add('visible');
 }
+
 async function kcSearch(){
   clrSrch();const q=$('msgSearchInput').value.trim().toLowerCase(),pid=activePid,token=K.search;
   if(!q||!pid)return;
@@ -15920,6 +16304,8 @@ function kcEl(tag,cls='',text=''){
 }
 // Элементы K-Chat. Иконки совпадают с элементами меню и панели вложений.
 const kcIcons={
+  video:_UPI('<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>'),
+  x:_UPI('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
   archive:_UPI('<rect x="3" y="3" width="18" height="5" rx="1"/><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/>'),
   restore:_UPI('<path d="M5 10v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-9M8 6H3v4h5m8 0h5V6h-5m-4 8V2m-4 4 4-4 4 4"/>'),
   'eye-off':_UPI('<path d="m2 2 20 20M9.9 4.2A10 10 0 0 1 12 4c7 0 10 8 10 8a16 16 0 0 1-2.2 3.6M6.6 6.6A17 17 0 0 0 2 12s3 8 10 8a10 10 0 0 0 5.4-1.5M10 10a3 3 0 0 0 4 4"/>'),
@@ -17457,7 +17843,7 @@ function kcNetwork(){
   const c=CALL;if(!c?.relay)return;
   if(Date.now()-(c.networkAt||0)<800)return;c.networkAt=Date.now();
   if(!wsUp||ws?.readyState!==WebSocket.OPEN){ensureWS();return;}
-  _callProbe();_callResume(c,'network');
+  if(Date.now()-c.last>(c.farMuted?4000:1100)){_callProbe();_callResume(c,'network');}
   if(c.actx?.state!=='running')c.actx?.resume().catch(()=>{});
 }
 function kcCalls(){

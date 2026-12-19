@@ -368,11 +368,11 @@ html.median-android #scr-chat>.chat-header{
     body.power-save .vn-record-overlay.active .vn-circle-wrap{transform:none!important}
     body.power-save .vn-circle-wrap.urgent .vn-preview{animation:none!important}
     body.power-save .vn-preview{transition:filter .1s!important}
-    body.power-save .vn-control-capsule{transition:opacity .1s ease!important;transform:translate(-50%,0)!important}
+    body.power-save .vn-rec-dot{animation:none}
     body.power-save .vn-send-btn.launching{animation:none!important;opacity:0}
     /* Состояние паузы видео-кружка */
-    .vn-rec-time.paused{color:var(--b)!important;animation:none!important}
-    .vn-circle-wrap.paused .vn-ring-prog{stroke:var(--b)!important}
+    .vn-rec-time.paused{color:var(--muted)!important;animation:none!important}
+    .vn-circle-wrap.paused .vn-ring-prog{stroke:var(--g)!important}
     body.power-save .vn-circle-wrap.cancelling{animation:none!important;opacity:0}
     body.power-save .vn-backdrop{transition:opacity .1s ease!important}
     body.power-save .toast.processing::before{animation:none!important;opacity:1}
@@ -835,29 +835,37 @@ html.median-android #scr-chat>.chat-header{
     @keyframes micswitch{0%{transform:scale(1) rotate(0deg);opacity:1}40%{transform:scale(.62) rotate(90deg);opacity:0}41%{}100%{transform:scale(1) rotate(0deg);opacity:1}}
     @keyframes micring{0%{box-shadow:0 0 0 0 rgba(255,79,106,.45)}70%{box-shadow:0 0 0 10px rgba(255,79,106,0)}100%{box-shadow:0 0 0 0 rgba(255,79,106,0)}}
     /* VIDEO NOTE RECORDING OVERLAY */
-    .vn-record-overlay{position:fixed;inset:0;z-index:9000;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;opacity:0;transition:opacity .22s ease;background:transparent}
-    .vn-record-overlay.active{opacity:1;pointer-events:all}
-    .vn-backdrop{position:absolute;inset:0;background:rgba(4,4,16,.88);backdrop-filter:blur(0px);-webkit-backdrop-filter:blur(0px);transition:backdrop-filter .35s ease,-webkit-backdrop-filter .35s ease,opacity .35s ease;opacity:0}
-    .vn-record-overlay.active .vn-backdrop{backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);opacity:1}
-    /* Кружок + таймер — в центре экрана через flex, не смещаем padding */
-    .vn-circle-wrap{position:relative;width:248px;height:248px;flex-shrink:0;z-index:1;transform:scale(.4);opacity:0;transition:transform .42s cubic-bezier(.34,1.56,.64,1),opacity .28s ease}
-    .vn-record-overlay.active .vn-circle-wrap{transform:scale(1);opacity:1}
+    .vn-record-overlay{
+      position:fixed;left:0;right:0;top:0;bottom:0;z-index:9000;
+      display:flex;align-items:center;justify-content:center;
+      padding:var(--safe-t) 0 calc(68px + var(--safe-b));
+      visibility:hidden;opacity:0;pointer-events:none;transition:opacity .18s;
+    }
+    .vn-record-overlay.active{visibility:visible;opacity:1;pointer-events:auto}
+    .vn-backdrop{position:absolute;left:0;right:0;top:0;bottom:0;background:rgba(0,0,0,.6)}
+    .vn-circle-wrap{
+      --side:min(82vw,60vh,352px);
+      position:relative;width:var(--side);height:var(--side);flex:none;
+      z-index:1;border-radius:50%;overflow:hidden;
+    }
+    @supports(height:1dvh){.vn-circle-wrap{--side:min(82vw,60dvh,352px)}}
     @keyframes vnCircleCancel{
       0%{transform:scale(1);opacity:1}
       30%{transform:scale(1.06);opacity:1}
       100%{transform:scale(.3) rotate(15deg);opacity:0}
     }
     .vn-circle-wrap.cancelling{animation:vnCircleCancel .32s cubic-bezier(.4,0,.2,1) forwards}
-    .vn-preview{width:240px;height:240px;border-radius:50%;object-fit:cover;display:block;position:absolute;top:0px;left:4px;background:#111;transform:scaleX(-1);transition:transform .5s cubic-bezier(.34,1.56,.64,1),filter .3s}
-    .vn-preview.flipping{filter:brightness(.3) blur(2px)}
-    .vn-ring-svg{position:absolute;top:0;left:0;width:248px;height:248px;pointer-events:none}
-    .vn-ring-track{fill:none;stroke:rgba(255,255,255,.18);stroke-width:4}
+    /* Радиус кольца 120 в SVG 248×248. Для камеры оставляем одинаковый отступ с четырёх сторон. */
+    .vn-preview{
+      display:block;position:absolute;margin:0;max-width:none;max-height:none;left:1.6129%;top:1.6129%;width:96.7742%;height:96.7742%;
+      object-fit:cover;object-position:center;border-radius:50%;clip-path:circle(50% at center);
+      background:var(--surface);pointer-events:none;
+    }
+    .vn-ring-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:1}
+    .vn-ring-track{fill:none;stroke:var(--surface-3);stroke-width:4}
     .vn-ring-prog{fill:none;stroke:var(--g);stroke-width:4;stroke-linecap:round;transform:rotate(-90deg);transform-origin:50% 50%;transition:stroke-dashoffset .4s linear,stroke .25s,filter .25s}
-    /* Последние секунды записи — кольцо переливается тревожным цветом с глоу */
-    .vn-ring-prog.urgent{stroke:var(--err);filter:drop-shadow(0 0 6px var(--err))}
-    .vn-circle-wrap.urgent .vn-preview{box-shadow:0 0 0 0 rgba(255,79,106,0)}
-    @keyframes vnUrgentPulse{0%,100%{box-shadow:0 0 0 0 rgba(255,79,106,.55)}50%{box-shadow:0 0 0 10px rgba(255,79,106,0)}}
-    .vn-circle-wrap.urgent .vn-preview{animation:vnUrgentPulse 1s ease-out infinite}
+    .vn-ring-prog.urgent{stroke:var(--err)}
+
     /* Таймер под кружком */
     /* ══════════════════════════════════════════════════════
        📎 ATTACH SHEET — панель выбора медиа (Telegram-стиль)
@@ -955,74 +963,36 @@ html.median-android #scr-chat>.chat-header{
     body.power-save .attach-sheet{transition:transform .15s ease!important}
     body.power-save .attach-item{animation:none!important;opacity:1!important;transform:none!important}
     body.power-save .attach-grid.attach-items-animate .attach-item{animation:none!important;opacity:1!important;transform:none!important}
+    /* Нижняя строка записи повторяет панель ввода чата. */
     .vn-control-capsule{
-      position:absolute;bottom:max(28px,env(safe-area-inset-bottom));left:50%;
-      transform:translate(-50%,30px);
-      z-index:2;display:flex;align-items:center;gap:14px;
-      padding:10px 14px;border-radius:40px;
-      background:rgba(10,10,22,.78);
-      border:1px solid rgba(255,255,255,.08);
-      backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
-      box-shadow:0 8px 32px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.04);
-      opacity:0;transition:transform .4s cubic-bezier(.34,1.56,.64,1),opacity .3s ease;
+      position:absolute;bottom:0;left:0;right:0;z-index:2;
+      display:grid;grid-template-columns:44px 44px minmax(72px,1fr) 44px 44px;
+      column-gap:8px;align-items:center;justify-items:center;
+      padding:10px max(12px,calc((100% - 440px)/2)) calc(10px + var(--safe-b));
+      background:var(--bar);border-top:1px solid var(--hairline);
     }
-    .vn-record-overlay.active .vn-control-capsule{transform:translate(-50%,0);opacity:1}
-
-    .vn-rec-timer-wrap{display:flex;align-items:center;gap:8px;padding:0 4px}
-    .vn-rec-dot{width:8px;height:8px;border-radius:50%;background:var(--err);animation:recpulse 1s ease-in-out infinite;flex-shrink:0;box-shadow:0 0 8px rgba(255,79,106,.5)}
-    .vn-rec-time{font-family:'Inter',-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:19px;font-weight:700;color:#fff;letter-spacing:2.5px;min-width:54px;text-align:center;transition:color .25s}
+    .vn-rec-timer-wrap{grid-column:3;grid-row:1;display:flex;align-items:center;justify-content:center}
+    .vn-rec-dot{width:8px;height:8px;border-radius:50%;margin-right:7px;background:var(--err);animation:recpulse 1s ease-in-out infinite}
+    .vn-rec-time{line-height:1.2;font-family:inherit;font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text)}
     .vn-rec-time.urgent{color:var(--err)}
-    /* Кнопка отмены ✕ — слева в капсуле */
-    .vn-cancel-btn{
-      width:46px;height:46px;border-radius:50%;flex-shrink:0;
-      background:rgba(255,79,106,.14);border:1.5px solid rgba(255,79,106,.4);
-      display:flex;align-items:center;justify-content:center;
-      cursor:pointer;font-size:18px;color:var(--err);
-      transition:background .18s,transform .15s,border-color .18s;
+    .vn-circle-wrap.paused + .vn-control-capsule .vn-rec-dot{background:var(--muted);animation:none}
+    .vn-cancel-btn,.vn-flip-btn,.vn-pause-btn,.vn-send-btn{
+      grid-row:1;display:flex;align-items:center;justify-content:center;
+      width:44px;height:44px;border-radius:50%;background:var(--surface);border:1px solid var(--hairline);
+      color:var(--text);font-size:19px;cursor:pointer;transition:transform .12s,background .15s,opacity .15s;
     }
-    .vn-cancel-btn:active{transform:scale(.88);background:rgba(255,79,106,.28)}
-    .vn-cancel-btn.fading-out{transform:scale(.5);opacity:0;transition:transform .25s ease,opacity .25s ease}
-
-    /* Кнопка паузы ⏸/▶ — между таймером и отправкой */
-    .vn-pause-btn{
-      width:44px;height:44px;border-radius:50%;flex-shrink:0;
-      background:rgba(0,217,255,.1);border:1.5px solid rgba(0,217,255,.32);
-      display:flex;align-items:center;justify-content:center;
-      cursor:pointer;font-size:17px;color:var(--b);
-      transition:background .18s,transform .15s,border-color .18s;
-    }
-    .vn-pause-btn:active{transform:scale(.88);background:rgba(0,217,255,.22)}
-    .vn-pause-btn.paused{background:rgba(0,255,136,.12);border-color:rgba(0,255,136,.35);color:var(--g)}
-    .vn-pause-btn.paused:active{background:rgba(0,255,136,.22)}
-    .vn-pause-btn.fading-out{transform:scale(.5);opacity:0;transition:transform .25s ease,opacity .25s ease}
-    
-    .vn-flip-btn{
-      width:44px;height:44px;border-radius:50%;flex-shrink:0;
-      background:rgba(255,255,255,.08);border:1.5px solid rgba(255,255,255,.15);
-      display:flex;align-items:center;justify-content:center;
-      cursor:pointer;font-size:17px;color:#fff;
-      transition:background .18s,transform .15s,border-color .18s;
-    }
-    .vn-flip-btn:active{transform:scale(.88);background:rgba(255,255,255,.18)}
+    .vn-cancel-btn{grid-column:1;color:var(--err)}
+    .vn-pause-btn{grid-column:2}
+    .vn-pause-btn.paused{color:var(--g)}
+    .vn-flip-btn{grid-column:4}
+    .vn-send-btn{grid-column:5;color:white;border:none;font-size:20px}
+    .vn-control-capsule [onclick]:active{transform:scale(.9);background:var(--surface-3)}
+    .vn-control-capsule .fading-out{opacity:0}
+    @media(max-width:315px){.vn-control-capsule{column-gap:2px;padding-left:6px;padding-right:6px}}
     .vn-flip-btn.flipping{animation:vnFlipSpin .45s ease-in-out}
     @keyframes vnFlipSpin{from{transform:rotate(0)}to{transform:rotate(180deg)}}
 
-    /* Кнопка отправки ➤ — справа, акцентная, крупнее остальных */
-    .vn-send-btn{
-      width:54px;height:54px;border-radius:50%;flex-shrink:0;
-      background:var(--g);border:none;
-      display:flex;align-items:center;justify-content:center;
-      cursor:pointer;font-size:22px;color:#000;
-      box-shadow:0 4px 18px var(--g-40);
-      transition:box-shadow .18s,transform .15s;
-    }
-    .vn-send-btn:active{transform:scale(.9)}
-    @keyframes vnSendLaunch{
-      0%{transform:scale(1);opacity:1}
-      40%{transform:scale(1.25);opacity:1;box-shadow:0 4px 40px var(--g-40)}
-      100%{transform:scale(.3) translateY(40px);opacity:0}
-    }
-    .vn-send-btn.launching{animation:vnSendLaunch .38s cubic-bezier(.4,0,.2,1) forwards}
+    .vn-send-btn.launching{opacity:0;transform:scale(.9)}
     /* VIDEO NOTE BUBBLE */
     @keyframes vnBubbleIn{
       0%{opacity:0;transform:scale(.5) rotate(-12deg)}
@@ -2695,3 +2665,16 @@ body:has(#mediaViewer) .toast{z-index:16000}
 }
 
 body.kc-background * {animation-play-state:paused!important}
+
+/* ── Сжатие видео до 1080p: нижнее меню в стиле панели автоудаления (K-Chat 7.3.1) ── */
+.autodel-opt.vc-info{cursor:default}
+.autodel-opt.vc-info:hover,.autodel-opt.vc-info:active{background:none}
+.vc-text{min-width:0}
+.vc-name{font-size:15px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vc-sub{font-size:12.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vc-pct{font-size:15px;font-weight:700;color:var(--g);font-variant-numeric:tabular-nums}
+.vc-progress{padding:2px 28px 6px}
+.vc-track{height:6px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden}
+.vc-track i{display:block;height:100%;width:0;background:var(--g);border-radius:3px;transition:width .4s linear}
+.vc-hint{padding:8px 28px 10px;font-size:12.5px;line-height:1.4;color:var(--muted)}
+body.power-save .vc-track i{transition:none}
