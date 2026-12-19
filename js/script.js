@@ -1790,6 +1790,7 @@ const ACTIVITY_LABELS={
   recording_video:'записывает видео',
   sending_voice:'отправляет голосовое',
   sending_video:'отправляет видео',
+  sending_video_note:'отправляет видео кружок',
   sending_file:'отправляет файл',
   choosing_sticker:'выбирает стикер',
 };
@@ -2109,6 +2110,7 @@ async function kcPumpFiles(now){
         !it.blocked && (it.type === 'file' || it.type === 'video_note' || it.type === 'voice') && (!it.nextTry || it.nextTry <= now));
       if (fileItem) {
         _uploadingFileId = fileItem.msgId;
+        const stopActivity=kcStartTransferActivity(fileItem.peerId,fileItem);
         try {
           const ok = await uploadFileToServer(fileItem);
           if (ok) {
@@ -2123,6 +2125,7 @@ async function kcPumpFiles(now){
           _outboxPatch(fileItem.msgId, { nextTry: Date.now() + 20000, attempts: (fileItem.attempts || 0) + 1 });
           if((fileItem.attempts||0)>=7&&_outboxLoad().some(x=>x.msgId===fileItem.msgId)){_outboxPatch(fileItem.msgId,{blocked:'timeout'});kcFail(fileItem,'timeout');}
         } finally {
+          stopActivity();
           _uploadingFileId = null;
         }
       }
@@ -2791,7 +2794,7 @@ let _lastGroupAct='';
 async function _sendGroupActivity(pid,type){
   const g=await _groupByPid(pid);if(!g||!wsUp)return;
   const mark=g.groupId+type+Math.floor(Date.now()/2000);if(mark===_lastGroupAct)return;_lastGroupAct=mark;
-  wsSend({type:'group-activity',groupId:g.groupId,payload:payloadToB64(await encData(ENC.encode(JSON.stringify({activityType:type})),await _groupKeyObj(g)))});
+  wsSend({type:'group-activity',ephemeral:true,groupId:g.groupId,payload:payloadToB64(await encData(ENC.encode(JSON.stringify({activityType:type})),await _groupKeyObj(g)))});
 }
 function _setGroupActivity(gid,from,type){
   const map=_groupActivity.get(gid)||new Map();_groupActivity.set(gid,map);
@@ -2818,6 +2821,7 @@ async function _renderGroupStatus(){
   setPeerStatus('offline',`участников: ${all.length}, в сети: ${on}`);
 }
 async function _sendActivitySignal(pid,activityType){
+  if(kcTransferActivity.has(pid))activityType=[...kcTransferActivity.get(pid).values()].at(-1);
   if(String(pid).startsWith('group:'))return _sendGroupActivity(pid,activityType);
   const key=keyCache[pid];if(!key||!wsUp)return;
   try{const enc=await encData(ENC.encode(JSON.stringify({type:'activity',activityType,ts:Date.now()})),key);wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),ephemeral:true,silentPush:true});}catch(e){}
@@ -2849,7 +2853,23 @@ function _stopStickerActivity(){
   // Отправляем null-сигнал чтобы собеседник немедленно убрал статус
   if(activePid&&wsUp)_sendActivitySignal(activePid,null);
 }
-async function _sendActivityStop(pid){await _sendActivitySignal(pid,null);}
+// Activity belongs to the actual transfer, not the currently open chat.
+const kcTransferActivity=new Map();
+function kcTransferType(item){
+  if(item.type==='voice'||item.kind==='voice')return 'sending_voice';
+  if(item.type==='video_note'||item.kind==='videoNote'||item.videoNote||item.fileInfo?.isVideoNote)return 'sending_video_note';
+  if(/^video\//i.test(item.fileInfo?.type||item.mime||''))return 'sending_video';
+  return 'sending_file';
+}
+function kcStartTransferActivity(pid,item){
+  if(!pid||pid===MY_ID)return ()=>{};
+  const type=kcTransferType(item),entry=kcTransferActivity.get(pid)||new Map(),id=Symbol();
+  kcTransferActivity.set(pid,entry);entry.set(id,type);
+  const pulse=()=>{if(wsUp&&entry.has(id)&&[...entry.keys()].at(-1)===id)Promise.resolve(_sendActivitySignal(pid,type)).catch(()=>{});};
+  pulse();const timer=setInterval(pulse,2500);
+  return ()=>{clearInterval(timer);entry.delete(id);if(!entry.size){kcTransferActivity.delete(pid);Promise.resolve(_sendActivitySignal(pid,null)).catch(()=>{});}else Promise.resolve(_sendActivitySignal(pid,[...entry.values()].at(-1))).catch(()=>{});};
+}
+async function _sendActivityStop(pid){if(!kcTransferActivity.has(pid))await _sendActivitySignal(pid,null);}
 
 // ИСПРАВЛЕНИЕ 2: читаем blob → data: URL ДО сохранения в IndexedDB
 // msgIdFromCaller: если передан — используем его как fileId (не создаём новое сообщение в IDB/DOM)
@@ -3394,7 +3414,7 @@ function kcFeature(name){
   const cache=K.features||(K.features=new Map());
   if(!cache.has(name))cache.set(name,new Promise((resolve,reject)=>{
     const script=document.createElement('script'),key='kc73_'+name;
-    script.src='js/'+name+'.js?v=7.4.1';
+    script.src='js/'+name+'.js?v=7.4.2';
     script.onerror=()=>{cache.delete(name);script.remove();reject(Error('Не удалось загрузить модуль'));};
     script.onload=()=>{
       const fn=window[key];delete window[key];
@@ -6606,6 +6626,7 @@ let currentScreen='scr-home';
 let _goScreenTimer=null;
 function goScreen(id){
   const target=$(id);if(!target)return;
+  if(currentScreen==='scr-chat'&&id!=='scr-chat'){kcStopAnchor();kcRemember();}
   if(_goScreenTimer){clearTimeout(_goScreenTimer);_goScreenTimer=null;}
   target.classList.remove('is-offscreen');
   document.body.classList.add('is-transitioning');
@@ -7855,7 +7876,7 @@ window.openChatById=async function(pid){
   // ВАЖНО: сначала готовим данные и разметку, и только потом запускаем
   // анимацию перехода. Раньше экран уезжал, а затем главный поток блокировался
   // на IndexedDB и построении сотен строк — отсюда «зависло-прыгнуло».
-  kcRemember();kcStopAnchor();K.unreadAnchor=null;K.transition=true;K.opened='';
+  kcStopAnchor();kcRemember();K.unreadAnchor=null;K.transition=true;K.opened='';
   _sendActiveChatState();
   const token=++_openingToken;
   closeFab();resetMsgSearch();exitSelectionMode();clearMediaPreview();
@@ -7899,6 +7920,10 @@ window.openChatById=async function(pid){
 
   // Теперь переход: контент уже готов, главный поток свободен.
   goScreen('scr-chat');
+  if(IS_MEDIAN||window.median||/Android.*; wv\)/i.test(navigator.userAgent)){
+    await new Promise(resolve=>{const start=performance.now();const check=()=>{if(token!==_openingToken||performance.now()-start>=500||($('messagesArea').clientHeight>0&&performance.now()-start>=360))resolve();else setTimeout(check,30);};check();});
+    if(token!==_openingToken)return;
+  }
   try{await kcRestore(pid,chat);}catch(e){console.warn('[history] restore',e);}
   if(token!==_openingToken)return;
   K.transition=false;K.opened=pid;kcScroll();
@@ -8600,7 +8625,7 @@ async function _groupQueueMessage(g,m,fi){
     const blob=fi?.blob||((m.kind&&m.kind!=='text'&&m.kind!=='sticker')?await kcUploadSource(m.id):null);
     let fileId=null;
     if(blob){
-      const uploaded=await _withGroupUploadSlot(()=>_groupStoreBlob(g,m,m.id,blob));
+      const uploaded=await _withGroupUploadSlot(async()=>{const stop=kcStartTransferActivity(_groupPid(g.groupId),m);try{return await _groupStoreBlob(g,m,m.id,blob);}finally{stop();}});
       if(!uploaded){_groupInflight.delete(m.id);return;}
       fileId=m.fileId=m.id;
     }else if(m.kind&&m.kind!=='text'&&m.kind!=='sticker'){console.warn('[groups] no local file for',m.id);return;}
@@ -11088,7 +11113,7 @@ window.onMsgSearch=()=>{clearTimeout(K.findTimer);clrSrch();K.findTimer=setTimeo
 // ── LEAVE / DELETE ──
 window.leaveChat=async()=>{
   kcEndStickerPreview();
-  const leaving=activePid;kcRemember();kcStopAnchor();clearTimeout(K.scrollTimer);K.unreadAnchor=null;
+  const leaving=activePid;kcStopAnchor();kcRemember();clearTimeout(K.scrollTimer);K.unreadAnchor=null;
   // ИСПРАВЛЕНИЕ: перед выходом из чата — отправляем сигнал остановки typing и activity.
   // Собеседник немедленно уберёт "печатает..." (как в Telegram).
   if (activePid && wsUp) {
@@ -16011,7 +16036,7 @@ function kcRemember(){
   kcDraft(pid);
   if(!opt('position')||K.jump?.token===_openingToken)return;
   const area=$('messagesArea'),key='k7.position.'+pid;
-  if(!area.clientHeight)return;
+  if(!area.clientHeight||currentScreen!=='scr-chat')return;
   if(!K.after&&area.scrollHeight-area.scrollTop-area.clientHeight<=8){
     if(lsGet(key,null))lsDel(key);
     return;
@@ -16060,7 +16085,7 @@ function kcAlign(pid,row,offset,token){
 function kcScroll(){
   if(!activePid||K.transition)return;
   clearTimeout(K.scrollTimer);
-  K.scrollTimer=setTimeout(()=>{if(kcVisible(activePid)){kcRemember();kcRead().catch(storageWarning);}},220);
+  K.scrollTimer=setTimeout(()=>{if(kcVisible(activePid)){if(!K.stopAnchor)kcRemember();kcRead().catch(storageWarning);}},220);
 }
 async function kcRead(){
   const pid=activePid;
@@ -17922,6 +17947,8 @@ function kcInit(){
   send.oncontextmenu=e=>e.preventDefault();
 
   window.addEventListener('pagehide',kcRemember);
+  document.addEventListener('freeze',kcRemember);
+  $('messagesArea').addEventListener('touchend',()=>{if(kcVisible(activePid))kcRemember();},{passive:true});
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden){kcRemember();_sendActiveChatState();return;}
     _sendActiveChatState();kcDue();kcResumeView();if(CALL?.relay)kcNetwork();
