@@ -1,25 +1,26 @@
 ﻿/* ================================================================
-   K-Chat Service Worker — v148
+   K-Chat Service Worker — v149
    Навигация получает свежий HTML с резервной копией для офлайн-запуска.
    Версионные JS и CSS берём из кэша этой сборки.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v148';
+const CACHE_NAME = 'kchat-v149';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './css/style.css','./css/style.css?v=7.5.1',
-  './js/script.js','./js/script.js?v=7.5.1',
-  './js/crop.js?v=7.5.1','./js/storage.js?v=7.5.1',
+  './css/style.css','./css/style.css?v=8.0.0',
+  './js/script.js','./js/script.js?v=8.0.0',
+  './js/crop.js?v=8.0.0','./js/storage.js?v=8.0.0',
+  './js/signal/protocol.js?v=8.0.0','./js/signal/signal_wasm.js?v=8.0.0','./js/signal/signal_wasm_bg.wasm?v=8.0.0',
+  './js/argon/argon2-bundled.min.js?v=1.18.0',
   './stickers.js',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
 ];
 
 const CDN_ASSETS = [
-  'https://cdn.jsdelivr.net/npm/argon2-browser@1.18.0/dist/argon2-bundled.min.js',
   'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap'
 ];
 
@@ -98,7 +99,7 @@ self.addEventListener('fetch', event => {
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
-    if(url.origin===self.location.origin&&url.searchParams.get('v')==='7.5.1'&&/\.(css|js)$/.test(url.pathname))
+    if(url.origin===self.location.origin&&url.searchParams.get('v')==='8.0.0'&&/\.(css|js)$/.test(url.pathname))
       return cacheFirst(cache,req);
     if (isCodeRequest(req, url)) {
       const res = await networkFirst(cache, req, 1500);
