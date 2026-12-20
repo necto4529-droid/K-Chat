@@ -1913,7 +1913,7 @@ async function pqGuard(p,id,receiving=false){
 async function pqOpen(){
   await _vaultReady;
   if(!pqModule){
-    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.0').then(m=>m.connect({
+    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.1').then(m=>m.connect({
       me:MY_ID,database:openMessagesDB,master:_vaultDEK,rpc:pqRPC,guard:pqGuard
     })).finally(()=>{pqStarting=null;});
     pqModule=await pqStarting;
@@ -1959,12 +1959,6 @@ async function pqHasPeer(p){
     r.onsuccess=()=>ok(!!r.result);r.onerror=()=>no(r.error);
   });
 }
-function paddedJSON(env){
-  const data=ENC.encode(JSON.stringify(env));
-  if(!['msg','edit','reaction'].includes(env.type))return data;
-  const padded=new Uint8Array(Math.ceil(data.length/256)*256);padded.fill(32);padded.set(data);return padded;
-}
-
 function kcSession(me,sendControl){
   const wc=crypto.subtle, pending=new Map(), busy=new Map();
   const id=(p,side)=>['kchat75',me,p,side];
@@ -2094,7 +2088,7 @@ function kcSession(me,sendControl){
       }
       const c=s.c,n=c.n,sid=c.sid;
       const mk=await step(c),iv=crypto.getRandomValues(new Uint8Array(12));
-      const ct=await wc.encrypt({name:'AES-GCM',iv,additionalData:auth(me,p,wire,sid,n)},mk,paddedJSON(env));
+      const ct=await wc.encrypt({name:'AES-GCM',iv,additionalData:auth(me,p,wire,sid,n)},mk,bytes(env));
       // Binary inner framing avoids a second Base64 copy of stickers and inline media.
       const out=new Uint8Array(41+ct.byteLength);
       out[0]=0x75;out.set(ENC.encode(sid),1);new DataView(out.buffer).setUint32(25,n);
@@ -2106,7 +2100,7 @@ function kcSession(me,sendControl){
     });
     if(!packet)start(p).catch(()=>{});
     if(packet)return packet;
-    return encData(paddedJSON({...env,kc75:true}),base);
+    return encData(bytes({...env,kc75:true}),base);
   }
   async function receive(p,wire,buf,base,apply){
     const raw=new Uint8Array(await decData(buf,base));

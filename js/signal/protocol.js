@@ -132,7 +132,8 @@ export async function connect({me,database,master,rpc,guard}){
         s.hint=[g.id,k.id];
       }
       const buf=bytes({v:8,from:me,to:p,wire:w,env});
-      const plain=new Uint8Array(Math.ceil((buf.length+4)/256)*256);
+      // The same four-byte length prefix also lets the receiver read older padded frames.
+      const plain=new Uint8Array(buf.length+4);
       new DataView(plain.buffer).setUint32(0,buf.length);plain.set(buf,4);buf.fill(0);
       let msg;
       try{msg=own(await S.encryptMessage(plain,b,a,sessions,ids));}finally{plain.fill(0);}
