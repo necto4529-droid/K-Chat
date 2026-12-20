@@ -126,8 +126,10 @@ async function accountId(){
   if(old)return old.toLowerCase();
   deviceCredential=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
   const sum=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('KChat-ID-802/'+deviceCredential)));
-  const hex=Array.from(sum.slice(0,10),b=>b.toString(16).padStart(2,'0')).join('');
-  return 'bc-'+hex.slice(0,10)+'-'+hex.slice(10);
+  // Короткий удобный ID: bc-xxxx-xxxx (a-z, 0-9). Сервер проверяет, что он выведен из ключа входа.
+  const A='0123456789abcdefghijklmnopqrstuvwxyz';
+  let short='';for(let i=0;i<8;i++)short+=A[sum[i]%36];
+  return 'bc-'+short.slice(0,4)+'-'+short.slice(4);
 }
 async function unlockCredential(){
   const k='auth802:'+MY_ID,aad=ENC.encode(k);
@@ -2583,7 +2585,7 @@ async function _sendOutboxItem(item) {
     ? await kcDirect.seal(pid,item.msgId,env,key,true)
     : await encData(ENC.encode(JSON.stringify(env)),key);
   const payload=payloadToB64(enc);
-  const outgoing={type:'send-msg',target:pid,msgId:item.msgId,payload,...(item.type==='voice'?{voice805:true}:{}),silentPush:item.type==='live'};
+  const outgoing={type:'send-msg',target:pid,msgId:item.msgId,payload,...(item.type==='voice'?{voice805:true}:{}),silentPush:['live','profile-update'].includes(item.type)};
   wsAudit('msg_send_attempt',{msgId:item.msgId,type:item.type,target:pid,bytes:payload.length});
   // Оставляем запас относительно серверного MAX_PAYLOAD: oversized inline-
   // фото/голосовые блокируются локально и больше не выбивают весь WebSocket.
@@ -2734,10 +2736,10 @@ function _onMsgRejected(msgId, reason) {
   const item = _outboxLoad().find(x => x.msgId === msgId);
   wsAudit('msg_rejected',{msgId,reason:String(reason||'')});
   if (item) {
-    if(reason==='privacy'){unavailable804.add(item.peerId);contactBar804(activePid);}
+    if(reason==='privacy'){unavailable804.add(item.peerId);kcTouch(asked804,item.peerId,Date.now(),64);contactBar804(activePid);}
     _outboxPatch(msgId,{blocked:reason||'rejected'});kcFail(item,reason);
 
-    toast('Сообщение не отправлено: ' + (reason==='privacy'?'получатель ограничил сообщения':reason==='queue-full'?'очередь получателя заполнена, повторите позже':reason === 'bad-target' ? 'неверный ID' : reason), 'err');
+    toast('Сообщение не отправлено: ' + (reason==='privacy'?'получатель принимает сообщения только от контактов. Ему отправлен запрос в контакты':reason==='queue-full'?'очередь получателя заполнена, повторите позже':reason === 'bad-target' ? 'неверный ID' : reason), 'err');
   }
 }
 
@@ -4822,7 +4824,7 @@ async function onWS(msg){
         toast('Не удалось сохранить ограничения на сервере','warn');
       }return;
     case 'call-unavailable':
-      if(CALL?.id===msg.callId){unavailable804.add(CALL.peer);contactBar804(activePid);toast('Звонок сейчас недоступен','warn');endCall(false);}return;
+      if(CALL?.id===msg.callId){unavailable804.add(CALL.peer);kcTouch(asked804,CALL.peer,Date.now(),64);contactBar804(activePid);toast('Звонок недоступен. Если собеседник принимает звонки только от контактов, ему отправлен запрос в контакты','warn');endCall(false);}return;
     case 'registered':
       if(ws){
         ws.privacy805=!!msg.privacy805;ws.access802=!!msg.access802;ws.requests804=Array.isArray(msg.contactRequests804);
@@ -4957,7 +4959,8 @@ async function onWS(msg){
         const item=_outboxLoad().find(x=>x.msgId===msg.fileId);
         if(item){_outboxPatch(msg.fileId,{blocked:'privacy'});kcFail(item,'privacy');}
       }
-      if(['privacy','quota'].includes(msg.reason))toast(msg.reason==='quota'?'Лимит хранения файлов исчерпан':'Получатель ограничил приём файлов','warn');
+      if(msg.reason==='privacy'){const it=_outboxLoad().find(x=>x.msgId===msg.fileId);if(it){unavailable804.add(it.peerId);kcTouch(asked804,it.peerId,Date.now(),64);contactBar804(activePid);}}
+      if(['privacy','quota'].includes(msg.reason))toast(msg.reason==='quota'?'Лимит хранения файлов исчерпан':'Получатель принимает файлы только от контактов. Ему отправлен запрос в контакты','warn');
       const w=storeAckWaiters.get('hdr_'+msg.fileId);
       if(w)w.resolve(null);
       wsAudit('file_header_rejected',{fileId:msg.fileId,reason:msg.reason||'unknown'});
@@ -6128,14 +6131,16 @@ const groups805={
 const modes805={all:'Все',contacts:'Контакты',none:'Никто'};
 const key805='k7.privacy805.'+MY_ID;
 function rules805(){
+  // Видимость ID не настраивается: ID всегда виден всем (поле остаётся только для совместимости с сервером).
   const saved=lsGet(key805,null);
-  if(saved)return saved;
+  if(saved){saved.id={mode:'all',yes:[],no:[]};return saved;}
   const result={};
   for(const k of Object.keys(groups805)){
     const contacts=k==='inbox'?opt('contactsInbox',false):k==='calls'?opt('contactsCalls',false):false;
     const none=k==='seen'&&!lsGet('bc_last_seen_enabled',false);
     result[k]={mode:none?'none':contacts?'contacts':'all',yes:[],no:k==='seen'?kcExceptions():[]};
   }
+  result.id={mode:'all',yes:[],no:[]};
   return result;
 }
 function allow805(k,id,rule=rules805()[k]){
@@ -6149,7 +6154,9 @@ function summary805(r){
 function paint805(){
   const card=$('privacy805');if(!card)return;
   const rules=rules805();
+  card.querySelector('[data-rule="id"]')?.remove();
   for(const [k,[name,icon]] of Object.entries(groups805)){
+    if(k==='id')continue;
     let row=card.querySelector('[data-rule="'+k+'"]');
     if(!row){
       row=kcOption(card,icon,name,'',()=>editor805(k),kcEl('span','value805'));
@@ -7445,7 +7452,12 @@ async function showChatCtx(pid,tx,ty){
 async function renderChatList(){
   const list=$('chatList'),empty=$('emptyChatsPlaceholder');
   const q=($('homeSearch')?.value||'').toLowerCase().trim();
-  let chats=await loadChats();kcTabs(chats);
+  let chats=await loadChats();
+  // «Избранное» должно быть в списке сразу, даже у нового пользователя (без перезахода).
+  if(!K.boot803&&!chats.some(c=>c.peerId===MY_ID)){
+    try{await initFavoritesChat();chats=await loadChats();}catch(e){console.warn('[favorites]',e);}
+  }
+  kcTabs(chats);
   // Сортировка: Избранное → Закреплённые (по pinOrder убыв.) → Остальные (по lastMsgTime)
   // pinOrder — timestamp закрепления. Последний закреплённый → вверху (как в Telegram).
   // Новые сообщения НЕ меняют порядок закреплённых чатов.
@@ -7713,23 +7725,6 @@ function decide804(peer,accept){
   if(supports804())wsSend({type:'contact-decide804',peer,accept});
   refresh804();
 }
-function ask804(peer){
-  if(!canContact804(peer)||!saved804(peer))return;
-  if(!supports804())return toast('Для запроса нужно подключение к обновлённому серверу','warn');
-  if(recentlyAsked804(peer))return toast('Запрос уже отправлен');
-  if([...pending804.values()].includes(peer))return;
-  const requestId=uid();
-  pending804.set(requestId,peer);
-  if(!wsSend({type:'contact-ask804',peer,requestId})){
-    pending804.delete(requestId);toast('Повторите запрос после подключения','warn');return;
-  }
-  kcLater('ask804:'+requestId,12000,()=>{
-    if(pending804.delete(requestId))toast('Нет подтверждения от сервера','warn');
-  });
-}
-function confirmAsk804(id){
-  return _secPrompt({title:'Попросить добавить вас?',text:'Пользователь @'+id+' увидит ваш ID, если принимает запросы. Тексты сообщений и файлы в запрос не входят.',ok:'Отправить запрос'}).then(ok=>{if(ok)ask804(id);});
-}
 function ack804(msg){
   const id=pending804.get(msg.requestId);if(!id)return;
   pending804.delete(msg.requestId);
@@ -7752,16 +7747,14 @@ function contactBar804(id){
   const box=$('contactBar804');if(!box)return;
   const chat=_chatsCache?.find(c=>c.peerId===id);
   const known=canContact804(id)&&saved804(id);
-  const ask=known&&supports804()&&!recentlyAsked804(id)&&unavailable804.has(id);
-  const show=canContact804(id)&&!chat?.isGroup&&!chat?.hideContact804&&(!known||ask);
+    const show=canContact804(id)&&!chat?.isGroup&&!chat?.hideContact804&&!known;
   box.hidden=!show;
   if(!show)return;
-  const mode=id+(ask?':ask':':add');
+  const mode=id+':add';
   if(box.dataset.mode===mode)return;
   box.dataset.mode=mode;box.textContent='';
-  const add=kcButton(ask?'Попросить добавить меня':'Добавить в контакты',async()=>{
+  const add=kcButton('Добавить в контакты',async()=>{
     if(id!==activePid||!canContact804(id))return;
-    if(ask)return confirmAsk804(id);
     await add804(id);
   },'contact-act804');
   add.prepend(kcRowIcon('user-round','settings-tog-icon'));
@@ -7775,30 +7768,17 @@ function contactBar804(id){
 }
 function profileContact804(m,id){
   const card=m.querySelector('#profileContacts804');if(!card)return;
-  const known=saved804(id);
   card.textContent='';
-  card.hidden=!canContact804(id)||(known&&!supports804());
+  card.hidden=!canContact804(id)||saved804(id);
   if(card.hidden)return;
-  if(known&&recentlyAsked804(id)){
-    kcOption(card,'user-round','Сервер принял запрос','Собеседник сам решит, добавлять ли вас.');
-    return;
-  }
-  kcOption(card,'user-round',known?'Попросить добавить меня':'Добавить в контакты',
-    known?'Отправить запрос со своим ID':'',async()=>{
-      if(known)return confirmAsk804(id);
-      await add804(id);
-    });
+  kcOption(card,'user-round','Добавить в контакты','',async()=>{await add804(id);});
 }
 function requestSwitch804(){
-  const panel=$('askOnAdd804');panel.textContent='';panel.hidden=!supports804();
-  if(panel.hidden)return;
-  const sw=kcEl('div','settings-tog-sw');sw.append(kcEl('div','settings-tog-knob'));
-  const row=kcOption(panel,'user-round','Попросить добавить меня','Отправить собеседнику мой ID',()=>{
-    row.setAttribute('aria-checked',String(sw.classList.toggle('on')));
-  },sw);
-  row.setAttribute('role','switch');row.setAttribute('aria-checked','false');
+  // Переключатель убран: запрос в контакты уходит автоматически, когда собеседник
+  // принимает сообщения/звонки только от контактов, а вас в контактах у него нет.
+  const panel=$('askOnAdd804');if(panel){panel.textContent='';panel.hidden=true;}
 }
-async function add804(id,open=false,ask=false){
+async function add804(id,open=false){
   if(!personal804(id))return toast(id===MY_ID?'Нельзя добавить себя':'Проверьте ID собеседника','err');
   if(!canContact804(id))return toast('Контакт недоступен','warn');
   const contacts=loadContacts();
@@ -7810,7 +7790,6 @@ async function add804(id,open=false,ask=false){
   contacts.push({id,name:profile.name===id?'':profile.name||'',nameSource:'profile',added:Date.now(),avatar:profile.avatar==='👤'?null:profile.avatar,avatarSource:'profile'});
   saveContacts(contacts);decide804(id,true);
   if(['avatar','about'].some(k=>rules805()[k].mode==='contacts'))revise805();
-  if(ask&&!incoming)ask804(id);
   if($('addContactModal').classList.contains('open'))closeAddContact();
   refresh804();renderContacts();_sendPresenceSubscriptions();
   toast('Контакт добавлен');
@@ -7827,7 +7806,7 @@ async function add804(id,open=false,ask=false){
 window.saveContact=async()=>{
   const id=$('newContactId').value.trim().toLowerCase().replace(/^@/,'');
   if(!id)return toast('Введите ID','err');
-  try{await add804(id,_openChatAfterSave,!!$('askOnAdd804')?.querySelector('[aria-checked="true"]'));}
+  try{await add804(id,_openChatAfterSave,false);}
   catch{storageWarning();}
 };
 
