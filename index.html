@@ -2,13 +2,12 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; script-src-attr 'none'; connect-src 'self' wss://5.230.179.99 https://5.230.179.99 blob: data:; img-src 'self' blob: data:; media-src 'self' blob: data: https://5.230.179.99; font-src 'self' data:; style-src 'self' 'unsafe-inline'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
   <title>K-Chat · E2EE + Push</title>
-  <script src="js/argon/argon2-bundled.min.js?v=1.18.0" async id="kcArgon" onerror="this.dataset.failed=1"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <link rel="stylesheet" href="css/style.css?v=8.0.0">
+  <script src="js/argon/argon2-bundled.min.js?v=1.18.0" async id="kcArgon"></script>
+  <link rel="stylesheet" href="css/style.css?v=8.0.3">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#101319">
   <meta name="mobile-web-app-capable" content="yes">
@@ -16,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=8.0.1" defer></script>
+  <script src="js/script.js?v=8.0.3" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -30,8 +29,8 @@
       <span class="net-type-badge" id="netTypeBadge">4G</span>
     </div>
     <div class="home-header-actions">
-            <div class="home-hdr-btn" onclick="showContacts()" title="Контакты"><svg class="lucide-icon lucide lucide-user-round" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg></div>
-      <div class="home-hdr-btn" onclick="openSettings()" title="Настройки"><svg class="lucide-icon lucide lucide-settings" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></div>
+            <div class="home-hdr-btn" data-kc-click="0" title="Контакты"><svg class="lucide-icon lucide lucide-user-round" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg></div>
+      <div class="home-hdr-btn" data-kc-click="1" title="Настройки"><svg class="lucide-icon lucide lucide-settings" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></div>
     </div>
   </div>
   <div class="home-search-wrap">
@@ -52,24 +51,24 @@
   <div class="fab-wrap" id="fabWrap">
     <div class="fab-menu" id="fabMenu">
       <div class="fab-menu-item">
-        <div class="fab-menu-btn new-chat" onclick="onNewChat()"><svg class="lucide-icon lucide lucide-user-round" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg></div>
+        <div class="fab-menu-btn new-chat" data-kc-click="2"><svg class="lucide-icon lucide lucide-user-round" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg></div>
         <span class="fab-menu-label">Новый чат</span>
       </div>
       <div class="fab-menu-item">
-        <div class="fab-menu-btn new-group" onclick="onNewGroup()">👥</div>
+        <div class="fab-menu-btn new-group" data-kc-click="3">👥</div>
         <span class="fab-menu-label">Новая группа</span>
       </div>
     </div>
-    <div class="fab-main" id="fabMain" onclick="toggleFab()"><span class="fab-icon">＋</span></div>
+    <div class="fab-main" id="fabMain" data-kc-click="4"><span class="fab-icon">＋</span></div>
   </div>
 </div>
 
 <!-- CONTACTS -->
 <div class="screen" id="scr-contacts">
   <div class="top-bar">
-    <div class="back-btn" onclick="goHome()">←</div>
+    <div class="back-btn" data-kc-click="5">←</div>
     <div class="bar-title">Контакты</div>
-    <div class="bar-action" onclick="openAddContact()">+ Добавить</div>
+    <div class="bar-action" data-kc-click="6">+ Добавить</div>
   </div>
   <div style="padding:12px 16px 4px">
     <input class="input" id="contactsSearch" placeholder="Поиск..." style="background:rgba(0,0,0,.35);font-size:13px" autocomplete="off">
@@ -80,52 +79,52 @@
 <!-- SHARE INTO APP (Telegram-стиль "Отправить") -->
 <div class="screen" id="scr-share">
   <div class="top-bar">
-    <div class="back-btn" onclick="closeShareScreen()">←</div>
+    <div class="back-btn" data-kc-click="7">←</div>
     <div class="bar-title">Отправить</div>
   </div>
   <div class="share-preview" id="sharePreview"></div>
   <div class="share-list-label">Выберите чат</div>
   <div class="contacts-list" id="shareTargetList" style="padding-top:0"></div>
-  <div class="share-send-fab" id="shareSendFab" onclick="confirmShareSend()"><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></div>
+  <div class="share-send-fab" id="shareSendFab" data-kc-click="8"><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></div>
 </div>
 
 <!-- CHAT -->
 <div class="screen" id="scr-chat">
   <div class="chat-header">
-    <div class="back-btn" onclick="leaveChat()">←</div>
-    <div class="chat-header-avatar" id="chatHeaderAvatar" onclick="openActiveGroupProfile()">👤</div>
-    <div class="chat-peer-info" onclick="openActiveGroupProfile()">
+    <div class="back-btn" data-kc-click="9">←</div>
+    <div class="chat-header-avatar" id="chatHeaderAvatar" data-kc-click="10">👤</div>
+    <div class="chat-peer-info" data-kc-click="11">
       <div class="chat-peer-name" id="peerName">—</div>
       <div id="peerLiveStatus" class="chat-peer-live" dir="auto" hidden></div>
       <div class="chat-peer-status offline" id="peerStatus">Был(а) недавно</div>
     </div>
-    <button class="hdr-btn" id="callBtn" onclick="startCall()" aria-label="Позвонить"><svg class="lucide-icon lucide lucide-phone" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
-<div class="hdr-btn" id="hdrMenuBtn" onclick="event.stopPropagation();hdrMenu.classList.toggle('open')">⋮</div>
-<div id="hdrMenu" onclick="this.classList.remove('open')"><div class="hdr-btn" role="button" tabindex="0" onclick="kcMenu('chat')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"><svg class="lucide-icon lucide lucide-settings" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>Инструменты чата</span></div>
-<div class="hdr-btn" id="searchToggleBtn" onclick="toggleMsgSearch()"><svg class="lucide-icon lucide lucide-search" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span>Поиск</span></div>
-    <div class="hdr-btn" id="blockContactBtn" onclick="toggleBlockContact()"><svg class="lucide-icon lucide lucide-ban" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg><span>Блокировка</span></div>
-    <div class="hdr-btn" id="autoDelBtn" onclick="openAutoDelSheet()" title="Автоудаление сообщений"><svg class="lucide-icon lucide lucide-timer" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg><span>Автоудаление</span></div>
-    <div class="hdr-btn" id="exportChatBtn" onclick="exportChat()"><svg class="lucide-icon lucide lucide-download" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg><span>Экспорт чата</span></div>
-    <div class="hdr-btn" id="muteChatBtn" onclick="toggleMuteChat()"></div>
-    <div class="hdr-btn" style="color:var(--err)" onclick="deleteChat()"><svg class="lucide-icon lucide lucide-trash-2" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg><span>Удалить</span></div>
+    <button class="hdr-btn" id="callBtn" data-kc-click="12" aria-label="Позвонить"><svg class="lucide-icon lucide lucide-phone" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
+<div class="hdr-btn" id="hdrMenuBtn" data-kc-click="13">⋮</div>
+<div id="hdrMenu" data-kc-click="14"><div class="hdr-btn" role="button" tabindex="0" data-kc-click="15" data-kc-keydown="16"><svg class="lucide-icon lucide lucide-settings" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>Инструменты чата</span></div>
+<div class="hdr-btn" id="searchToggleBtn" data-kc-click="17"><svg class="lucide-icon lucide lucide-search" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span>Поиск</span></div>
+    <div class="hdr-btn" id="blockContactBtn" data-kc-click="18"><svg class="lucide-icon lucide lucide-ban" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg><span>Блокировка</span></div>
+    <div class="hdr-btn" id="autoDelBtn" data-kc-click="19" title="Автоудаление сообщений"><svg class="lucide-icon lucide lucide-timer" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg><span>Автоудаление</span></div>
+    <div class="hdr-btn" id="exportChatBtn" data-kc-click="20"><svg class="lucide-icon lucide lucide-download" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg><span>Экспорт чата</span></div>
+    <div class="hdr-btn" id="muteChatBtn" data-kc-click="21"></div>
+    <div class="hdr-btn" style="color:var(--err)" data-kc-click="22"><svg class="lucide-icon lucide lucide-trash-2" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg><span>Удалить</span></div>
   </div>
 </div>
   <!-- PINNED MESSAGE BAR -->
-  <div id="pinnedBar" onclick="onPinnedBarClick()">
+  <div id="pinnedBar" data-kc-click="23">
     <div class="pinned-accent-line"></div>
     <span class="pinned-icon"><svg class="lucide-icon lucide lucide-pin" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></span>
     <div class="pinned-texts">
       <span class="pinned-label" id="pinnedLabel">Закреплено</span>
       <span class="pinned-preview" id="pinnedPreview"></span>
     </div>
-    <div class="pinned-close" id="pinnedCloseBtn" onclick="onPinnedCloseClick(event)" title="Открепить"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
+    <div class="pinned-close" id="pinnedCloseBtn" data-kc-click="24" title="Открепить"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
   </div>
   <div class="msg-search-bar" id="msgSearchBar">
-    <input class="msg-search-input" id="msgSearchInput" placeholder="Поиск в чате…" autocomplete="off" oninput="onMsgSearch()">
-    <div class="search-nav-btn" onclick="searchNav(-1)">▲</div>
-    <div class="search-nav-btn" onclick="searchNav(1)">▼</div>
+    <input class="msg-search-input" id="msgSearchInput" placeholder="Поиск в чате…" autocomplete="off" data-kc-input="25">
+    <div class="search-nav-btn" data-kc-click="26">▲</div>
+    <div class="search-nav-btn" data-kc-click="27">▼</div>
     <button type="button" class="search-nav-btn" id="kDate" aria-label="Перейти к дате"></button><span class="search-count" id="searchCount"></span>
-    <div class="search-nav-btn" onclick="closeMsgSearch()"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
+    <div class="search-nav-btn" data-kc-click="28"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
   </div>
   <div class="messages-area" id="messagesArea">
     <div class="empty-chat">
@@ -134,7 +133,7 @@
     </div>
   </div>
   <div id="floatingDate"><div class="floating-date-pill" id="floatingDateText"></div></div>
-  <div class="scroll-down-btn" id="scrollDownBtn" onclick="scrollToBottom()">
+  <div class="scroll-down-btn" id="scrollDownBtn" data-kc-click="29">
     <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
     <span class="scroll-badge" id="scrollBadge"></span>
   </div>
@@ -143,20 +142,20 @@
       <div class="edit-bar-label"><svg class="lucide-icon lucide lucide-pencil" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg> Редактирование</div>
       <div class="edit-bar-preview" id="editBarPreview"></div>
     </div>
-    <div class="edit-bar-cancel" onclick="cancelEdit()"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
+    <div class="edit-bar-cancel" data-kc-click="30"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
   </div>
   <div class="reply-bar" id="replyBar">
     <div class="reply-bar-text">
       <div class="reply-bar-label"><svg class="lucide-icon lucide lucide-corner-up-left" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg> Ответ</div>
       <div class="reply-bar-preview" id="replyBarPreview"></div>
     </div>
-    <div class="reply-bar-cancel" onclick="cancelReply()"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
+    <div class="reply-bar-cancel" data-kc-click="31"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
   </div>
   <div class="selection-bar" id="selectionBar">
     <span class="selection-count" id="selectionCount">0 выбрано</span>
     <div class="selection-actions">
-      <span class="selection-delete" onclick="deleteSelectedMessages()"><svg class="lucide-icon lucide lucide-trash-2" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg> Удалить</span>
-      <span class="selection-cancel" onclick="exitSelectionMode()">Отмена</span>
+      <span class="selection-delete" data-kc-click="32"><svg class="lucide-icon lucide lucide-trash-2" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg> Удалить</span>
+      <span class="selection-cancel" data-kc-click="33">Отмена</span>
     </div>
   </div>
   <div class="blocked-banner" id="blockedBanner">
@@ -164,31 +163,31 @@
   </div>
   <div class="media-preview-container" id="mediaPreviewContainer" style="display:none">
     <div class="media-preview" id="mediaPreview"></div>
-    <div class="media-preview-remove" onclick="clearMediaPreview()"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
+    <div class="media-preview-remove" data-kc-click="34"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
   </div>
 <!-- STICKER PANEL — вынесен на уровень body (position:fixed), см. конец файла -->
   <div class="chat-input-bar" id="chatInputBar">
     <div class="voice-record-overlay" id="voiceRecordOverlay">
-      <div class="rec-cancel-btn" onclick="cancelRecording()"><svg class="lucide-icon lucide lucide-trash-2" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg></div>
+      <div class="rec-cancel-btn" data-kc-click="35"><svg class="lucide-icon lucide lucide-trash-2" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg></div>
       <div class="rec-center">
         <div class="rec-label"><span class="rec-dot"></span>ЗАПИСЬ</div>
         <div class="rec-timer" id="recTimer">0:00</div>
         <div class="rec-waveform-live" id="recWaveformLive"></div>
         <div class="rec-limit-bar-wrap"><div class="rec-limit-bar" id="recLimitBar"></div></div>
       </div>
-      <div class="rec-stop-btn" onclick="stopRecordingForPreview()"><svg class="lucide-icon lucide lucide-square-stop" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/></svg></div>
+      <div class="rec-stop-btn" data-kc-click="36"><svg class="lucide-icon lucide lucide-square-stop" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/></svg></div>
     </div>
     <div class="voice-preview-bar" id="voicePreviewBar">
-      <div class="pvb-btn pvb-delete" onclick="cancelPreview()"><svg class="lucide-icon lucide lucide-trash-2" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg></div>
-      <div class="pvb-btn pvb-play" id="pvbPlayBtn" onclick="togglePreviewPlay()"><svg class="lucide-icon lucide lucide-play" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg></div>
+      <div class="pvb-btn pvb-delete" data-kc-click="37"><svg class="lucide-icon lucide lucide-trash-2" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg></div>
+      <div class="pvb-btn pvb-play" id="pvbPlayBtn" data-kc-click="38"><svg class="lucide-icon lucide lucide-play" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg></div>
       <div class="pvb-center">
-        <div class="pvb-waveform" id="pvbWaveform" onclick="seekPreview(event)"></div>
+        <div class="pvb-waveform" id="pvbWaveform" data-kc-click="39"></div>
         <div class="pvb-timer" id="pvbTimer">0:00</div>
       </div>
-      <div class="pvb-btn pvb-resume" onclick="resumeRecording()"><svg class="lucide-icon lucide lucide-mic" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></div>
-      <div class="pvb-btn pvb-send" onclick="sendPreviewVoice()"><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></div>
+      <div class="pvb-btn pvb-resume" data-kc-click="40"><svg class="lucide-icon lucide lucide-mic" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></div>
+      <div class="pvb-btn pvb-send" data-kc-click="41"><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></div>
     </div>
-    <div class="attach-btn" onclick="triggerFileSelect()"><svg class="lucide-icon lucide lucide-paperclip" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></div>
+    <div class="attach-btn" data-kc-click="42"><svg class="lucide-icon lucide lucide-paperclip" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></div>
     <div class="msg-input-wrap"><button id="kCompose" class="pm-head-btn" type="button" aria-haspopup="dialog" aria-label="Формат текста и отложенная отправка">Aa</button>
       <textarea class="msg-input" id="messageInput" placeholder="Сообщение…" rows="1" autocomplete="off"></textarea>
     </div>
@@ -198,10 +197,10 @@
 </div>
 
 <div class="lightbox-overlay" id="lightboxOverlay">
-  <span class="lightbox-close" onclick="closeLightbox()"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>
-  <button class="lightbox-nav lightbox-prev" aria-label="Предыдущая фотография" onclick="event.stopPropagation();stepChatPhoto(-1)">‹</button>
+  <span class="lightbox-close" data-kc-click="43"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>
+  <button class="lightbox-nav lightbox-prev" aria-label="Предыдущая фотография" data-kc-click="44">‹</button>
   <img class="lightbox-img" id="lightboxImg" src="" alt="" draggable="false">
-  <button class="lightbox-nav lightbox-next" aria-label="Следующая фотография" onclick="event.stopPropagation();stepChatPhoto(1)">›</button>
+  <button class="lightbox-nav lightbox-next" aria-label="Следующая фотография" data-kc-click="45">›</button>
   <div class="lightbox-photo-counter" id="lightboxPhotoCounter"></div>
   <div class="lightbox-zoom-hint" id="lightboxZoomHint">щипок для масштаба · двойной тап для сброса</div>
 </div>
@@ -218,14 +217,14 @@
   </div>
   <!-- Единая капсула: таймер + кнопки управления, как в Telegram (но лучше) -->
   <div class="vn-control-capsule">
-    <div class="vn-cancel-btn" id="vnCancelBtn" onclick="cancelVideoNote()" title="Отмена"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
+    <div class="vn-cancel-btn" id="vnCancelBtn" data-kc-click="46" title="Отмена"><svg class="lucide-icon lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></div>
     <div class="vn-rec-timer-wrap">
       <div class="vn-rec-dot"></div>
       <div class="vn-rec-time" id="vnRecTime">0:00</div>
     </div>
-    <div class="vn-pause-btn" id="vnPauseBtn" onclick="togglePauseVideoNote()" title="Пауза"><svg class="lucide-icon lucide lucide-pause" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></svg></div>
-    <div class="vn-flip-btn" id="vnFlipBtn" onclick="flipCamera()" title="Перевернуть камеру"><svg class="lucide-icon lucide lucide-refresh-cw" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg></div>
-    <div class="vn-send-btn" id="vnSendBtn" onclick="stopAndSendVideoNote()" title="Отправить"><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></div>
+    <div class="vn-pause-btn" id="vnPauseBtn" data-kc-click="47" title="Пауза"><svg class="lucide-icon lucide lucide-pause" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></svg></div>
+    <div class="vn-flip-btn" id="vnFlipBtn" data-kc-click="48" title="Перевернуть камеру"><svg class="lucide-icon lucide lucide-refresh-cw" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg></div>
+    <div class="vn-send-btn" id="vnSendBtn" data-kc-click="49" title="Отправить"><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></div>
   </div>
 </div>
 
@@ -245,12 +244,12 @@
     </div>
   </div>
 </div>
-<input type="file" id="fileInput" accept="*/*" multiple style="display:none" onchange="handleFileSelect(event)">
-<input type="file" id="mediaInput" accept="image/*" multiple style="display:none" onchange="handleMediaSelect(event)">
-<input type="file" id="videoInput" accept="video/*" multiple style="display:none" onchange="handleVideoSelect(event)">
+<input type="file" id="fileInput" accept="*/*" multiple style="display:none" data-kc-change="50">
+<input type="file" id="mediaInput" accept="image/*" multiple style="display:none" data-kc-change="51">
+<input type="file" id="videoInput" accept="video/*" multiple style="display:none" data-kc-change="52">
 
 <!-- MODALS -->
-<div class="modal-overlay" id="addContactModal" onclick="closeAddContactOverlay(event)">
+<div class="modal-overlay" id="addContactModal" data-kc-click="53">
   <div class="modal">
     <div class="modal-handle"></div>
     <div class="modal-title">Новый контакт</div>
@@ -259,41 +258,41 @@
       <input class="input" id="newContactId" placeholder="bc-ab12-cd34" autocomplete="off" autocorrect="off" spellcheck="false">
       <div style="font-size:11px;color:var(--muted);margin-top:6px;font-family:'JetBrains Mono',monospace">Попросите собеседника нажать на кнопку <svg class="lucide-icon lucide lucide-clipboard" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg> вверху экрана.</div>
     </div>
-    <button class="btn" onclick="saveContact()">Сохранить</button>
-    <button class="btn btn-ghost" onclick="closeAddContact()" style="margin-top:0">Отмена</button>
+    <button class="btn" data-kc-click="54">Сохранить</button>
+    <button class="btn btn-ghost" data-kc-click="55" style="margin-top:0">Отмена</button>
   </div>
 </div>
 
-<div class="modal-overlay" id="groupCreateModal" onclick="closeGroupModalOverlay(event)">
+<div class="modal-overlay" id="groupCreateModal" data-kc-click="56">
   <div class="modal"><div class="modal-handle"></div><div class="modal-title">Новая группа</div>
     <div><div class="section-label">Название группы</div><input class="input" id="groupNameInput" maxlength="80" placeholder="Например, Команда" autocomplete="off"></div>
     <div class="group-modal-hint">После создания в профиле группы появится одна ссылка-приглашение — одинаковая для всех участников.</div>
-    <button class="btn" onclick="createGroupFromModal()">Создать и открыть чат</button>
+    <button class="btn" data-kc-click="57">Создать и открыть чат</button>
     <div class="section-label" style="margin-top:14px">Или вступить по ссылке</div>
     <input class="input" id="groupJoinLinkInput" placeholder="Вставьте ссылку-приглашение" autocomplete="off">
-    <button class="btn btn-ghost" onclick="joinGroupByPastedLink()">Вступить по ссылке</button>
-    <button class="btn btn-ghost" onclick="closeGroupModal()">Отмена</button>
+    <button class="btn btn-ghost" data-kc-click="58">Вступить по ссылке</button>
+    <button class="btn btn-ghost" data-kc-click="59">Отмена</button>
   </div>
 </div>
-<div class="modal-overlay page" id="groupProfileModal" onclick="closeGroupProfileOverlay(event)">
-<div class="modal gp-sheet"><div class="profile-topbar"><button class="back-btn" onclick="closeGroupProfile()">‹</button><div class="bar-title">Информация</div></div>
+<div class="modal-overlay page" id="groupProfileModal" data-kc-click="60">
+<div class="modal gp-sheet"><div class="profile-topbar"><button class="back-btn" data-kc-click="61">‹</button><div class="bar-title">Информация</div></div>
 <div class="gp-hero">
 <div class="group-avatar-editor">
 <label class="group-avatar-picker" for="groupAvatarInput"><span id="groupAvatarPreview">👥</span><small>Изменить аватар</small></label>
-<input type="file" id="groupAvatarInput" accept="image/*" style="display:none" onchange="handleGroupAvatarSelect(event)">
+<input type="file" id="groupAvatarInput" accept="image/*" style="display:none" data-kc-change="62">
 </div>
 <div class="up-name" id="groupProfileTitle"></div><div class="gm-sub" id="groupCount"></div>
 </div>
-<div class="up-actions"><button class="up-act" onclick="closeGroupProfile()"><svg class="lucide-icon lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg><span>Чат</span></button><button class="up-act" data-inv onclick="copyGroupLink()"><svg class="lucide-icon lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg><span>Пригласить</span></button><button class="up-act" id="groupEditBtn" onclick="groupEditBox.hidden=!groupEditBox.hidden"><svg class="lucide-icon lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>Изменить</span></button><button class="up-act" id="groupLeaveBtn" onclick="leaveGroup()" style="display:none"><svg class="lucide-icon lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg><span>Выйти</span></button></div>
-<div id="groupEditBox" class="gm-card" hidden><input class="input" id="groupEditName" maxlength="200" placeholder="Название"><textarea class="input" id="groupEditAbout" maxlength="300" rows="3" placeholder="Описание группы"></textarea><button class="btn" onclick="saveGroupInfo()">Сохранить</button></div>
+<div class="up-actions"><button class="up-act" data-kc-click="63"><svg class="lucide-icon lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg><span>Чат</span></button><button class="up-act" data-inv data-kc-click="64"><svg class="lucide-icon lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg><span>Пригласить</span></button><button class="up-act" id="groupEditBtn" data-kc-click="65"><svg class="lucide-icon lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>Изменить</span></button><button class="up-act" id="groupLeaveBtn" data-kc-click="66" style="display:none"><svg class="lucide-icon lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg><span>Выйти</span></button></div>
+<div id="groupEditBox" class="gm-card" hidden><input class="input" id="groupEditName" maxlength="200" placeholder="Название"><textarea class="input" id="groupEditAbout" maxlength="300" rows="3" placeholder="Описание группы"></textarea><button class="btn" data-kc-click="67">Сохранить</button></div>
 <div id="groupAbout" class="up-about" hidden></div>
-<div id="groupInviteControls"><div class="section-label">Ссылка-приглашение</div><div class="gl-row"><input class="input" id="groupLinkInput" readonly placeholder="Получаем ссылку…"><button class="gl-copy" onclick="copyGroupLink()">Копировать</button></div><button class="gl-reset" id="groupLinkResetBtn" onclick="resetGroupLink()">Сбросить ссылку</button></div>
+<div id="groupInviteControls"><div class="section-label">Ссылка-приглашение</div><div class="gl-row"><input class="input" id="groupLinkInput" readonly placeholder="Получаем ссылку…"><button class="gl-copy" data-kc-click="68">Копировать</button></div><button class="gl-reset" id="groupLinkResetBtn" data-kc-click="69">Сбросить ссылку</button></div>
 <div id="groupMembersList" class="group-members-list"></div>
-<button class="gl-reset danger" id="groupDeleteBtn" onclick="deleteGroupFromProfile()">Удалить группу</button>
+<button class="gl-reset danger" id="groupDeleteBtn" data-kc-click="70">Удалить группу</button>
 </div>
 </div>
-<div class="modal-overlay" id="groupJoinModal" onclick="closeGroupJoinOverlay(event)">
-  <div class="modal"><div class="modal-handle"></div><div class="modal-title">Приглашение в группу</div><div id="groupJoinPreview" class="group-join-preview"></div><button class="btn" onclick="joinGroupFromInvite()">Вступить в группу</button><button class="btn btn-ghost" onclick="closeGroupJoin()">Отмена</button></div>
+<div class="modal-overlay" id="groupJoinModal" data-kc-click="71">
+  <div class="modal"><div class="modal-handle"></div><div class="modal-title">Приглашение в группу</div><div id="groupJoinPreview" class="group-join-preview"></div><button class="btn" data-kc-click="72">Вступить в группу</button><button class="btn btn-ghost" data-kc-click="73">Отмена</button></div>
 </div>
 
 <div class="modal-overlay" id="keyModalOverlay">
@@ -305,7 +304,11 @@
       <input class="input" id="keyModalPwd" type="password" placeholder="Секретный пароль" autocomplete="off">
       <div style="font-size:11px;color:var(--muted);margin-top:6px;font-family:'JetBrains Mono',monospace">Оба собеседника должны использовать одинаковый пароль.</div>
     </div>
-      <div style="display:flex;align-items:center;gap:8px">
+      <div class="section-label">Общий код чата</div>
+    <input class="input" id="keySalt802" maxlength="32" autocomplete="off" spellcheck="false">
+    <div class="sec-foot">Используйте одинаковый код на обоих устройствах. Скопируйте его собеседнику или вставьте его код. Пароль передайте отдельно.</div>
+    <label><input id="keySaltLegacy" type="checkbox"> Восстановить пароль чата до 8.0.2</label>
+        <div style="display:flex;align-items:center;gap:8px">
       <input type="checkbox" id="keyModalRemember" checked style="accent-color:var(--g);width:16px;height:16px;flex-shrink:0">
       <label for="keyModalRemember" style="font-size:13px;cursor:pointer;-webkit-user-select:none">Запомнить ключ на этом устройстве</label>
     </div>
@@ -313,8 +316,8 @@
       <div class="sdot"></div><div class="sdot"></div><div class="sdot"></div>
       <span>Вычисление ключа…</span>
     </div>
-    <button class="btn" id="keyModalBtn" onclick="submitKeyModal()">Продолжить</button>
-    <button class="btn btn-ghost" onclick="cancelKeyModal()" style="margin-top:0">Отмена</button>
+    <button class="btn" id="keyModalBtn" data-kc-click="74">Продолжить</button>
+    <button class="btn btn-ghost" data-kc-click="75" style="margin-top:0">Отмена</button>
   </div>
 </div>
 
@@ -389,7 +392,7 @@
 </div>
 <!-- AUTODELETE SHEET -->
 <div class="autodel-sheet" id="autoDelSheet">
-  <div class="autodel-backdrop" onclick="closeAutoDelSheet()"></div>
+  <div class="autodel-backdrop" data-kc-click="76"></div>
   <div class="autodel-panel">
     <div class="autodel-drag"></div>
     <div class="autodel-title" id="autoDelTitle"><svg class="lucide-icon lucide lucide-timer" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg> АВТОУДАЛЕНИЕ СООБЩЕНИЙ</div>
@@ -398,7 +401,7 @@
 </div>
 <!-- AUTODELETE CUSTOM PICKER SHEET (Telegram-стиль "Автоудаление через...") -->
 <div class="autodel-sheet" id="autoDelCustomSheet">
-  <div class="autodel-backdrop" onclick="closeAutoDelCustomSheet()"></div>
+  <div class="autodel-backdrop" data-kc-click="77"></div>
   <div class="autodel-panel">
     <div class="autodel-drag"></div>
     <div class="autodel-custom-title">Автоудаление через...</div>
@@ -422,24 +425,12 @@
       <div class="bio-lock-icon-wrap">
         <div class="bio-lock-ring"></div>
         <div class="bio-lock-ring r2"></div>
-        <div class="bio-lock-icon" id="bioLockBtn" onclick="window.bioPrompt()"><svg class="lucide-icon lucide lucide-fingerprint" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 17.5c3.01-2 4.5-6 4.5-9.5"/><path d="M20 12c0 1.72-.07 3.46-.2 5.2"/><path d="M7 13c-.01 2-.1 7.38-.29 9"/><path d="M9.54 12.1c-.11.86-.19 1.71-.19 2.9"/></svg></div>
+        <div class="bio-lock-icon" id="bioLockBtn" data-kc-click="78"><svg class="lucide-icon lucide lucide-fingerprint" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 17.5c3.01-2 4.5-6 4.5-9.5"/><path d="M20 12c0 1.72-.07 3.46-.2 5.2"/><path d="M7 13c-.01 2-.1 7.38-.29 9"/><path d="M9.54 12.1c-.11.86-.19 1.71-.19 2.9"/></svg></div>
       </div>
       <div class="bio-lock-hint">Нажмите, чтобы войти по биометрии</div>
       <div class="bio-lock-err" id="bioLockErr"></div>
     </div>
   </div>
-  <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js')
-          .then(registration => {
-            console.log('Service Worker registered with scope:', registration.scope);
-          })
-          .catch(error => {
-            console.error('Service Worker registration failed:', error);
-          });
-      });
-    }
-  </script>
-<script>document.addEventListener('click',e=>{const m=document.getElementById('hdrMenu');if(!m.contains(e.target))m.classList.remove('open');});</script>
+  
+
 </body>
