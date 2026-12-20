@@ -118,7 +118,7 @@ export async function connect({me,database,master,rpc,guard}){
       }
       let bundle;
       if(!s.record){
-        bundle=await rpc('claim',{target:p});
+        bundle=await rpc('claim',{target:p,...(env.type==='group-key803'?{groupId:env.groupId}:{})});
         if(bundle.empty&&!s.id)return null;
         verifyPin(s,bundle.identity);
       }
