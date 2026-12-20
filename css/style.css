@@ -1,3 +1,5 @@
+@font-face{font-family:Inter;src:url('../fonts/inter-latin.woff2') format('woff2');font-style:normal;font-weight:100 900;font-display:swap;unicode-range:U+0000-024F,U+2000-206F,U+20AC}
+@font-face{font-family:Inter;src:url('../fonts/inter-cyrillic.woff2') format('woff2');font-style:normal;font-weight:100 900;font-display:swap;unicode-range:U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
     :root {
       --g:#00ff88;
     --g-rgb:0,255,136;--b:#00d9ff;--bg:#07070f;
@@ -2678,3 +2680,25 @@ body.kc-background * {animation-play-state:paused!important}
 .vc-track i{display:block;height:100%;width:0;background:var(--g);border-radius:3px;transition:width .4s linear}
 .vc-hint{padding:8px 28px 10px;font-size:12.5px;line-height:1.4;color:var(--muted)}
 body.power-save .vc-track i{transition:none}
+
+/* Use the same bar, buttons and profile rows as the rest of the chat. */
+#contactBar804[hidden],.contact-requests804[hidden],#profileContacts804[hidden],#askOnAdd804[hidden]{display:none!important}
+#contactBar804{display:flex;align-items:center;flex:none;padding:0 14px;gap:10px;background:var(--bar);border-bottom:1px solid var(--hairline)}
+#contactBar804 .contact-act804{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;min-height:44px;background:none;border:0;color:var(--g);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+#contactBar804 .settings-tog-icon{display:flex;align-items:center;justify-content:center}
+#contactBar804 .pinned-close svg{width:15px;height:15px}
+#contactBar804 .contact-act804:active{opacity:.65}
+.contact-requests804 .chat-avatar{background:var(--g-20);color:var(--g)}
+.contact-requests804 .chat-avatar svg{width:26px;height:26px}
+#profileContacts804 .settings-tog-row{padding-inline:0}
+#profileContacts804 .settings-tog-icon,#profileContacts804 .settings-tog-title,#askOnAdd804 .settings-tog-icon{color:var(--g)}
+#kPanel[data-requests804] .autodel-opt-label,#kPanel[data-requests804] .sec-dlg-text{overflow-wrap:anywhere}
+#kPanel .autodel-options>.sec-dlg-text{margin:0;padding:0 14px 10px}
+#contactHome804:not([hidden])~#emptyChatsPlaceholder,#contactBook804:not([hidden])~#contactsList>.empty-state{display:none!important}
+#privacy805 .value805{font-size:14px;color:var(--g);text-align:right;max-width:46%;overflow-wrap:anywhere}
+#privacy805 .settings-tog-title{overflow-wrap:anywhere}
+#kcPage [data-mode] .autodel-opt-check{color:var(--g);font-size:18px;opacity:1}
+#kcPage [data-mode][aria-checked=true] .settings-tog-title{color:var(--g)}
+#settingsModal .bio805:has(#bioLockRow[style*="none"]){display:none}
+.up-sheet .up-actions.short805{grid-template-columns:repeat(2,1fr)}
+.up-sheet [data-act=copy][hidden],.up-sheet .up-field[hidden]{display:none!important}
