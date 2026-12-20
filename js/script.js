@@ -59,7 +59,7 @@ const ENC=new TextEncoder(),DEC=new TextDecoder();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtTime=ts=>{if(!ts)return'';const d=new Date(ts),n=new Date();return d.toDateString()===n.toDateString()?d.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'}):d.toLocaleDateString('ru',{day:'numeric',month:'short'});};
-const uid=()=>'m_'+Date.now()+'_'+Math.random().toString(36).slice(2,6);
+const uid=()=>'m_'+Date.now()+'_'+Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('');
 
 // ── МАСКИРОВКА ТРАФИКА (BINARY OBFUSCATION) ──
 const MAGIC_BYTE = 0x4B; // 'K'
@@ -1742,9 +1742,9 @@ async function _getAutoChatKey(pid){
   const identity=await _ensureIdentity();
   const peer=await _requestPublicKey(pid);
   if(!peer?.publicKey)return null;
-  const pinned=lsGet(_peerPubKey(pid),null);
+  const pinned=await kcPin(pid);
   if(pinned&&pinned.pub!==peer.publicKey){
-    kcKeyNotice(pid);
+    await kcObservePin(pid,pinned,peer.publicKey);
     return null;
   }
   return kcInstallPeer(pid,identity,peer.publicKey,false);
@@ -1755,16 +1755,100 @@ async function kcPeerPublic(pub){
   if(raw.byteLength!==65||new Uint8Array(raw)[0]!==4||payloadToB64(raw)!==pub)throw Error('invalid public key');
   return crypto.subtle.importKey('raw',raw,{name:'ECDH',namedCurve:'P-256'},false,[]);
 }
-async function kcInstallPeer(pid,identity,pub,verified){
+const kcPinId=p=>['trust751',MY_ID,p];
+const kcChecks=new Map(),kcHolds=new Set(),kcShown=new Map();
+window.addEventListener('storage',e=>{
+  if(!e.key?.startsWith('bc_peerpub_'))return;
+  const p=e.key.slice('bc_peerpub_'.length);
+  delete keyCache[p];kcChecks.delete(p);
+  if(activePid===p&&wsUp)warmKey(p);
+});
+async function kcPin(p){
+  const db=await openMessagesDB();
+  const pin=await new Promise((ok,no)=>{
+    const r=db.transaction('identity').objectStore('identity').get(kcPinId(p));
+    r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);
+  });
+  return pin||lsGet(_peerPubKey(p),null);
+}
+async function kcWritePin(p,old,next,key){
+  const db=await openMessagesDB();
+  await new Promise((ok,no)=>{
+    const tx=db.transaction(['identity','keys'],'readwrite'),os=tx.objectStore('identity'),r=os.get(kcPinId(p));
+    r.onsuccess=()=>{
+      const saved=r.result||lsGet(_peerPubKey(p),null);
+      if(saved?.pub!==old?.pub||(saved?.rev||0)!==(old?.rev||0)){tx.abort();return;}
+      if(key)tx.objectStore('keys').put(key,p);
+      os.put({...next,rev:(old?.rev||0)+1},kcPinId(p));
+    };
+    tx.oncomplete=ok;tx.onabort=()=>no(tx.error||Error('trust state changed'));
+  });
+  try{lsSet(_peerPubKey(p),{pub:next.pub,ts:next.ts,verified:next.verified,rev:(old?.rev||0)+1});}catch{}
+  kcChecks.delete(p);
+}
+async function kcInstallPeer(pid,identity,pub,verified,expected){
   const publicKey=await kcPeerPublic(pub);
   const key=await crypto.subtle.deriveKey({name:'ECDH',public:publicKey},identity.privateKey,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
-  const old=lsGet(_peerPubKey(pid),null);
+  const old=await kcPin(pid);
+  if(verified&&(old?.pub!==expected?.pub||old?.rev!==expected?.rev))throw Error('key changed during confirmation');
   if(old&&old.pub!==pub&&!verified)throw Error('key changed');
   if(old&&old.pub!==pub)await kcDirect.reset(pid);
-  if(!await persistKey(pid,key))throw Error('key storage failed');
-  lsSet(_peerPubKey(pid),{pub,ts:Date.now(),verified:verified?identity.publicKey:(old?.verified||null)});
-  keyCache[pid]=key;
-  return key;
+  const pin={pub,ts:Date.now(),verified:verified?identity.publicKey:(old?.verified||null),strict:!!old?.strict};
+  await kcWritePin(pid,old,pin,key);
+  keyCache[pid]=key;kcHolds.delete(pid);return key;
+}
+async function kcObservePin(p,pin,pub){
+  if(!pin||!pub)return false;
+  if(pub!==pin.pub){
+    kcHolds.add(p);kcChecks.delete(p);
+    if(!pin.paused)await kcWritePin(p,pin,{...pin,paused:true});
+    kcKeyNotice(p);return false;
+  }
+  if(pin.paused)await kcWritePin(p,pin,{...pin,paused:false});
+  kcHolds.delete(p);
+  kcChecks.set(p,{pub,socket:ws,time:Date.now()});return true;
+}
+function kcResumeQueue(p){
+  const list=_outboxLoad();let changed=false;
+  for(const item of list)if(item.peerId===p&&item.awaitTrust){
+    delete item.awaitTrust;item.nextTry=0;changed=true;
+  }
+  if(changed){_outboxSave(list);_outboxDrainSoon();}
+}
+function kcWaitKey(p,reason){
+  if(Date.now()-(kcShown.get(p)||0)>60000){kcShown.set(p,Date.now());toast(reason,'warn');}
+  throw Object.assign(Error('waiting for secure channel'),{waitKey:true});
+}
+async function kcCanSend(p,kind){
+  if(!p||p===MY_ID||p.startsWith('group:'))return false;
+  const pin=await kcPin(p);
+  if(kcHolds.has(p)||pin?.paused)kcWaitKey(p,'Отправка приостановлена. Сверьте код безопасности в профиле.');
+  if(!pin?.strict)return false;
+  const self=await _ensureIdentity();
+  if(pin.verified!==self.publicKey)kcWaitKey(p,'Снова сверьте код безопасности в профиле.');
+  const last=kcChecks.get(p);
+  if(!last||last.pub!==pin.pub||last.socket!==ws||Date.now()-last.time>60000){
+    const peer=wsUp?await _requestPublicKey(p):null;
+    if(!peer?.publicKey||!await kcObservePin(p,pin,peer.publicKey))
+      kcWaitKey(p,'Ждём подтверждения ключа собеседника.');
+  }
+  if(kind!=='call'){
+    const tx=await kcDirect.load(p,'tx');
+    if(kind==='file'&&tx.c?.files===false&&Date.now()-tx.c.created<300000)
+      kcWaitKey(p,'Для этой отправки обновите оба приложения до версии 7.5.1.');
+    if(!tx.c||(kind==='file'&&!tx.c.files)){
+      kcDirect.start(p,true).catch(()=>{});
+      kcWaitKey(p,'Ждём защищённого сеанса. Откройте чат на обоих устройствах.');
+    }
+  }
+  return true;
+}
+async function kcActionAllowed(p,kind){
+  try{await kcCanSend(p,kind);return true;}
+  catch(e){if(!e.waitKey)toast('Не удалось проверить ключ','err');return false;}
+}
+function kcDeferTrust(item){
+  _outboxPatch(item.msgId,{awaitTrust:true,nextTry:Date.now()+20000});
 }
 const kcKeyJobs=new Map(),kcWarnings=new Map();
 function kcKeyNotice(p){
@@ -1786,12 +1870,12 @@ async function getKey(pid){
 }
 async function kcWarmSession(pid){
   if(!wsUp||!pid||pid===MY_ID||pid.startsWith('group:')||isContactBlocked(pid))return;
-  const pin=lsGet(_peerPubKey(pid),null);
+  const pin=await kcPin(pid);
   if(pin){
     const peer=await _requestPublicKey(pid);
-    if(peer?.publicKey&&peer.publicKey!==pin.pub){kcKeyNotice(pid);return;}
+    if(peer?.publicKey&&!await kcObservePin(pid,pin,peer.publicKey))return;
   }
-  if(keyCache[pid])await kcDirect.start(pid);
+  if(keyCache[pid]){await kcDirect.start(pid);kcResumeQueue(pid);}
 }
 function warmKey(pid){getKey(pid).then(k=>{updateSendBtn();if(k)kcWarmSession(pid).catch(()=>{});}).catch(()=>{});}
 async function forgetKey(pid){
@@ -1803,8 +1887,8 @@ async function forgetKey(pid){
   }catch(e){}
   try{localStorage.removeItem(`bc_secret_${pid}`);}catch(e){}
 }
-async function encData(data,key){const iv=crypto.getRandomValues(new Uint8Array(12));const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,data);const out=new Uint8Array(12+ct.byteLength);out.set(iv);out.set(new Uint8Array(ct),12);return out.buffer;}
-async function decData(buf,key){const d=new Uint8Array(buf);return crypto.subtle.decrypt({name:'AES-GCM',iv:d.slice(0,12)},key,d.slice(12));}
+async function encData(data,key,additionalData){const iv=crypto.getRandomValues(new Uint8Array(12));const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv,...(additionalData?{additionalData}:{})},key,data);const out=new Uint8Array(12+ct.byteLength);out.set(iv);out.set(new Uint8Array(ct),12);return out.buffer;}
+async function decData(buf,key,additionalData){const d=new Uint8Array(buf);return crypto.subtle.decrypt({name:'AES-GCM',iv:d.slice(0,12),...(additionalData?{additionalData}:{})},key,d.slice(12));}
 // Личные сообщения. Согласование внутри существующего зашифрованного канала.
 // Каждое направление имеет отдельную эфемерную DH-пару и цепочку HMAC.
 // Ключи цепочки сохраняются в identity как неэкспортируемые CryptoKey.
@@ -1871,7 +1955,7 @@ function kcSession(me,sendControl){
   async function begin(p,force=false){
     return lock(p,'tx',async()=>{
       const s=await load(p,'tx'),now=Date.now();
-      if(!force&&s.c&&s.c.n<128&&now-s.c.created<86400000)return;
+      if(!force&&s.c&&s.c.files!==undefined&&s.c.n<128&&now-s.c.created<86400000)return;
       let a=pending.get(p);
       if(a&&now-a.sent<10000)return;
       if(!a||now-a.created>60000){
@@ -1880,7 +1964,7 @@ function kcSession(me,sendControl){
       }
       const rx=await load(p,'rx');
       a.sent=now;
-      return {type:'kc75-hello',from:me,to:p,q:a.q,pub:a.pub,need:!rx.chains?.length};
+      return {type:'kc75-hello',from:me,to:p,q:a.q,pub:a.pub,files:1,need:!rx.chains?.length};
     });
   }
   async function start(p,force=false){
@@ -1899,12 +1983,12 @@ function kcSession(me,sendControl){
         if(s.chains.filter(c=>!c.used&&Date.now()-c.created<60000).length>=4)return;
         const b=await pair(),sid=nonce();
         const key=await root(b.priv,x.pub,[p,me,x.q,sid,x.pub,b.pub]);
-        const reply={type:'kc75-answer',from:me,to:p,q:x.q,sid,pub:b.pub};
+        const reply={type:'kc75-answer',from:me,to:p,q:x.q,sid,pub:b.pub,files:1};
         const fresh={sid,q:x.q,key,n:0,reply,created:Date.now(),skip:[]};
         s.chains=[fresh,...s.chains.filter((c,i)=>i===0||Date.now()-(c.used||c.created)<30*86400000)].slice(0,12);
         await save(p,'rx',s);renew=x.need===true;return reply;
       });
-      if(reply){await sendControl(p,reply);await start(p,renew);}
+      if(reply){await sendControl(p,reply);await start(p,renew||(x.files===1&&(await load(p,'tx')).c?.files===false));}
     }else if(x.type==='kc75-answer'&&valid(x.sid)){
       await lock(p,'tx',async()=>{
         const a=pending.get(p);
@@ -1912,8 +1996,9 @@ function kcSession(me,sendControl){
         const s=await load(p,'tx');
         const key=await root(a.priv,x.pub,[me,p,a.q,x.sid,a.pub,x.pub]);
         s.since=s.since||Date.now();
-        s.c={sid:x.sid,key,n:0,created:Date.now()};
+        s.c={sid:x.sid,key,n:0,created:Date.now(),files:x.files===1};
         await save(p,'tx',s);pending.delete(p);
+        if(me===MY_ID)kcResumeQueue(p);
       });
     }
   }
@@ -1921,9 +2006,10 @@ function kcSession(me,sendControl){
   const types=new Set(['msg','media','sticker','edit','reaction']);
   async function seal(p,wire,env,base,retry=false){
     if(!types.has(env.type))throw Error('unsupported session payload');
+    const strict=me===MY_ID&&await kcCanSend(p,'message');
     const packet=await lock(p,'tx',async()=>{
       const s=await load(p,'tx');
-      if(!s.c)return null;
+      if(!s.c){if(strict)kcWaitKey(p,'Ждём защищённого сеанса.');return null;}
       if(retry){
         const cached=await load(p,'wire:'+wire);
         if(cached.packet&&cached.created>=s.since)return cached.packet;
@@ -2325,7 +2411,7 @@ async function _drainOutbox() {
       }
       let ok = false;
       try { ok = await _sendOutboxItem(item);if(ok)sentBatch++; }
-      catch (e) { console.warn('[Outbox] send failed', item.msgId, e && e.message); }
+      catch (e) { if(e.waitKey){kcDeferTrust(item);continue;}console.warn('[Outbox] send failed', item.msgId, e && e.message); }
       _outboxPatch(item.msgId, { nextTry: Date.now() + (ok ? 8000 : 15000), attempts: (item.attempts || 0) + 1 });
           if(!ok&&!['live','profile-update'].includes(item.type)&&(item.attempts||0)>=7&&_outboxLoad().some(x=>x.msgId===item.msgId)){_outboxPatch(item.msgId,{blocked:'timeout'});kcFail(item,'timeout');}
     }
@@ -2343,6 +2429,7 @@ async function kcPumpFiles(now){
       if (fileItem) {
         _uploadingFileId = fileItem.msgId;
         try {
+          await kcCanSend(fileItem.peerId,'file');
           const ok = await kcWithUpload(fileItem.peerId,fileItem,()=>uploadFileToServer(fileItem));
           if (ok) {
             _outboxRemove(fileItem.msgId);
@@ -2352,6 +2439,7 @@ async function kcPumpFiles(now){
           if((fileItem.attempts||0)>=7&&_outboxLoad().some(x=>x.msgId===fileItem.msgId)){_outboxPatch(fileItem.msgId,{blocked:'timeout'});kcFail(fileItem,'timeout');}
           }
         } catch (e) {
+          if(e.waitKey){kcDeferTrust(fileItem);return;}
           console.warn('[Outbox] upload failed', e);
           _outboxPatch(fileItem.msgId, { nextTry: Date.now() + 20000, attempts: (fileItem.attempts || 0) + 1 });
           if((fileItem.attempts||0)>=7&&_outboxLoad().some(x=>x.msgId===fileItem.msgId)){_outboxPatch(fileItem.msgId,{blocked:'timeout'});kcFail(fileItem,'timeout');}
@@ -2979,6 +3067,49 @@ async function finalizeUploadUI(fileId,pid){
 // Имя, MIME, подпись и превью файла больше не уходят на сервер открытым
 // текстом: они шифруются ключом чата и кладутся в поле name как "K1:<base64>".
 // Сервер видит только непрозрачную строку.
+// Ключ вложения попадает только в зашифрованный заголовок K1.
+function kcNewFile(id,from,to,size,count,part){
+  const raw=crypto.getRandomValues(new Uint8Array(32));
+  try{return {v:1,id,from,to,size,count,part,secret:payloadToB64(raw)};}
+  finally{raw.fill(0);}
+}
+async function kcFileCipher(meta,id,from,to,size,count){
+  const f=meta?.file751;
+  if(f===undefined)return null;
+  if(!f||f.v!==1||f.id!==id||f.from!==from||f.to!==to||f.size!==size||f.count!==count||
+    !Number.isSafeInteger(size)||size<0||!Number.isSafeInteger(f.part)||f.part<=0||
+    !Number.isSafeInteger(count)||count!==Math.max(1,Math.ceil(size/f.part))||
+    typeof f.secret!=='string'||f.secret.length!==44)throw Error('file context mismatch');
+  const raw=new Uint8Array(base64ToArrayBuffer(f.secret));
+  try{
+    if(raw.length!==32)throw Error('file key length');
+    const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);
+    return {key,size,count,part:f.part,context:['K-Chat/file/1',id,from,to,size,count,f.part]};
+  }finally{raw.fill(0);delete f.secret;}
+}
+function kcPartAAD(f,n){
+  if(!Number.isInteger(n)||n<0||n>=f.count)throw Error('file part index');
+  return ENC.encode(JSON.stringify([...f.context,n]));
+}
+async function kcReadPart(ft,c){
+  const blob=base64ToArrayBuffer(c.data),f=ft.cipher;
+  if(!f)return decData(blob,ft.key);
+  const bytes=await decData(blob,f.key,kcPartAAD(f,c.index));
+  if(bytes.byteLength!==Math.min(f.part,f.size-f.part*c.index))throw Error('file part size');
+  return bytes;
+}
+async function kcUploadHeader(p,id,newHeader){
+  const db=await openMessagesDB(),tag=['kchat75',MY_ID,p,'wire:'+id];
+  return new Promise((ok,no)=>{
+    const t=db.transaction('identity','readwrite'),os=t.objectStore('identity'),r=os.get(tag);
+    let value;
+    r.onsuccess=()=>{
+      value=r.result?.header||newHeader;
+      if(value&&!r.result)os.add({header:value,created:Date.now()},tag);
+    };
+    t.oncomplete=()=>ok(value);t.onabort=()=>no(t.error||Error('file header unavailable'));
+  });
+}
 const FILE_META_PREFIX='K1:';
 async function encryptFileMeta(key,meta){
   try{
@@ -3274,19 +3405,20 @@ async function uploadFileToServer(item){
   const key=await getKey(targetPid);
   if(!key)return false;
 
-  const size=blob.size||item.fileInfo?.size||0;
-  if(!item.chunkSize)item.chunkSize=getAdaptiveChunkSize();
-  const chunkSize=item.chunkSize;
-  const totalChunks=Math.max(1,Math.ceil(size/chunkSize));
-  if(item.totalChunks!==totalChunks)_outboxPatch(fileId,{chunkSize,totalChunks});
-
-  // Метаданные шифруем один раз и переиспользуем при повторных попытках.
-  let metaName=item.metaName;
+  const strict=await kcCanSend(targetPid,'file');
+  const size=blob.size;
+  const previous=await kcUploadHeader(targetPid,fileId);
+  let chunkSize=previous?.chunkSize||item.chunkSize||getAdaptiveChunkSize();
+  let totalChunks=Math.max(1,Math.ceil(size/chunkSize));
+  let metaName=previous?.metaName||item.metaName;
   if(typeof metaName!=='string'||!metaName.startsWith(FILE_META_PREFIX)){
+    const tx=await kcDirect.load(targetPid,'tx');
+    if(!tx.c||tx.c.files===undefined)kcDirect.start(targetPid).catch(()=>{});
+    const file751=tx.c?.files?kcNewFile(fileId,MY_ID,targetPid,size,totalChunks,chunkSize):undefined;
     const isVoice=item.type==='voice';
     const isPhoto=!!item.photo||!!item.fileInfo?.isPhoto;
     const includeProfile=isVoice||!!item.videoNote||!!item.fileInfo?.isVideoNote;
-    metaName=await encryptFileMeta(key,{
+    metaName=await encryptFileMeta(key,{file751,
       n:item.fileInfo?.name||(isVoice?'voice.webm':'Файл'),
       m:item.fileInfo?.type||(isVoice?'audio/webm':'application/octet-stream'),c:item.caption||'',t:item.thumb||'',
       v:(item.videoNote||item.fileInfo?.isVideoNote)?1:0,
@@ -3297,8 +3429,17 @@ async function uploadFileToServer(item){
       ,...(includeProfile?(kcKnown(targetPid,'p'+getMyProfile().version)?{pv:getMyProfile().version}:{p:_profileForEnvelope()}): {})
     });
     if(!metaName||!metaName.startsWith(FILE_META_PREFIX))throw Error('file metadata encryption failed');
-    _outboxPatch(fileId,{metaName});
   }
+  const header=previous||await kcUploadHeader(targetPid,fileId,{metaName,chunkSize});
+  metaName=header.metaName;chunkSize=header.chunkSize;
+  totalChunks=Math.max(1,Math.ceil(size/chunkSize));
+  const parsed=await decryptFileMeta(metaName,key);
+  if(!parsed)kcWaitKey(targetPid,'Ключ файла изменился. Отмените старую отправку и отправьте файл заново.');
+  const cipher=await kcFileCipher(parsed,fileId,MY_ID,targetPid,size,totalChunks);
+  if(strict&&!cipher)kcWaitKey(targetPid,'Этот файл был подготовлен раньше. Отмените отправку и выберите файл заново.');
+  _outboxPatch(fileId,{metaName,chunkSize,totalChunks});
+  const encryptPart=(buf,n)=>cipher?encData(buf,cipher.key,kcPartAAD(cipher,n)):encData(buf,key);
+
 
   // 1) Заголовок + подтверждение
   const hdrKey='hdr_'+fileId;
@@ -3306,7 +3447,7 @@ async function uploadFileToServer(item){
   wsSend({
     type:'store-file-header',fileId,recipientId:targetPid,
     name:metaName,size,
-    mimeType:item.fileInfo?.type||(item.type==='voice'?'audio/webm':'application/octet-stream'),
+    mimeType:cipher?'application/octet-stream':item.fileInfo?.type||(item.type==='voice'?'audio/webm':'application/octet-stream'),
     totalChunks,caption:'',thumb:'',ts:item.ts||Date.now()
   });
   const hdrAck=await hdrWait;
@@ -3332,7 +3473,7 @@ async function uploadFileToServer(item){
     if(!wsUp)return false;
     const slice=blob.slice(i*chunkSize,Math.min(size,(i+1)*chunkSize));
     const buf=await slice.arrayBuffer();
-    const encBuf=await encData(buf,key);
+    const encBuf=await encryptPart(buf,i);
     batch.push({index:i,data:arrayBufferToBase64(encBuf)});
     if(batch.length>=batchSize){await flush();sentCounter+=batchSize;updateUploadProgress(fileId,Math.round(Math.min(sentCounter,totalChunks)/totalChunks*100));}
   }
@@ -3352,7 +3493,7 @@ async function uploadFileToServer(item){
         if(hs.has(k))continue;
         const slice=blob.slice(k*chunkSize,Math.min(size,(k+1)*chunkSize));
         const buf=await slice.arrayBuffer();
-        const encBuf=await encData(buf,key);
+        const encBuf=await encryptPart(buf,k);
         retryBatch.push({index:k,data:arrayBufferToBase64(encBuf)});
         if(retryBatch.length>=batchSize){
           await _waitWsBuffer();
@@ -3452,6 +3593,9 @@ async function _driveDownload(ft){
         continue;
       }
       const end=res.end||{};
+      if(ft.cipher&&end.totalChunks&&end.totalChunks!==ft.cipher.count){
+        ft.state='paused';resetDownloadSpinner(ft.fileId);toast('Не удалось проверить размер файла','warn');break;
+      }
       if(end.totalChunks)ft.total=end.totalChunks;
       if(end.chunksReady!==undefined)ft.chunksReady=end.chunksReady;
       const chunks=(res.chunks||[]).sort((a,b)=>a.index-b.index);
@@ -3460,7 +3604,7 @@ async function _driveDownload(ft){
         if(c.index<ft.next)continue;
         if(c.index>ft.next)break; // дырка — запросим это окно заново
         try{
-          const buf=await decData(base64ToArrayBuffer(c.data),ft.key);
+          const buf=await kcReadPart(ft,c);
           await saveBlob(_dlChunkId(ft.fileId,c.index),new Blob([buf]));
           ft.next=c.index+1;
           advanced=true;
@@ -3525,6 +3669,9 @@ async function _finalizeDownload(ft){
     parts.push(b instanceof Blob?b:new Blob([b]));
   }
   const blob=new Blob(parts,{type:ft.mime||'application/octet-stream'});
+  if(ft.cipher&&blob.size!==ft.cipher.size){
+    ft.state='paused';resetDownloadSpinner(ft.fileId);toast('Размер файла не совпадает','warn');return;
+  }
   try{await saveBlob(ft.fileId,blob);}
   catch(e){
     ft.state='paused';resetDownloadSpinner(ft.fileId);
@@ -3563,7 +3710,7 @@ async function _finalizeDownload(ft){
   }
   let updated=null;
   await withChatLock(historyId,()=>kcChange(historyId,[old.id],m=>{
-    Object.assign(m,upd);updated=m;return true;
+    Object.assign(m,upd);delete m._vnEncName;updated=m;return true;
   }));
   if(!updated){ft.state='paused';return;}
   const ix=await kcIndex(historyId);
@@ -3637,6 +3784,13 @@ async function startDownload(fileId,senderId,opts){
   const voice=!photo&&(!!(opts&&opts.voice)||!!m._voicePending);
   const vnote=!photo&&!voice&&(!!(opts&&opts.vnote)||!!m.videoNote||!!m._vnPending);
   const total=(m.fileAvailable&&m.fileAvailable.totalChunks)||m._vnTotalChunks||0;
+  let cipher=null;
+  const wrapped=m.fileAvailable?._encName||m._vnEncName;
+  if(!groupId&&wrapped?.startsWith(FILE_META_PREFIX)){
+    const meta=await decryptFileMeta(wrapped,key);
+    if(!meta){fileTransfers.delete(fileId);toast('Не удалось прочитать ключ файла','warn');return;}
+    cipher=await kcFileCipher(meta,fileId,senderId,MY_ID,m.fileAvailable?.size??m._vnSize,total);
+  }
   const state=lsGet(_dlStateKey(fileId),null);
   let next=0;
   if(state&&state.total===total&&state.next>0)next=state.next;
@@ -3647,7 +3801,7 @@ async function startDownload(fileId,senderId,opts){
   }
 
   const ft={
-    fileId,senderId,groupId,key,next,total,state:'downloading',automatic:opts?.automatic,bytes:opts?.bytes,
+    fileId,senderId,groupId,key,cipher,next,total,state:'downloading',automatic:opts?.automatic,bytes:opts?.bytes,
     mime:(opts&&opts.mime)||m.videoMime||(m.fileAvailable&&m.fileAvailable.mimeType)||'application/octet-stream',
     name:(m.fileAvailable&&m.fileAvailable.name)||'Файл',
     duration:m.voiceDuration||0,vnote,voice,photo,waveform:m._voiceWaveform||[],waitTries:0
@@ -3706,7 +3860,7 @@ function kcFeature(name){
   const cache=K.features||(K.features=new Map());
   if(!cache.has(name))cache.set(name,new Promise((resolve,reject)=>{
     const script=document.createElement('script'),key='kc73_'+name;
-    script.src='js/'+name+'.js?v=7.5.0';
+    script.src='js/'+name+'.js?v=7.5.1';
     script.onerror=()=>{cache.delete(name);script.remove();reject(Error('Не удалось загрузить модуль'));};
     script.onload=()=>{
       const fn=window[key];delete window[key];
@@ -3872,6 +4026,10 @@ async function handleFileAvailable(msg){
   const key=await getKey(senderId);
   const isEncrypted=rawName.startsWith(FILE_META_PREFIX);
   const meta=await decryptFileMeta(rawName,key);
+  if(meta?.file751){
+    try{await kcFileCipher(meta,fileId,senderId,MY_ID,size,totalChunks);}
+    catch{toast('Не удалось проверить заголовок файла','warn');return false;}
+  }
 
   if(isEncrypted&&!meta){
     const existingPending=await kcOne(senderId,fileId);
@@ -3905,7 +4063,7 @@ async function handleFileAvailable(msg){
           m.replyTo=f.replyTo||m.replyTo||null;m.videoMime=f.mime;
           if(f.vnote){
             m.videoNote=true;m.voiceListened=false;m._vnPending=true;m._vnFileId=fileId;
-            m._vnSenderId=senderId;m._vnSize=size;m._vnTotalChunks=totalChunks;
+            m._vnSenderId=senderId;m._vnSize=size;m._vnTotalChunks=totalChunks;m._vnEncName=rawName;
             m.fileAvailable=null;
           }else if(m.fileAvailable){
             m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable.chunksReady=chunksReady||totalChunks;
@@ -3937,7 +4095,7 @@ async function handleFileAvailable(msg){
       reactions:{},edited:false,replyTo:f.replyTo||null,delivered:true,forwarded:false,
       videoNote:true,voiceDuration:f.durSec||0,voiceListened:false,
       videoMime:f.mime||'video/webm',_vnPending:true,_vnFileId:fileId,_vnSenderId:senderId,
-      _vnSize:size,_vnTotalChunks:totalChunks
+      _vnSize:size,_vnTotalChunks:totalChunks,_vnEncName:rawName
     };
     await upsertMsg(senderId,vnMsg);
     await updateChat(senderId,{lastMsg:'Видео-кружок',lastMsgTime:new Date(vnMsg.time).getTime()});
@@ -4026,6 +4184,9 @@ async function _resolvePendingFileMeta(pid){
       const enc=(m.fileAvailable&&(m.fileAvailable._encName||m.fileAvailable.name))||'';
       const meta=await decryptFileMeta(enc,key);
       if(!meta)continue;
+      if(meta.file751){
+        try{await kcFileCipher(meta,m.id,pid,MY_ID,m.fileAvailable?.size,m.fileAvailable?.totalChunks);}catch{continue;}
+      }
       const f=_fileMetaFields(meta,{name:'Файл',mime:'application/octet-stream'});
       m._metaPending=false;m.text=f.caption;m.voiceDuration=f.durSec||m.voiceDuration||0;
       m.replyTo=f.replyTo||m.replyTo||null;m.videoMime=f.mime;
@@ -4034,7 +4195,7 @@ async function _resolvePendingFileMeta(pid){
       if(f.vnote){
         m.videoNote=true;m.voiceListened=false;m._vnPending=true;m._vnFileId=m.id;
         m._vnSenderId=pid;m._vnSize=m.fileAvailable?.size||0;
-        m._vnTotalChunks=m.fileAvailable?.totalChunks||0;m.fileAvailable=null;
+        m._vnTotalChunks=m.fileAvailable?.totalChunks||0;m._vnEncName=enc;m.fileAvailable=null;
       }else if(m.fileAvailable){
         m.fileAvailable.name=f.name;m.fileAvailable.mimeType=f.mime;m.fileAvailable.thumb=f.thumb;m.fileAvailable._encName=enc;
       }
@@ -7383,11 +7544,13 @@ async function startCall(){
   if(!okCall||CALL||activePid!==peer)return;
   if(!wsUp){toast('Нет связи с сервером','err');return;}
   if(!(await getKey(peer))){toast('Сначала обменяйтесь сообщениями','warn');return;}
+  if(!await kcActionAllowed(peer,'call'))return;
+  const strictCall=!!(await kcPin(peer))?.strict;
   if(CALL||activePid!==peer||!wsUp||isContactBlocked(peer))return;
   let actx;
   try{actx=new AudioContext({latencyHint:'interactive'});}
   catch(_){toast('Звук недоступен на этом устройстве','err');return;}
-  const c=CALL={id:'call_'+uid(),started:Date.now(),peer,outgoing:true,status:'Вызов…',actx};
+  const c=CALL={id:'call_'+uid(),started:Date.now(),peer,strictCall,outgoing:true,status:'Вызов…',actx};
   kcPauseMusic(c);
   c.opusLocal=await _callSupportsOpus();if(CALL!==c)return;_callUI();
   c.noAnswer=setTimeout(()=>{if(CALL===c){toast('Нет ответа');endCall(true);}},45000);
@@ -7471,7 +7634,11 @@ async function _onCall(m){
   const auth=d.kcCall;
   if(auth&&(auth.v!==1||auth.from!==peer||auth.to!==MY_ID||auth.kind!==m.kind||auth.id!==m.callId))return;
   if(m.kind==='offer'&&!CALL){
-    const c={id:m.callId,started:Date.now(),peer,status:'Входящий звонок',peerOpus:!!d.opus};
+    const trust=await kcPin(peer);
+    if(trust?.paused||kcHolds.has(peer)||(trust?.strict&&(!auth||trust.verified!==(await _ensureIdentity()).publicKey))){
+      await _callSig({id:m.callId,peer},'end',{busy:true});return;
+    }
+    const c={id:m.callId,started:Date.now(),peer,strictCall:!!trust?.strict,status:'Входящий звонок',peerOpus:!!d.opus};
     if(auth){
       c.audioPair=await kcCallPair();
       await kcCallDerive(c,auth.pub);
@@ -7488,7 +7655,13 @@ async function _onCall(m){
     return;
   }
   if(peer!==c.peer)return;
-  if(c.audioTx&&!auth)return;
+  if(!auth&&c.audioTx)return;
+  if(c.strictCall&&!auth&&m.kind!=='end'){
+    if(c.outgoing&&(m.kind==='answer'||m.kind==='ringing')){
+      toast('Для защищённого звонка собеседнику нужно обновить приложение','warn');endCall(true);
+    }
+    return;
+  }
   if(auth&&c.audioPair){
     if(c.remotePub&&c.remotePub!==auth.pub)return;
     if(c.outgoing&&(m.kind==='ringing'||m.kind==='answer'))await kcCallDerive(c,auth.pub);
@@ -7729,6 +7902,7 @@ async function _startAudio(c){
   c.relayStarting=true;clearTimeout(c.noAnswer);clearInterval(c.tone);
   try{c.toneOsc?.stop();}catch(_){}
   _callUI('Соединение…');
+  if(c.strictCall&&!c.audioTx)throw Error('call keys pending');
   const key=c.audioTx||await getKey(c.peer),ctx=c.actx;
   if(CALL!==c)return;if(!key||!ctx)throw new Error('call not ready');
   ctx.resume().catch(()=>{});
@@ -7811,6 +7985,7 @@ async function _startAudio(c){
 const _callAudioQueue=[];let _callAudioBusy=false;
 async function _decodeCallAudio(m){
   const c=CALL;if(!c||c.id!==m.callId||m.from!==c.peer)return;
+  if(c.strictCall&&!c.audioRx)return;
   if(c.outgoing&&c.audioPair&&!c.audioRx&&!c.answered&&!c.legacyRing)return;
   if(!c.relay&&(c.outgoing||c.setup)){await _relayStart(c);if(CALL!==c||!c.relay)return;} // «ответ» потерялся, но голос уже идёт
   if(!c.node||!c.relay)return;
@@ -9226,6 +9401,7 @@ function handleTyping(isTyping){
 // ── REACTIONS ──
 async function toggleReaction(msgId,emoji){
   const pid=activePid;
+  if(!await kcActionAllowed(pid,'message'))return;
   let limitReached=false,resultReactions=null,notFound=false;
   await withChatLock(pid,async()=>{
     const m=await kcOne(pid,msgId);
@@ -9264,7 +9440,7 @@ function reRenderReactions(row,reactions,msgId){if(!row)return;const os=row.quer
 let editId=null;
 async function startEdit(msgId){const m=await kcOne(activePid,msgId);if(!m||m.sticker||m.media||m.voice||m.file||m.fileAvailable)return;editId=msgId;$('editBar').classList.add('visible');$('editBarPreview').textContent=m.text;const inp=$('messageInput');inp.value=m.text;inp.focus();inp.style.height='auto';inp.style.height=Math.min(inp.scrollHeight,120)+'px';$('sendBtn').innerHTML='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M20 6 9 17l-5-5" /> </svg>';}
 window.cancelEdit=()=>{editId=null;$('editBar').classList.remove('visible');$('messageInput').value='';$('messageInput').style.height='';$('sendBtn').innerHTML='<svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" /> <path d="M6 12h16" /> </svg>';};
-async function commitEdit(newText){await withChatLock(activePid,async()=>{const m=await kcOne(activePid,editId);if(!m)return;m.text=newText;m.edited=true;m.editedTs=Date.now();await kcChange(activePid,[editId],x=>{Object.assign(x,m);return true;});});const row=document.querySelector(`.msg-row[data-msgid="${editId}"]`);if(row){const bt=row.querySelector('.bubble-text');if(bt){bt.innerHTML=formatText(newText);if(!bt.querySelector('.msg-edited')){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';bt.appendChild(ed);}}}await updateChat(activePid,{lastMsg:newText,lastMsgTime:Date.now()});if(!(await _groupCtl(activePid,{type:'edit',msgId:editId,newText,ts:Date.now()}))&&activePid!==MY_ID){const key=keyCache[activePid];if(key){const pid=activePid,wire=uid(),enc=await kcDirect.seal(pid,wire,{type:'edit',msgId:editId,newText,ts:Date.now()},key);wsSend({type:'send-msg',target:pid,msgId:wire,payload:payloadToB64(enc),silentPush:true});}}cancelEdit();}
+async function commitEdit(newText){const target=activePid;if(!await kcActionAllowed(target,'message')||activePid!==target)return;await withChatLock(activePid,async()=>{const m=await kcOne(activePid,editId);if(!m)return;m.text=newText;m.edited=true;m.editedTs=Date.now();await kcChange(activePid,[editId],x=>{Object.assign(x,m);return true;});});const row=document.querySelector(`.msg-row[data-msgid="${editId}"]`);if(row){const bt=row.querySelector('.bubble-text');if(bt){bt.innerHTML=formatText(newText);if(!bt.querySelector('.msg-edited')){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';bt.appendChild(ed);}}}await updateChat(activePid,{lastMsg:newText,lastMsgTime:Date.now()});if(!(await _groupCtl(activePid,{type:'edit',msgId:editId,newText,ts:Date.now()}))&&activePid!==MY_ID){const key=keyCache[activePid];if(key){const pid=activePid,wire=uid(),enc=await kcDirect.seal(pid,wire,{type:'edit',msgId:editId,newText,ts:Date.now()},key);wsSend({type:'send-msg',target:pid,msgId:wire,payload:payloadToB64(enc),silentPush:true});}}cancelEdit();}
 async function handleInEdit(from,msgId,newText,ts){await withChatLock(from,async()=>{const m=await kcOne(from,msgId);if(!m)return;m.text=newText;m.edited=true;m.editedTs=ts||Date.now();await kcChange(from,[msgId],x=>{Object.assign(x,m);return true;});});if(String(activePid).replace(/^group:/,'')===from){const row=document.querySelector(`.msg-row[data-msgid="${msgId}"]`);if(row){const bt=row.querySelector('.bubble-text');if(bt){bt.innerHTML=formatText(newText);if(!bt.querySelector('.msg-edited')){const ed=document.createElement('span');ed.className='msg-edited';ed.textContent=' ред.';bt.appendChild(ed);}}}}}
 
 // ── DELETE ──
@@ -16324,7 +16500,7 @@ async function openSafetyCode(pid){
   pid=String(pid||'').toLowerCase();
   try{
     const identity=await _ensureIdentity();
-    const pinned=lsGet(_peerPubKey(pid),null);
+    const pinned=await kcPin(pid);
     const live=wsUp?(await _requestPublicKey(pid))?.publicKey:null;
     const pub=live||pinned?.pub;
     if(!pub){toast('Не удалось получить ключ собеседника','err');return;}
@@ -16333,24 +16509,43 @@ async function openSafetyCode(pid){
       toast('У чата свой пароль. Код устройства не подтверждает пароль.','warn');return;
     }
     const changed=!!pinned&&pub!==pinned.pub;
+    if(live&&pinned)await kcObservePin(pid,pinned,live);
+    const checked=await kcPin(pid);
+    if(checked?.pub!==pinned?.pub)throw Error('key changed during display');
     const verified=!changed&&pinned?.verified===identity.publicKey;
     const code=await _safetyCode(identity.publicKey,pub);
     const grid=code.map(x=>`<span>${x}</span>`).join('');
     const tx=await kcDirect.load(pid,'tx');
-    const info=tx.c?'Для новых личных сообщений ключ меняется при каждой отправке.':'Совместимый режим. Откройте чат на обоих обновлённых устройствах.';
+    const info=checked?.paused?'Отправка приостановлена. Проверьте ключ при подключении.':
+      tx.c?'Для новых личных сообщений ключ меняется при каждой отправке.'+(tx.c.files?' Для каждого файла создаётся отдельный ключ.':''):
+      checked?.strict?'Отправка ждёт защищённого сеанса. Откройте чат на обоих устройствах.':'Совместимый режим. Откройте чат на обоих обновлённых устройствах.';
+    const strict=!!checked?.strict;
+    const mode=verified&&live?('<button type="button" class="btn btn-ghost" data-alt>'+ (strict?'Отключить строгий режим':'Включить строгий режим')+'</button>'):'';
     const name=_memberProfile(pid).name||pid;
     const text=changed?'Ключ изменился. Ниже новый код. До подтверждения сохранён прежний ключ.':(!live?'Нет ответа сервера. Показан сохранённый код.':verified?'Вы уже сверили этот код.':'Сравните все цифры.');
     const v=await _secPrompt({title:'Код безопасности',text:text+' Сверьте код с «'+name+'» лично или по другому доверенному каналу.',
-      extra:`<div class="safety-grid${changed?' changed':''}">${grid}</div><div class="sec-dlg-text">${changed?'После смены ключа начнётся новый сеанс.':info}</div>`,
+      extra:`<div class="safety-grid${changed?' changed':''}">${grid}</div><div class="sec-dlg-text">${changed?'После смены ключа начнётся новый сеанс.':info}${strict?' Строгий режим включён.':''}</div>${mode}`,
       fields:[],ok:!live||verified?'Готово':changed?'Код совпадает, принять ключ':'Код совпадает',danger:changed});
+    if(v?.alt&&live&&verified){
+      const agreed=await _secPrompt({title:strict?'Отключить строгий режим?':'Строгий режим',
+        text:strict?'Снова разрешить совместимый режим для отправки и звонков?':'Для исходящих сообщений и файлов нужен защищённый сеанс. Если оба устройства ещё не подключились, отправка подождёт. Для звонков обязательны отдельные ключи. Старые входящие сообщения останутся доступными. Включите режим отдельно на каждом устройстве.',
+        ok:strict?'Отключить':'Включить',danger:strict});
+      if(!agreed)return;
+      await kcWritePin(pid,checked,{...checked,strict:!strict});
+      kcResumeQueue(pid);
+      if(!strict)kcDirect.start(pid,!tx.c?.files).catch(()=>{});
+      toast(strict?'Строгий режим отключён':'Строгий режим включён');return;
+    }
     if(v&&live&&!verified){
-      const now=lsGet(_peerPubKey(pid),null);
+      const latest=await _requestPublicKey(pid);
+      if(latest?.publicKey!==pub){toast('Ключ не подтверждён. Откройте код безопасности снова.','warn');return;}
+      const now=await kcPin(pid);
       if(now?.pub!==pinned?.pub)throw Error('key changed during confirmation');
       if(!pinned&&(keyCache[pid]||await loadPersistedKey(pid))){
         toast('У чата свой пароль. Код устройства не подтверждает пароль.','warn');return;
       }
-      await kcInstallPeer(pid,identity,pub,true);
-      kcDirect.start(pid).catch(()=>{});updateSendBtn();_outboxDrainSoon();
+      await kcInstallPeer(pid,identity,pub,true,checked);
+      kcDirect.start(pid).catch(()=>{});kcResumeQueue(pid);updateSendBtn();_outboxDrainSoon();
       toast('Код безопасности подтверждён');
     }
   }catch(e){console.warn('safety code',e);toast('Не удалось получить код','err');}
