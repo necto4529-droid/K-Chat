@@ -1,18 +1,18 @@
 ﻿/* ================================================================
-   K-Chat Service Worker — v145
+   K-Chat Service Worker — v147
    Навигация получает свежий HTML с резервной копией для офлайн-запуска.
    Версионные JS и CSS берём из кэша этой сборки.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v146';
+const CACHE_NAME = 'kchat-v147';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './css/style.css','./css/style.css?v=7.4.3',
-  './js/script.js','./js/script.js?v=7.4.3',
-  './js/crop.js?v=7.4.3','./js/storage.js?v=7.4.3',
+  './css/style.css','./css/style.css?v=7.5.0',
+  './js/script.js','./js/script.js?v=7.5.0',
+  './js/crop.js?v=7.5.0','./js/storage.js?v=7.5.0',
   './stickers.js',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
@@ -98,7 +98,7 @@ self.addEventListener('fetch', event => {
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
-    if(url.origin===self.location.origin&&url.searchParams.get('v')==='7.4.3'&&/\.(css|js)$/.test(url.pathname))
+    if(url.origin===self.location.origin&&url.searchParams.get('v')==='7.5.0'&&/\.(css|js)$/.test(url.pathname))
       return cacheFirst(cache,req);
     if (isCodeRequest(req, url)) {
       const res = await networkFirst(cache, req, 1500);
