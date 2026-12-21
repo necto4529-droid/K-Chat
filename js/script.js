@@ -392,6 +392,7 @@ async function saveToGallery(dataUrlOrBlobId,mimeType,fileName,isBlob){
     const isVideo=mimeType&&mimeType.startsWith('video/');
     const ext=isVideo?(fileName?.split('.').pop()||'mp4'):(fileName?.split('.').pop()||'jpg');
     const name=fileName||('kchat_'+(isVideo?'video':'photo')+'_'+Date.now()+'.'+ext);
+    if(window.KChatSave)return await save819(blob,name);
 
     // ── Внутри приложения Median.co (Android/iOS) ──
     if(IS_MEDIAN){
@@ -449,6 +450,7 @@ async function saveToFiles(dataUrlOrBlobId,mimeType,fileName,isBlob){
       blob=await res.blob();
     }
     const name=fileName||('kchat_file_'+Date.now());
+    if(window.KChatSave)return await save819(blob,name);
 
     // ── Внутри приложения Median.co (Android/iOS) ──
     if(IS_MEDIAN){
@@ -2155,7 +2157,7 @@ async function pqGuard(p,id,receiving=false){
 async function pqOpen(){
   await _vaultReady;
   if(!pqModule){
-    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.17').then(m=>m.connect({
+    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.19').then(m=>m.connect({
       me:MY_ID,database:openMessagesDB,master:_vaultDEK,rpc:pqRPC,guard:pqGuard
     })).finally(()=>{pqStarting=null;});
     pqModule=await pqStarting;
@@ -6759,7 +6761,7 @@ function openSettingsModal(){
           <div class="settings-card">
             <div class="settings-tog-row" id="backupExportRow">
               <span class="settings-tog-icon">📤</span>
-              <div class="settings-tog-info"><div class="settings-tog-title">Экспорт резервной копии</div><div class="settings-tog-desc">Профиль, контакты и текст переписки под паролем</div></div>
+              <div class="settings-tog-info"><div class="settings-tog-title">Экспорт резервной копии</div><div class="settings-tog-desc">Чаты, фотографии и стикеры под паролем</div></div>
               <span class="settings-profile-chevron">›</span>
             </div>
             <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
@@ -6768,7 +6770,7 @@ function openSettingsModal(){
               <div class="settings-tog-info"><div class="settings-tog-title">Импорт резервной копии</div><div class="settings-tog-desc">Восстановить профиль или добавить переписку</div></div>
               <span class="settings-profile-chevron">›</span>
             </div>
-            <input type="file" id="backupImportInput" accept=".json,application/json" hidden>
+            <input type="file" id="backupImportInput" accept=".kchat,.json,application/json,application/octet-stream" hidden>
           </div>
         </div>
         </div>
@@ -7038,6 +7040,18 @@ function openSettingsModal(){
     var bioSw   = document.getElementById('bioLockSw');
     var bioDesc = document.getElementById('bioLockDesc');
     if(!bioRow || !bioSw) return;
+    if(window.KChatLock){
+      const lock=window.KChatLock;
+      let active=false;
+      lock.onmessage=e=>{
+        active=e.data==='on';
+        bioSw.classList.toggle('on',active);
+        bioRow.style.display=e.data==='disabled'?'none':'flex';
+        if(bioDesc)bioDesc.textContent=active?'Подтверждайте вход после сворачивания':'Биометрия или код блокировки телефона';
+      };
+      bioRow.onclick=()=>lock.postMessage(active?'off':'on');
+      lock.postMessage('status');return;
+    }
 
     // Проверяем наличие Median API
     if(typeof median === 'undefined' || !median || !median.auth || !median.auth.status){
@@ -7286,8 +7300,217 @@ function closeSettingsModal(){
 
 
 
+let saving819=false;
+async function save819(blob,name){
+  const port=window.KChatSave;
+  if(saving819)throw Error('Сохранение уже запущено');
+  saving819=true;
+  try{
+    const send=value=>new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('timeout')),180000);
+      port.onmessage=e=>{
+        clearTimeout(timer);
+        if(e.data==='ok')resolve();
+        else reject(new DOMException('save',e.data==='cancel'?'AbortError':'OperationError'));
+      };
+      port.postMessage(value);
+    });
+    await send(JSON.stringify({name,size:blob.size}));
+    const step=192*1024;
+    for(let i=0;i<blob.size;i+=step)await send(payloadToB64(await blob.slice(i,i+step).arrayBuffer()));
+    await send('finish');
+    toast('Файл сохранён','ok');
+  }catch(e){if(e.name!=='AbortError')toast('Не удалось сохранить файл','err');}
+  finally{port.onmessage=null;saving819=false;}
+}
+const hash819=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+const image819=t=>typeof t==='string'&&/^image\/(?:jpeg|jpg|webp|png|gif|avif|heic|heif)$/i.test(t);
+function extras819(x,out,check,record,text,peer,aid){
+  if(!x.more)return;
+  const a=x.more;
+  check(record(a)&&Array.isArray(a.packs)&&Array.isArray(a.stars)&&Array.isArray(a.sets)&&Array.isArray(a.folders));
+  const profile=p=>{
+    check(record(p)&&_validRemoteProfile(p));
+    return {name:text(p.name,80),avatar:text(p.avatar,180000),about:text(p.about,140),version:Number.isSafeInteger(p.version)?p.version:1};
+  };
+  const b=out.more={profile:profile(a.profile),packs:[],stars:[],sets:[],folders:[],hidden:[],muted:[],prefs:{}};
+  const pack=p=>{
+    check(record(p)&&typeof p.name==='string'&&p.name.trim()&&p.name.length<=35&&Array.isArray(p.stickers)&&p.stickers.length>0&&p.stickers.length<=60&&p.stickers.every(kcPicture));
+    return {name:p.name,stickers:p.stickers};
+  };
+  for(const p of a.packs){
+    check(typeof p.id==='string'&&/^[\w.-]{1,128}$/.test(p.id));
+    b.packs.push({...pack(p),id:p.id,icon:'✦',square:p.square===1?1:0});
+  }
+  for(const p of a.sets){check(hash819(p.id));b.sets.push({id:p.id,data:pack(p.data)});}
+  for(const s of a.stars){
+    if(hash819(s.hash)){
+      const pic=b.sets.find(p=>p.id===s.hash)?.data.stickers[s.slot];
+      check(Number.isInteger(s.slot)&&pic&&pic===s.pic);
+      b.stars.push({pic,hash:s.hash,slot:s.slot});
+    }else if(typeof s.pic==='string'&&kcBuiltin(s.pic,s.builtin))b.stars.push({pic:s.pic,builtin:s.builtin});
+  }
+  b.hidden=a.hidden.filter(v=>kcCatalog().some(p=>p.id===v));
+  b.muted=a.muted.filter(peer);
+  const st=a.status;
+  if(st&&Number.isFinite(st.until)&&st.until>Date.now()&&Number.isFinite(st.ts)&&Array.isArray(st.ids))
+    b.status={text:String(st.text||'').slice(0,64),ids:st.ids.filter(aid),ts:st.ts,until:Math.min(st.until,Date.now()+604800000),pending:[]};
+  for(const f of a.folders){
+    check(typeof f.id==='string'&&/^[\w.-]{1,128}$/.test(f.id)&&Array.isArray(f.ids));
+    b.folders.push({id:f.id,name:text(f.name,80),ids:f.ids.filter(peer)});
+  }
+  for(const k of prefs819)if(typeof a.prefs?.[k]==='boolean')b.prefs[k]=a.prefs[k];
+  for(let i=0;i<out.chats.length;i++){
+    const c=out.chats[i],v=x.chats[i];
+    c.archived=!!v.archived;c.pinned=!!v.pinned;c.pinOrder=Number.isFinite(v.pinOrder)?v.pinOrder:0;
+    if(v.nameSource==='manual')c.nameSource='manual';
+    if(typeof v.avatar==='string'&&(kcPicture(v.avatar)||v.avatar.length<=12))c.avatar=v.avatar;
+    if(v.isFavorites&&c.peerId===x.myId)c.isFavorites=true;
+    const pos=v.position819;
+    if(pos&&typeof pos.id==='string'&&_SAFE_ID.test(pos.id)&&Number.isFinite(pos.offset)&&Number.isFinite(pos.time)){
+      c.position819={id:pos.id,offset:pos.offset,time:pos.time};
+      for(const k of ['next','prev'])if(typeof pos[k]==='string'&&_SAFE_ID.test(pos[k]))c.position819[k]=pos[k];
+    }
+    if(Array.isArray(v.pins819))c.pins819=v.pins819.filter(m=>typeof m?.id==='string'&&_SAFE_ID.test(m.id)).map(m=>({id:m.id,text:String(m.text||'').slice(0,4096),ts:Number(m.ts)||0,pinnedAt:Number(m.pinnedAt)||0}));
+    if(v.draft819)c.draft819=text(v.draft819,512000);
+    if(v.wall819!=null&&kcWallCss(v.wall819))c.wall819=v.wall819;
+    if(v.remote819&&aid(c.peerId)&&c.peerId!==x.myId)c.remote819=profile(v.remote819);
+  }
+  for(const [i,c] of out.contacts.entries()){
+    const pic=x.contacts[i].avatar;
+    if(typeof pic==='string'&&(kcPicture(pic)||pic.length<=12))c.avatar=pic;
+  }
+}
+const prefs819=['drafts','position','hideArchive','muteArchive','keepArchived','keepArchivedFolders','quick','pauseMusic','resumeMusic','muteNotice'];
+async function collect819(x){
+  const a=x.more={status:await _metaGet('k7.status'),profile:getMyProfile(),packs:await _metaGet('k7.packs')||[],stars:await kcReadStars(),sets:[],
+    hidden:await _metaGet('k7.hiddenPacks')||[],folders:kcFolders(),muted:[..._mutedSet()],prefs:{}};
+  for(const k of prefs819)a.prefs[k]=lsGet('k7.opt.'+k,null);
+  const known=new Set();
+  async function add(id,key){
+    if(!hash819(id)||known.has(id))return;
+    const data=await _metaGet(key);
+    if(data){a.sets.push({id,data});known.add(id);}
+  }
+  for(const s of a.stars)await add(s.hash,kcStarSetKey(s.hash));
+  for(const c of x.chats){
+    const id=c.peerId;
+    c.pins819=getPinnedMsgs(id);c.position819=lsGet('k7.position.'+id,null);
+    c.draft819=lsGet('k7.draft.'+id,'');
+    c.wall819=await _metaGet('k7.wall.'+id);
+    const p=lsGet(_remoteProfileKey(id),null);
+    if(p&&_validRemoteProfile(p))c.remote819=p;
+    for(const m of x.messages[id.replace(/^group:/,'')])if(m.setHash)await add(m.setHash,kcSetKey(id,m.setHash));
+  }
+}
+async function restore819(x,restore){
+  const a=x.more;if(!a)return;
+  if(a.status&&(restore||!K.status?.until)){
+    await _metaPut('k7.status',a.status);K.status=a.status;
+  }
+  const sets=new Map();
+  for(const p of a.sets){
+    if(await kcSetHash(p.data)!==p.id)throw Error('set');
+    sets.set(p.id,p.data);
+  }
+  const packs=await _metaGet('k7.packs')||[];
+  for(const p of a.packs)if(!packs.some(v=>v.id===p.id))packs.push(p);
+  await _metaPut('k7.packs',packs);K.packs=packs;
+  const stars=await kcReadStars();
+  for(const s of a.stars){
+    if(s.hash)await _metaPut(kcStarSetKey(s.hash),sets.get(s.hash));
+    if(!stars.some(t=>kcSameStar(s,t)))stars.push(s);
+  }
+  await _metaPut(KC_STARS,stars);K.stars=stars;
+  for(const [id,rows] of Object.entries(x.messages)){
+    const done=new Set();
+    for(const m of rows)if(m.setHash){
+      const data=sets.get(m.setHash);
+      if(!data||data.stickers[m.setSlot]!==m.sticker){delete m.setHash;delete m.setSlot;continue;}
+      if(!done.has(m.setHash)){await _metaPut(kcSetKey(id,m.setHash),data);done.add(m.setHash);}
+    }
+  }
+  const profile=getMyProfile();
+  if(restore||!profile.name&&!profile.about&&profile.avatar==='👤'||x.replaceProfile819)lsSet(PROFILE_KEY,{...a.profile,version:Math.max(a.profile.version,profile.version+1)});
+  const folders=kcFolders();
+  for(const f of a.folders)if(!folders.some(v=>v.id===f.id))folders.push(f);
+  lsSet('k7.folders',folders);
+  if(restore||!_mutedSet().size)lsSet(MUTED_KEY,a.muted);
+  for(const [k,v] of Object.entries(a.prefs))if(restore||lsGet('k7.opt.'+k,null)==null)lsSet('k7.opt.'+k,v);
+  if(restore||!await _metaGet('k7.hiddenPacks')){
+    await _metaPut('k7.hiddenPacks',a.hidden);K.hiddenPacks=new Set(a.hidden);
+  }
+  for(const c of x.chats){
+    const id=c.peerId;
+    if(c.draft819&&!lsGet('k7.draft.'+id,''))lsSet('k7.draft.'+id,c.draft819);
+    if(c.wall819!=null&&await _metaGet('k7.wall.'+id)==null)await _metaPut('k7.wall.'+id,c.wall819);
+    if(c.remote819&&!lsGet(_remoteProfileKey(id),null))lsSet(_remoteProfileKey(id),c.remote819);
+    if(c.position819&&!lsGet('k7.position.'+id,null))lsSet('k7.position.'+id,c.position819);
+    if(c.pins819?.length&&!getPinnedMsgs(id).length)_savePinnedMsgs(id,c.pins819);
+    delete c.position819;delete c.pins819;
+    delete c.draft819;delete c.wall819;delete c.remote819;
+  }
+}
+const max819=512*1024*1024;
+const aad819=i=>ENC.encode('KChat/backup/4/'+i);
+async function archive819(x,password){
+  await collect819(x);
+  const salt=crypto.getRandomValues(new Uint8Array(16));
+  const key=await _vPinKek(password,salt,600000);
+  const photos=[];let size=0;
+  for(const rows of Object.values(x.messages))for(const m of rows){
+    if(!image819(m.media?.type)||m.videoNote||m.voice||m.file)continue;
+    let src=m.media.data;
+    let bytes=src?.startsWith('data:image/')?base64ToArrayBuffer(src.split(',')[1]):m.media.blobId?await loadBlob(m.media.blobId):null;
+    if(bytes instanceof Blob)bytes=await bytes.arrayBuffer();
+    if(!bytes?.byteLength){if(m.media.blobId||m.media.data)throw Error('Фото недоступно');continue;}
+    if(bytes.byteLength>48*1024*1024)throw Error('Фото больше 48 МиБ');
+    const part=await encData(bytes,key,aad819(photos.length));
+    size+=part.byteLength;
+    if(size>max819)throw Error('Копия больше 512 МиБ');
+    m.photo819={n:photos.length,len:part.byteLength,type:m.media.type};
+    photos.push(part);
+  }
+  const raw=ENC.encode(JSON.stringify(clean803(x,true)));
+  if(raw.length>35*1024*1024)throw Error('История и наборы больше 35 МиБ');
+  try{
+    const head=await encData(raw,key,aad819('manifest'));
+    const len=new DataView(new ArrayBuffer(4));len.setUint32(0,head.byteLength);
+    const file=new Blob(['KCHAT004',salt,len.buffer,head,...photos],{type:'application/octet-stream'});
+    if(file.size>max819)throw Error('Копия больше 512 МиБ');
+    return file;
+  }finally{raw.fill(0);}
+}
+async function open819(file,password){
+  const prefix=await file.slice(0,28).arrayBuffer();
+  const length=new DataView(prefix).getUint32(24);
+  if(file.size>max819||length>35*1024*1024+28||length+28>file.size)throw Error('size');
+  const key=await _vPinKek(password,new Uint8Array(prefix.slice(8,24)),600000);
+  const raw=new Uint8Array(await decData(await file.slice(28,28+length).arrayBuffer(),key,aad819('manifest')));
+  let data;
+  try{data=clean803(JSON.parse(DEC.decode(raw)),true);}finally{raw.fill(0);}
+  const parts=[];
+  for(const rows of Object.values(data.messages))for(const m of rows)if(m.photo819)parts.push(m);
+  parts.sort((a,b)=>a.photo819.n-b.photo819.n);
+  if(parts.some((m,i)=>m.photo819.n!==i)||parts.reduce((s,m)=>s+m.photo819.len,28+length)!==file.size)throw Error('length');
+  return {data,async materialize(){
+    let offset=28+length;
+    const created=[];
+    try{
+      for(const m of parts){
+        const {n,len,type}=m.photo819;
+        const bytes=await decData(await file.slice(offset,offset+len).arrayBuffer(),key,aad819(n));
+        offset+=len;
+        const blobId='photo819_'+uid();created.push(blobId);
+        await saveBlob(blobId,bytes);
+        m.media={blobId,type};delete m.photo819;
+      }
+    }catch(e){for(const id of created)await deleteBlob(id).catch(()=>{});throw e;}
+  }};
+}
+
 const copy803Size=48*1024*1024;
-function clean803(x,secure){
+function clean803(x,secure,staged=false){
   const check=b=>{if(!b)throw Error('Неверный формат резервной копии');};
   const record=o=>!!o&&typeof o==='object'&&!Array.isArray(o);
   const aid=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9-]{2,39}$/.test(v)&&!Object.prototype.hasOwnProperty.call(Object.prototype,v);
@@ -7318,14 +7541,42 @@ function clean803(x,secure){
     out.messages[pid]=rows.map(m=>{
       check(record(m)&&typeof m.id==='string'&&_SAFE_ID.test(m.id)&&!Object.prototype.hasOwnProperty.call(Object.prototype,m.id));
       const t=new Date(m.time);check(Number.isFinite(t.getTime()));
-      const contents=text(m.text,512000)||text(m.caption,65536)||'Вложение не включено в копию';
+      const extra={};
+      if(secure&&x.more){
+        if(m.photo819){
+          const {n,len,type}=m.photo819;
+          check(Number.isSafeInteger(n)&&n>=0&&Number.isSafeInteger(len)&&len>28&&len<=48*1024*1024+28&&image819(type));
+          extra.photo819={n,len,type};
+        }
+        if(staged&&image819(m.media?.type)&&/^photo819_m_[0-9a-f]{32}$/.test(m.media.blobId))extra.media={type:m.media.type,blobId:m.media.blobId};
+        if(extra.photo819||extra.media){
+          extra.caption=text(m.caption,65536);
+          if(typeof m.albumId==='string'&&_SAFE_ID.test(m.albumId))extra.albumId=m.albumId;
+          for(const k of ['albumIndex','albumSize','albumTotal'])if(Number.isInteger(m[k])&&m[k]>=0&&m[k]<=100)extra[k]=m[k];
+        }
+        if(kcPicture(m.sticker)||typeof m.sticker==='string'&&kcBuiltin(m.sticker,m.builtinPack)){
+          extra.sticker=m.sticker;
+          if(hash819(m.setHash)&&Number.isInteger(m.setSlot)){extra.setHash=m.setHash;extra.setSlot=m.setSlot;}
+          if(typeof m.builtinPack==='string')extra.builtinPack=text(m.builtinPack,120);
+        }
+        extra.edited=!!m.edited;
+        if(m.call===true&&m.type==='system'){extra.call=true;extra.type='system';}
+        if(typeof m.replyTo?.id==='string'&&_SAFE_ID.test(m.replyTo.id))extra.replyTo={id:m.replyTo.id,text:String(m.replyTo.text||'').slice(0,512)};
+        if(record(m.reactions)){
+          extra.reactions={};
+          for(const [k,v] of Object.entries(m.reactions)){
+            if(k.length<=32&&/^[\p{Emoji}\u200d\ufe0f\u20e3]+$/u.test(k)&&Array.isArray(v))extra.reactions[k]=v.filter(aid).slice(0,500);
+          }
+        }
+      }
+      const contents=extra.photo819||extra.media||extra.sticker?text(m.text,512000):text(m.text,512000)||text(m.caption,65536)||'Вложение не включено в копию';
       return {id:m.id,type:m.type==='sent'?'sent':'recv',time:t.toISOString(),text:contents,
-        ...(aid(m.senderId)?{senderId:m.senderId}:{}),reactions:{},edited:false,delivered:true};
+        ...(aid(m.senderId)?{senderId:m.senderId}:{}),reactions:{},edited:false,delivered:true,...extra};
     });
   }
   if(secure){
     check(typeof x.secret==='string'&&x.secret.length>=16&&x.secret.length<=256);
-    out.secret=x.secret;
+    out.secret=x.secret;extras819(x,out,check,record,text,peer,aid);
     check(Array.isArray(x.groups)&&x.groups.length<=1000);
     for(const g of x.groups){
       check(record(g)&&gid(g.id)&&Number.isSafeInteger(g.epoch)&&g.epoch>=1&&aid(g.owner)&&
@@ -7348,23 +7599,17 @@ function clean803(x,secure){
 }
 async function make803(password){
   if(!_vaultDEK||K.credentialLocked||password.length<12)throw Error('Нужен пароль от 12 символов');
-  const x={version:3,myId:MY_ID,secret:getDeviceSecret(),chats:await loadChats(),
+  const x={version:3,myId:MY_ID,secret:getDeviceSecret(),chats:(await loadChats()).map(c=>({...c})),
     messages:Object.create(null),groups:[],...kcAccessPacket()};
   x.contacts=loadContacts();
   for(const c of x.chats){
     const id=c.peerId.startsWith('group:')?c.peerId.slice(6):c.peerId;
-    x.messages[id]=await loadMsgs(id);
+    x.messages[id]=(await loadMsgs(id)).map(m=>({...m}));
   }
   for(const g of await _groups())if(g.secure803&&g.groupKey&&_groupMember(g,MY_ID)){
     x.groups.push({id:g.groupId,epoch:g.groupEpoch,key:g.groupKey,owner:g.groupOwner,name:g.groupName,about:g.groupAbout||''});
   }
-  const raw=ENC.encode(JSON.stringify(clean803(x,true)));
-  try{
-    if(raw.length>35*1024*1024)throw Error('Копия превышает 35 МиБ');
-    const salt=crypto.getRandomValues(new Uint8Array(16)),key=await _vPinKek(password,salt,600000);
-    const body=await encData(raw,key,ENC.encode('KChat/backup/3'));
-    return JSON.stringify({version:3,salt:payloadToB64(salt),data:payloadToB64(body)});
-  }finally{raw.fill(0);}
+  return archive819(x,password);
 }
 async function read803(x,password){
   if(x?.version===2)return clean803(x,false);
@@ -7376,14 +7621,31 @@ async function read803(x,password){
 }
 async function merge803(x,restore){
   if(x.myId!==MY_ID)throw Error('Другой профиль');
+  await restore819(x,restore);
   const people=loadContacts(),chats=await loadChats();
+  if(x.more){
+    for(const c of x.contacts){const old=people.find(v=>v.id===c.id);if(old&&!old.avatar)old.avatar=c.avatar;}
+    for(const c of x.chats){const old=chats.find(v=>v.peerId===c.peerId);if(old){
+      if(!old.avatar)old.avatar=c.avatar;
+      if(c.archived)old.archived=true;
+      if(c.pinned&&!old.pinned){old.pinned=true;old.pinOrder=c.pinOrder;}
+    }}
+  }
   for(const c of x.contacts)if(!people.some(v=>v.id===c.id))people.push(c);
   for(const c of x.chats)if(!chats.some(v=>v.peerId===c.peerId))chats.push(c);
   for(const [id,rows] of Object.entries(x.messages)){
     await withChatLock(id,async()=>{
       const old=await loadMsgs(id),ids=new Set(old.map(m=>m.id)),next=old.slice();
-      for(const m of rows)if(!ids.has(m.id)){next.push(m);ids.add(m.id);}
-      if(next.length===old.length)return;
+      const pos=new Map(old.map((m,i)=>[m.id,i]));let changed=false;
+      for(const m of rows){
+        if(!ids.has(m.id)){next.push(m);ids.add(m.id);continue;}
+        const i=pos.get(m.id),v=next[i];
+        if(v&&(m.media||m.sticker)&&!v.media&&!v.sticker&&!v.file&&!v.voice&&!v.videoNote&&v.type===m.type&&Date.parse(v.time)===Date.parse(m.time)&&
+          [m.text,m.caption,'Вложение не включено в копию'].includes(v.text)){
+          next[i]={...v,...m,reactions:v.reactions||{}};changed=true;
+        }else if(m.media)await deleteBlob(m.media.blobId);
+      }
+      if(!changed&&next.length===old.length)return;
       next.sort((a,b)=>Date.parse(a.time)-Date.parse(b.time));
       await saveMsgs(id,next);
       const c=chats.find(c=>c.peerId===id||c.peerId==='group:'+id);
@@ -7401,6 +7663,7 @@ async function merge803(x,restore){
     }
   }
   saveContacts(people);await saveChats(chats);await _metaPut(CHATS_META_KEY,chats);
+  await Promise.all([..._slsChain.values()]);
 }
 async function stage803(x){
   if(!x.secret||x.version!==3||x.myId===MY_ID||!_vaultDEK||K.credentialLocked||
@@ -7426,7 +7689,7 @@ async function init803(){
   const label='recover803:'+MY_ID;
   const rec=await _vaultRawGet(label);
   if(rec){
-    const x=clean803(await _vOpenJson(rec,label),true);
+    const x=clean803(await _vOpenJson(rec,label),true,true);
     if(x.myId!==MY_ID||x.secret!==getDeviceSecret())throw Error('Профиль не совпадает');
     await merge803(x,true);
     await _vaultRawPut(label,null);
@@ -7436,37 +7699,65 @@ async function init803(){
   return initFavoritesChat();
 }
 async function exportAllData(){
-  const p=await _secPrompt({title:'Зашифрованная копия',text:'В копии будут ключ входа, активные ключи групп, контакты и текст переписки. Медиафайлы и личные сеансы не переносятся. Храните пароль отдельно.',
+  if(K.copy819)return;
+  K.copy819=true;
+  try{await export819();}finally{K.copy819=false;}
+}
+async function export819(){
+  const p=await _secPrompt({title:'Зашифрованная копия',text:'Профиль, ключ входа, контакты, группы, чаты, стикеры и сохранённые фотографии. Без видео, аудио, файлов и личных сеансов. До 512 МиБ. Сохраните пароль отдельно.',
     fields:[{id:'a',label:'Новый пароль от 12 символов'},{id:'b',label:'Повторите пароль'}],ok:'Создать копию'});
   if(!p)return;
   if(p.a!==p.b||p.a.length<12){toast('Пароли должны совпадать и содержать от 12 символов','warn');return;}
   try{
+    toast('Подготавливаем копию…');
     const body=await make803(p.a);
-    const url=URL.createObjectURL(new Blob([body],{type:'application/json'}));
-    const a=document.createElement('a');a.href=url;a.download='kchat-backup-'+Date.now()+'.json';
+    const filename='kchat-backup-'+Date.now()+'.kchat';
+    if(window.KChatSave)return await save819(body,filename);
+    if(IS_MEDIAN&&body.size<32*1024*1024&&await medianDownload(body,filename,'file').catch(()=>false)){
+      toast('Проверьте файл в загрузках','ok');return;
+    }
+    const url=URL.createObjectURL(body);
+    const a=document.createElement('a');a.href=url;a.download=filename;
     document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
     toast('Копия создана. Проверьте сохранение файла.','ok');
-  }catch(e){toast(e.message==='Копия превышает 35 МиБ'?e.message:'Не удалось создать копию','err');}
+  }catch(e){toast(e.message?.endsWith('МиБ')||e.message==='Фото недоступно'?e.message:'Не удалось создать копию','err');}
 }
 async function importAllData(e){
+  if(K.copy819)return;
+  K.copy819=true;
+  try{await import819(e);}finally{K.copy819=false;}
+}
+async function import819(e){
   const file=e.target.files?.[0];e.target.value='';if(!file)return;
-  if(!file.size||file.size>copy803Size){toast('Нужен файл до 48 МиБ','err');return;}
+  if(!file.size||file.size>max819){toast('Нужен файл до 512 МиБ','err');return;}
   try{
-    const x=JSON.parse(await file.text());
+    const modern=await file.slice(0,8).text()==='KCHAT004';
+    if(!modern&&file.size>copy803Size)throw Error('size');
+    const x=modern?{version:3}:JSON.parse(await file.text());
     let pass='';
     if(x?.version===3){
       const p=await _secPrompt({title:'Открыть копию',fields:[{id:'pass',label:'Пароль резервной копии'}],ok:'Продолжить'});
       if(!p)return;pass=p.pass;
     }
-    const data=await read803(x,pass);
+    const archive=modern?await open819(file,pass):null;
+    const data=archive?archive.data:await read803(x,pass);
     if(data.myId!==MY_ID){
       if(!data.secret){toast('Старая копия подходит только для своего профиля','warn');return;}
       if(!await _secPrompt({title:'Восстановить '+data.myId+'?',text:'Подходит только для пустого профиля. Закройте K-Chat на других устройствах. Изменится код безопасности. После входа сверьте его с друзьями.',ok:'Восстановить'}))return;
+      if((await loadChats()).some(c=>c.peerId!==MY_ID)||loadContacts().length||(await _groups()).length||(await loadMsgs(MY_ID)).length||_outboxLoad().length){
+        toast('Для переноса другого аккаунта нужен пустой профиль','warn');return;
+      }
+      await archive?.materialize();
       try{await stage803(data);}catch{toast('Для восстановления нужен пустой профиль и свободное место','warn');return;}
       location.reload();return;
     }
-    if(!await _secPrompt({title:'Добавить историю?',text:'Будут добавлены контакты и тексты из копии. Существующие записи сохранятся. Используйте только свою копию.',ok:'Добавить'}))return;
-    await merge803(data,false);renderChatList();closeSettingsModal();toast('Импорт завершён','ok');
+    if(!await _secPrompt({title:'Добавить историю?',text:'Добавим недостающие сообщения, фото, контакты и наборы. Вернём архив и закрепления из копии. Используйте только свою копию.',ok:'Добавить'}))return;
+    if(data.more){
+      const current=getMyProfile(),saved=data.more.profile;
+      if((current.name||current.about||current.avatar!=='👤')&&(saved.name!==current.name||saved.about!==current.about||saved.avatar!==current.avatar))
+        data.replaceProfile819=!!await _secPrompt({title:'Вернуть профиль из копии?',text:'Заменить текущее имя, описание и аватар? При отмене сохраним текущий профиль и продолжим импорт.',ok:'Заменить'});
+    }
+    await archive?.materialize();await merge803(data,false);renderChatList();closeSettingsModal();toast('Импорт завершён','ok');
   }catch{toast('Неверный пароль, повреждённый файл или ошибка записи','err');}
 }
 const hl=(str,q)=>{if(!q)return str;const re=new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')})`,'gi');return str.replace(re,'<span class="search-highlight">$1</span>');};
@@ -8350,7 +8641,18 @@ async function _callMic(c,replace=false){
   c.stream=st;_callWake();
 }
 // Микрофон отобрали (обычный звонок, смена гарнитуры): берём заново.
+function deviceRoute819(c,cmd){
+  const audio=window.KChatAudio;
+  if(!audio||CALL!==c)return false;
+  audio.onmessage=e=>{
+    if(CALL!==c)return;
+    c.canRoute=e.data==='ear'||e.data==='loud';
+    c.speaker=e.data==='loud';_callUI();
+  };
+  audio.postMessage(cmd);return true;
+}
 async function _callRoute(c,speaker){
+  if(deviceRoute819(c,speaker?'loud':'ear'))return;
   try{
     const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
     const ear=devs.find(d=>/earpiece|handset|receiver/i.test(d.label)),loud=devs.find(d=>/speakerphone/i.test(d.label));
@@ -8365,6 +8667,7 @@ async function _callRoute(c,speaker){
   }catch(e){console.warn('call route',e);}
 }
 async function _callDetectRoute(c){
+  if(deviceRoute819(c,'status'))return;
   try{
     const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
     const ear=devs.find(d=>/earpiece|handset|receiver/i.test(d.label));
@@ -8489,6 +8792,7 @@ function _recordCall(c,notify){
   })().catch(e=>console.warn('call log send',e));
 }
 function endCall(notify){
+  if(window.KChatAudio){window.KChatAudio.onmessage=null;window.KChatAudio.postMessage('off');}
   const c=CALL;if(!c)return;if(c.out){c.out.pause();c.out.srcObject=null;}
   clearTimeout(c.deviceTimer);clearTimeout(c.setupTimer);
   if(c.cap)c.cap.port.onmessage=null;
@@ -8592,7 +8896,7 @@ function _imaDecode(b){
   return out;
 }
 // Обработка звука идёт в отдельном аудиопотоке, поэтому интерфейс её не прерывает.
-const _WORKLET='js/call-worklet.js?v=8.0.17';
+const _WORKLET='js/call-worklet.js?v=8.0.19';
 // Обновляем состояние отправки по длительности очереди, независимо от частоты кадров.
 // Снижение битрейта относится только к исходящему потоку, пропуски входящего его не меняют.
 function kcCallPressure(c,bytes,now){
@@ -9343,6 +9647,90 @@ const gallery816=(()=>{
     if(disposeView){disposeView();disposeView=null;}
     sheet.replaceChildren();
   }
+  // Optional origin-restricted Android WebMessageListener. No permission prompts at startup.
+  const phone=(()=>{
+    const port=window.KChatPhotos;
+    if(!port||typeof port.postMessage!=='function'||window.top!==window)return null;
+    const pending=new Map(),session=uid().replace(/[^a-zA-Z0-9_-]/g,'').slice(-36);
+    let seq=0;
+    port.onmessage=e=>{
+      let msg;try{msg=JSON.parse(e.data);}catch{return;}
+      const job=pending.get(msg?.id);if(!job)return;
+      if(msg.error){job.fail();return;}
+      if(typeof msg.part==='string'){
+        if(!/^[A-Za-z0-9+/=]+$/.test(msg.part)||job.size+msg.part.length>16777216){job.fail();return;}
+        job.parts.push(msg.part);job.size+=msg.part.length;
+        if(msg.more===true)return;
+        job.done(job.parts.join(''));
+      }else job.done(msg);
+    };
+    function request(op,key=''){
+      const id=session+'_'+(++seq);
+      return new Promise((resolve,reject)=>{
+        const clear=()=>{clearTimeout(timer);pending.delete(id);};
+        const fail=()=>{clear();reject(Error('gallery'));};
+        const timer=setTimeout(fail,op==='open'||op==='grant'?120000:30000);
+        pending.set(id,{fail,done:v=>{clear();resolve(v);},parts:[],size:0});
+        try{port.postMessage(JSON.stringify({id,op,key}));}catch{fail();}
+      });
+    }
+    function end(){
+      for(const job of pending.values())job.fail();
+      try{port.postMessage(JSON.stringify({id:session+'_'+(++seq),op:'end'}));}catch{}
+    }
+    return {request,end};
+  })();
+  const thumbCache=new Set();
+  function releasePhone(s){
+    if(!phone||!s)return;
+    phone.end();s.fetching=null;s.next=false;s.access='';thumbCache.clear();
+    s.items=s.items.filter(i=>!i.nativeKey);
+    s.selected=s.selected.filter(i=>!i.nativeKey);
+    s.offset.photo=0;
+  }
+  async function loadPhone(s,op){
+    if(!phone||!valid(s)||s.busy||!shown()||s.fetching)return;
+    if(op==='grant'){
+      if(s.selected.some(it=>it.nativeKey)){toast('Сначала отправьте фото или снимите выделение');return;}
+      releasePhone(s);s.only=false;
+    }
+    const task={},batch=[];s.fetching=task;
+    if(op!=='page'){s.access='loading';render();}
+    const alive=()=>valid(s)&&s.fetching===task&&shown();
+    try{
+      const data=await phone.request(op);
+      if(!alive())return;
+      if(!['none','partial','full'].includes(data.access)||!Array.isArray(data.keys))throw Error();
+      s.access=data.access;s.next=data.next===true&&data.keys.length>0;
+      for(const key of data.keys){
+        if(typeof key!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(key))continue;
+        const it={nativeKey:key,kind:'photo',thumb:'',edited:null,file:null};
+        s.items.push(it);batch.push(it);
+        if(s.item&&!s.only&&s.tab==='photo')s.view.push(it);
+      }
+    }catch{
+      if(!alive())return;
+      s.access='failed';s.next=false;
+    }finally{
+      if(alive()){
+        s.fetching=null;
+        if(!s.item&&!s.only&&s.tab==='photo'&&!s.busy){
+          s.offset.photo=sheet.querySelector('.gGrid')?.scrollTop||0;
+          s.pages=s.pages||{};s.pages.photo=Math.max(72,list(s).length);
+          const grid=sheet.querySelector('.gGrid');
+          if(op==='page'&&grid?.addBatch&&batch.length)grid.addBatch(batch);
+          else render();
+        }else if(s.item&&!s.busy&&!s.edit)s.syncPhone?.();
+      }
+    }
+  }
+  async function photoFile(it,mode){
+    if(source(it))return source(it);
+    if(!phone||!it.nativeKey)throw Error('photo');
+    const data=await phone.request(mode,it.nativeKey);
+    if(typeof data!=='string'||!data.length)throw Error('photo');
+    return new File([base64ToArrayBuffer(data)],'photo.jpg',{type:'image/jpeg'});
+  }
   function fitSheet(){
     if(!shown())return;
     const vv=window.visualViewport;
@@ -9359,6 +9747,7 @@ const gallery816=(()=>{
   }
   function close(){
     if(!shown())return;
+    releasePhone(state);
     if(state){state.item=null;state.edit=null;state.only=false;state.reading=false;state.view=null;}
     sheet.classList.remove('open','gFull','dragging');sheet.style.transform='';
     shade.classList.remove('open');sheet.inert=true;sheet.setAttribute('aria-hidden','true');
@@ -9394,7 +9783,14 @@ const gallery816=(()=>{
     if(!s.selected.length||s.caption===s.base){s.caption=input.value;s.base=input.value;}
     s.item=null;s.only=false;s.edit=null;
     sheet.inert=false;sheet.setAttribute('aria-hidden','false');sheet.classList.add('open');shade.classList.add('open');
-    guard();fitSheet();render();
+    guard();fitSheet();
+    if(phone){
+      s.tab='photo';loadPhone(s,'open');
+    }else{
+      render();
+      // Keep user activation. A plain WebView needs the OS picker to obtain Files.
+      if(!s.items.length&&!pendingFiles.length)pick(s.tab);
+    }
   }
   function pick(kind,capture=false){
     if(!valid(state)||state.busy)return;
@@ -9406,7 +9802,7 @@ const gallery816=(()=>{
   }
   const folder=document.createElement('input');
   folder.type='file';folder.multiple=true;folder.hidden=true;
-  const hasFolder=typeof window.showDirectoryPicker==='function'||'webkitdirectory' in folder;
+  const hasFolder=!window.KChatSave&&typeof window.showDirectoryPicker==='function'||(!window.KChatSave&&'webkitdirectory' in folder);
   folder.setAttribute('webkitdirectory','');folder.id='folder816';document.body.append(folder);
   folder.onchange=e=>{
     const p=take(folder),files=Array.from(folder.files||[]);folder.value='';
@@ -9472,7 +9868,8 @@ const gallery816=(()=>{
       if(!kind||!f.size||f.type==='image/svg+xml'){invalid++;continue;}
       // Each selection has its own identity, even when Android returns identical file names.
       const item={file:f,kind,edited:null,thumb:'',duration:''};
-      s.items.push(item);s.selected.push(item);last=kind;
+      if(phone&&s.items.some(x=>x.nativeKey))s.items.splice(s.items.findIndex(x=>x.nativeKey),0,item);else s.items.push(item);
+      s.selected.push(item);last=kind;
     }
     if(last)s.tab=last;
     if(invalid||large)toast(large?'Слишком большие файлы пропущены':'Некоторые файлы не поддерживаются','warn');
@@ -9498,16 +9895,24 @@ const gallery816=(()=>{
     return c;
   }
   function paintThumb(box,item){
-    if(!box.isConnected)return;
+    if(!box.isConnected||box.awake===false)return;
     const im=box.querySelector('img');if(item.thumb)im.src=item.thumb;
     const tag=box.querySelector('.gDuration');if(tag&&item.duration)tag.textContent=item.duration;
   }
   function pump(){
     while(working<2&&thumbQueue.length){
-      const [box,it]=thumbQueue.shift();if(!box.isConnected)continue;
+      const [box,it]=thumbQueue.shift();if(!box.isConnected||box.awake===false)continue;
       working++;const file=source(it);
       (async()=>{
-        if(it.kind==='video'){
+        if(!file&&it.nativeKey){
+          const jpeg=await phone.request('thumb',it.nativeKey);
+          if(!box.isConnected||source(it)||typeof jpeg!=='string')return;
+          it.thumb='data:image/jpeg;base64,'+jpeg;
+          thumbCache.add(it);
+          if(thumbCache.size>144){
+            const old=thumbCache.values().next().value;thumbCache.delete(old);if(!old.edited)old.thumb='';
+          }
+        }else if(it.kind==='video'){
           const meta=await probeVideoBlob(file),d=Math.round(meta?.d||0);
           it.thumb=meta?.poster||'';
           if(d>0)it.duration=Math.floor(d/60)+':'+String(d%60).padStart(2,'0');
@@ -9583,27 +9988,49 @@ const gallery816=(()=>{
     if(s.only)head.lastElementChild.remove();
     const grid=el('div','gGrid'),all=list(s);
     const page=s.only?'selected':s.tab;s.pages=s.pages||{};
-    const items=all.slice(0,s.pages[page]||72);
+    const items=phone&&page==='photo'?all:all.slice(0,s.pages[page]||72);
     if(s.reading){sheet.append(handle,head,el('div','gFolder','Открываем папку…'));return;}
+    const nativePhotos=phone&&s.tab==='photo'&&!s.only;
+    if(nativePhotos&&(s.access==='partial'||s.access==='none')){
+      const grant=btn('photo',s.access==='partial'?'Изменить доступ к фото':'Разрешить доступ к фото',()=>loadPhone(s,'grant'),'gGrant');
+      grant.append(el('span','',grant.title));sheet.append(handle,head,grant);
+    }else sheet.append(handle,head);
     if(!items.length){
-      const empty=el('div','gEmpty'),photo=s.tab==='photo';
-      const choose=btn(s.tab,photo?'Выбрать фото':'Выбрать видео',()=>pick(s.tab),'gPick');
-      choose.append(el('span','',photo?'Выбрать фото':'Выбрать видео'));
-      const capture=btn('camera','Камера',()=>pick(s.tab,true),'gPick');
-      capture.append(el('span','','Камера'));
-      empty.append(choose,capture);
-      grid.append(empty);
-      if(hasFolder&&!pendingFiles.length){
-        const access=btn('files','Открыть папку',pickFolder,'gFolder');
-        access.append(el('span','','Открыть папку'));grid.append(access);
+      const empty=el('div','gEmpty');
+      const photo=s.tab==='photo';
+      if(nativePhotos&&s.access==='loading')empty.append(el('span','gRead','Загружаем фотографии…'));
+      else{
+        const label=photo?'Открыть галерею':'Выбрать видео';
+        const choose=btn(s.tab,label,()=>pick(s.tab),'gPick');
+        choose.append(el('span','',label));
+        if(nativePhotos&&s.access==='full')empty.append(el('span','gRead','На устройстве нет доступных фото'));
+        empty.append(choose);
+        if(hasFolder&&!pendingFiles.length&&!nativePhotos){
+          const access=btn('files','Открыть папку',pickFolder,'gFolder');
+          access.append(el('span','','Открыть папку'));empty.append(access);
+        }
       }
+      grid.append(empty);
+      if(!s.only)head.lastElementChild.replaceWith(btn('camera','Камера',()=>pick(s.tab,true)));
     }else{
-      if(!s.only)grid.append(btn('camera','Камера',()=>pick(s.tab,true),'gTile gCamera'));
+      if(nativePhotos)head.lastElementChild.replaceWith(btn('camera','Камера',()=>pick(s.tab,true)));
+      else if(!s.only)grid.append(btn('camera','Камера',()=>pick(s.tab,true),'gTile gCamera'));
       if(window.IntersectionObserver)mon=new IntersectionObserver(entries=>{
-        for(const entry of entries)if(entry.isIntersecting&&entry.target.isConnected){mon?.unobserve(entry.target);thumbQueue.push([entry.target,entry.target.item]);}
+        for(const entry of entries){
+          const box=entry.target,it=box.item;
+          if(!box.isConnected)continue;
+          if(!entry.isIntersecting){
+            if(it.nativeKey){box.awake=false;box.querySelector('img')?.removeAttribute('src');}
+          }else{
+            if(!it.nativeKey)mon?.unobserve(box);
+            box.awake=true;
+            if(it.thumb)paintThumb(box,it);
+            else thumbQueue.push([box,it]);
+          }
+        }
         pump();
       },{root:grid,rootMargin:'240px'});
-      for(const it of items){
+      function addTile(it){
         const box=el('div','gTile'),photo=btn(null,'Открыть',()=>showItem(it),'gPhoto');
         photo.replaceChildren();const im=el('img');im.alt='';im.draggable=false;photo.append(im);box.item=it;
         if(it.kind==='video'){
@@ -9612,16 +10039,30 @@ const gallery816=(()=>{
         if(it.edited){const t=el('span','gVideo');t.innerHTML=icon('pen');photo.append(t);}
         box.append(photo,check(it));grid.append(box);
         if(s.only)box.append(el('span','gOrder',String(grid.childElementCount)));
-        if(it.thumb){im.src=it.thumb;if(it.duration)box.querySelector('.gDuration').textContent=it.duration;}
+        if(mon&&it.nativeKey)mon.observe(box);
+        else if(it.thumb){im.src=it.thumb;if(it.duration)box.querySelector('.gDuration').textContent=it.duration;}
         else if(mon)mon.observe(box);else thumbQueue.push([box,it]);
       }
+      items.forEach(addTile);
+      if(nativePhotos)grid.addBatch=batch=>{
+        const next=grid.querySelector('.gFolder');next?.remove();
+        for(const it of batch)addTile(it);
+        if(next&&s.next)grid.append(next);
+        refresh();pump();
+      };
     }
     if(items.length<all.length){
       const more=btn(null,'Показать ещё',()=>{
         s.offset[page]=grid.scrollTop;s.pages[page]=items.length+72;render();
       },'gFolder');grid.append(more);
     }
-    sheet.append(handle,head);
+    if(nativePhotos&&s.next){
+      const next=btn(null,'Показать ещё',()=>loadPhone(s,'page'),'gFolder');
+      grid.append(next);
+      grid.addEventListener('scroll',()=>{
+        if(grid.isConnected&&grid.scrollTop+grid.clientHeight>=grid.scrollHeight-380)loadPhone(s,'page');
+      },{passive:true});
+    }
     if(s.only&&items.length>1){
       sheet.append(el('div','gHint','Зажмите и перетащите для смены порядка'));
       allowReordering(s,grid);
@@ -9729,8 +10170,15 @@ const gallery816=(()=>{
         }
       }
       media.onerror=()=>{if(live()&&s.item===it&&media.hasAttribute('src'))toast('Не удалось открыть. Попробуйте отправить как файл.','warn');};
-      const url=URL.createObjectURL(source(it));
-      media.src=url;wrap.append(media);stage.append(wrap);slides.set(k,{wrap,media,url});
+      const slide={wrap,media,url:null};slides.set(k,slide);wrap.append(media);stage.append(wrap);
+      const put=file=>{
+        if(slides.get(k)!==slide||!stage.isConnected)return;
+        slide.url=URL.createObjectURL(file);media.src=slide.url;
+      };
+      if(source(it))put(source(it));
+      else photoFile(it,'preview').then(put).catch(()=>{
+        if(live()&&s.item===it)toast('Фото недоступно. Проверьте разрешение на просмотр.','warn');
+      });
       wrap.style.transform='translate3d('+((k-index)*width())+'px,0,0)';
     }
     function place(offset,animate){
@@ -9786,7 +10234,9 @@ const gallery816=(()=>{
         strip.ready=true;
       }
       refresh();
+      if(phone&&s.next&&!s.only&&s.tab==='photo'&&items.length-index<=5&&!s.fetching)loadPhone(s,'page');
     }
+    s.syncPhone=()=>{if(live()){trim();sync();}};
     function go(next){
       if(!live())return;
       gesture=null;clearTimeout(settleTimer);
@@ -9841,7 +10291,7 @@ const gallery816=(()=>{
     };
     document.addEventListener('keydown',keys);
     disposeView=()=>{
-      clearTimeout(settleTimer);document.removeEventListener('keydown',keys);
+      s.syncPhone=null;clearTimeout(settleTimer);document.removeEventListener('keydown',keys);
       for(const k of slides.keys())drop(k);
     };
     make(index);trim();place(0,false);sync();
@@ -9855,7 +10305,7 @@ const gallery816=(()=>{
     const job={mode};s.edit=job;
     cleanup();sheet.append(el('div','gStage','Открываем фото…'));
     try{
-      const c=await imageCanvas(source(it),3072);
+      const c=await imageCanvas(await photoFile(it,'photo'),3072);
       if(!valid(s)||s.edit!==job){c.width=0;return;}
       sheet.replaceChildren();editor(s,it,job,c);
     }catch{if(valid(s)&&s.edit===job){back();toast('Не удалось открыть фото','err');}}
@@ -9982,7 +10432,7 @@ const gallery816=(()=>{
         const blob=await new Promise(ok=>out.toBlob(ok,'image/jpeg',.965));out.width=0;
         if(!valid(s)||s.edit!==job)return;
         if(!blob)throw Error('image');
-        it.edited=new File([blob],it.file.name.replace(/\.[^.]+$/,'')+'.jpg',{type:'image/jpeg'});
+        it.edited=new File([blob],(it.file?.name||'photo').replace(/\.[^.]+$/,'')+'.jpg',{type:'image/jpeg'});
         it.thumb='';if(!s.selected.includes(it))s.selected.push(it);
         s.edit=null;render();
       }catch{save.disabled=false;toast('Не удалось сохранить изменения','err');}
@@ -10018,7 +10468,7 @@ const gallery816=(()=>{
     }finally{c.width=c.height=0;img.removeAttribute('src');}
   }
   async function prepare(s,it,i,total){
-    const file=source(it);
+    const file=it.kind==='photo'?await photoFile(it,'photo'):source(it);
     if(it.kind==='photo'){
       const photo=await compressImage(file);
       const blob=new Blob([base64ToArrayBuffer(photo.dataURL.split(',')[1])],{type:photo.type});
