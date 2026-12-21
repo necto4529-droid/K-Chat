@@ -6948,7 +6948,14 @@ function openSettingsModal(){
 
 // ── Навигация по группам настроек ──
 const _SP_TITLES={notif:'Уведомления и звуки',priv:'Конфиденциальность',sec:'Безопасность',look:'Оформление',data:'Данные и сеть',diag:'Диагностика'};
-let _spCur='';
+let _spCur='',_spRank=0;
+// Лёгкая анимация перехода между разделами настроек: только transform и opacity на одном элементе.
+function _spAnim(el,cls){
+  if(!el)return;
+  el.classList.remove('sp-anim-fwd','sp-anim-back','sp-anim-title');
+  void el.offsetWidth;el.classList.add(cls);
+  el.addEventListener('animationend',()=>el.classList.remove(cls),{once:true});
+}
 function _spShow(name){
   const m=document.getElementById('settingsModal');if(!m)return;
   _spCur=name||'';m.classList.toggle('has-subpage',_spCur==='extra');
@@ -6958,6 +6965,18 @@ function _spShow(name){
   const t=document.getElementById('settingsBarTitle');if(t)t.textContent=_spCur?_SP_TITLES[_spCur]:'Настройки';
   const sh=m.querySelector('.settings-sheet');if(sh)sh.scrollTop=0;
   if(_spCur==='sec'){try{_secRefresh();}catch(e){}}
+  try{
+    let depth=0;try{depth=kcStack.length;}catch(e){}
+    const rank=!_spCur?0:(_spCur==='extra'?1+depth:1);
+    const dir=rank>_spRank?'fwd':rank<_spRank?'back':'';
+    _spRank=rank;
+    if(dir&&m.classList.contains('open')&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+      const cls='sp-anim-'+dir;
+      _spAnim(_spCur?m.querySelector('.sp-page.on'):m.querySelector('.sp-main'),cls);
+      if(!_spCur)_spAnim(pr,cls);
+      _spAnim(t,'sp-anim-title');
+    }
+  }catch(e){}
 }
 window.settingsBack=()=>{
   if(kcHold?.layer)return kcPeekBack(kcHold);
@@ -17870,7 +17889,12 @@ function kcPop(){
 function kcDismiss(){
   kcEndStickerPreview();
   const panel=$('kPanel');if(!panel)return;
-  panel.remove();panel.onDismiss?.();kcResumeView();
+  // Окно закрывается плавно: id снимаем сразу (логика видит его закрытым), сам элемент убираем после анимации.
+  const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  panel.id='';panel.classList.remove('open');
+  if(still)panel.remove();
+  else{panel.classList.add('kc-closing');setTimeout(()=>panel.remove(),320);}
+  panel.onDismiss?.();kcResumeView();
 }
 function kcClose(){
   if($('kPanel'))kcDismiss();
