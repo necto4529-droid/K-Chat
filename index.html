@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
   <title>K-Chat · E2EE + Push</title>
   <script src="js/argon/argon2-bundled.min.js?v=1.18.0" async id="kcArgon"></script>
-  <link rel="stylesheet" href="css/style.css?v=8.0.14">
+  <link rel="stylesheet" href="css/style.css?v=8.0.17">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#101319">
   <meta name="mobile-web-app-capable" content="yes">
@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="K-Chat">
   <link rel="apple-touch-icon" href="./icons/icon-192x192.png">
-  <script src="js/script.js?v=8.0.14" defer></script>
+  <script src="js/script.js?v=8.0.17" defer></script>
 </head>
 <body>
 <div class="bg-orb bg-orb-1"></div>
@@ -191,12 +191,13 @@
       <div class="pvb-btn pvb-resume" data-kc-click="40"><svg class="lucide-icon lucide lucide-mic" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></div>
       <div class="pvb-btn pvb-send" data-kc-click="41"><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></div>
     </div>
-    <div class="attach-btn" data-kc-click="42"><svg class="lucide-icon lucide lucide-paperclip" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></div>
+    <button type="button" class="attach-btn" data-kc-click="42" aria-label="Прикрепить" aria-haspopup="dialog"><svg class="lucide-icon lucide lucide-paperclip" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
     <div class="msg-input-wrap"><button id="kCompose" class="pm-head-btn" type="button" aria-haspopup="dialog" aria-label="Формат текста и отложенная отправка">Aa</button>
       <textarea class="msg-input" id="messageInput" placeholder="Сообщение…" rows="1" autocomplete="off"></textarea>
+      <button type="button" class="composer-tool" id="openStickers816" aria-label="Стикеры"><svg class="lucide-icon lucide lucide-sticker" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v6h6"/><path d="M10 16s.8 1 2 1c1.3 0 2-1 2-1"/><path d="M8 13h0"/><path d="M16 13h0"/></svg></button>
     </div>
-    <div class="mic-btn" id="micBtn"><svg class="lucide-icon lucide lucide-mic" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></div>
-    <button class="send-btn" id="sendBtn" disabled><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></button>
+    <div class="mic-btn" id="micBtn" role="button" tabindex="0" aria-label="Голосовое сообщение"><svg class="lucide-icon lucide lucide-mic" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></div>
+    <button class="send-btn" id="sendBtn" aria-label="Отправить" disabled><svg class="lucide-icon lucide lucide-send-horizontal" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/></svg></button>
   </div>
 </div>
 
@@ -344,34 +345,10 @@
 
 <script src="stickers.js"></script>
 
-<!-- ═══════════════════════════════════════════════════════════════════
-     ATTACH SHEET — панель выбора медиа (Фото/Видео/Файл/Стикер)
-     ═══════════════════════════════════════════════════════════════════ -->
+<!-- Gallery -->
 <div class="attach-backdrop" id="attachBackdrop"></div>
-<div class="attach-sheet" id="attachSheet">
-  <div class="attach-sheet-handle-area" id="attachSheetHandle">
-    <div class="attach-sheet-drag"></div>
-  </div>
-  <div class="attach-grid">
-    <div class="attach-item" id="attachItemPhoto">
-      <div class="attach-item-icon photo"><svg class="lucide-icon lucide lucide-image" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></div>
-      <div class="attach-item-label">Фото</div>
-    </div>
-    <div class="attach-item" id="attachItemVideo">
-      <div class="attach-item-icon video"><svg class="lucide-icon lucide lucide-video" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/></svg></div>
-      <div class="attach-item-label">Видео</div>
-    </div>
-    <div class="attach-item" id="attachItemFile">
-      <div class="attach-item-icon file"><svg class="lucide-icon lucide lucide-folder" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></div>
-      <div class="attach-item-label">Файл</div>
-    </div>
-    <div class="attach-item" id="attachItemSticker">
-      <div class="attach-item-icon sticker"><svg class="lucide-icon lucide lucide-sticker" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v6h6"/><path d="M10 16s.8 1 2 1c1.3 0 2-1 2-1"/><path d="M8 13h0"/><path d="M16 13h0"/></svg></div>
-      <div class="attach-item-label">Стикер</div>
-    </div>
-  </div>
-</div>
-
+<section class="attach-sheet" id="attachSheet" role="dialog" aria-modal="true" aria-label="Вложения" aria-hidden="true" inert></section>
+<input type="file" id="capture816" accept="image/*" capture="environment" hidden>
 <!-- ═══════════════════════════════════════════════════════════════════
      STICKER PANEL — на уровне body с position:fixed
      Предотвращает reflow-баг при scrollIntoView внутри flex scr-chat
