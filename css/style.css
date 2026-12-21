@@ -2682,19 +2682,15 @@ body.kc-background * {animation-play-state:paused!important}
 body.power-save .vc-track i{transition:none}
 
 /* Use the same bar, buttons and profile rows as the rest of the chat. */
-#contactBar804[hidden],.contact-requests804[hidden],#profileContacts804[hidden],#askOnAdd804[hidden]{display:none!important}
+#contactBar804[hidden],#profileContacts804[hidden]{display:none!important}
 #contactBar804{display:flex;align-items:center;flex:none;padding:0 14px;gap:10px;background:var(--bar);border-bottom:1px solid var(--hairline)}
 #contactBar804 .contact-act804{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;min-height:44px;background:none;border:0;color:var(--g);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
 #contactBar804 .settings-tog-icon{display:flex;align-items:center;justify-content:center}
 #contactBar804 .pinned-close svg{width:15px;height:15px}
 #contactBar804 .contact-act804:active{opacity:.65}
-.contact-requests804 .chat-avatar{background:var(--g-20);color:var(--g)}
-.contact-requests804 .chat-avatar svg{width:26px;height:26px}
 #profileContacts804 .settings-tog-row{padding-inline:0}
-#profileContacts804 .settings-tog-icon,#profileContacts804 .settings-tog-title,#askOnAdd804 .settings-tog-icon{color:var(--g)}
-#kPanel[data-requests804] .autodel-opt-label,#kPanel[data-requests804] .sec-dlg-text{overflow-wrap:anywhere}
+#profileContacts804 .settings-tog-icon,#profileContacts804 .settings-tog-title{color:var(--g)}
 #kPanel .autodel-options>.sec-dlg-text{margin:0;padding:0 14px 10px}
-#contactHome804:not([hidden])~#emptyChatsPlaceholder,#contactBook804:not([hidden])~#contactsList>.empty-state{display:none!important}
 #privacy805 .value805{font-size:14px;color:var(--g);text-align:right;max-width:46%;overflow-wrap:anywhere}
 #privacy805 .settings-tog-title{overflow-wrap:anywhere}
 #kcPage [data-mode] .autodel-opt-check{color:var(--g);font-size:18px;opacity:1}
@@ -2734,3 +2730,17 @@ body.power-save .vc-track i{transition:none}
   .sp-anim-fwd,.sp-anim-back,.sp-anim-title,#settingsModal.open .settings-sheet{animation:none!important}
   #settingsModal .settings-sheet,.modal,.danger-dialog-sheet,.autodel-panel,.settings-tog-knob{transition-duration:.01s!important}
 }
+
+/* Ограничения личного чата. Сохраняем отступы клавиатуры и тему панели ввода. */
+#inboxLimit810[hidden],
+#scr-chat.limited810 #chatInputBar,#scr-chat.limited810 #mediaPreviewContainer,
+#scr-chat.limited810 .reply-bar,#scr-chat.limited810 .edit-bar{display:none!important}
+#inboxLimit810{flex-direction:column;align-items:center;justify-content:center;gap:0;min-height:calc(64px + var(--safe-b));color:var(--muted);text-align:center;font-size:14px;line-height:1.4}
+#inboxLimit810>div{padding:2px 10px;max-width:430px}
+#limitIcon810 svg{width:15px;height:15px;vertical-align:-2px;margin-right:6px}
+#callBtn.limited810,.up-actions .up-act.limited810,#micBtn.limited810{opacity:.42;cursor:not-allowed}
+
+#scr-chat.limited810 .empty-chat-text>span,#scr-chat.limited810 .empty-chat-text>br{display:none}
+.toast.limit-hint810{white-space:normal;line-height:1.4;text-align:center;width:max-content;max-width:min(90vw,370px);bottom:calc(82px + var(--safe-b))}
+
+#accessCard802[hidden]{display:none!important}
