@@ -1524,7 +1524,7 @@ function _validRemoteProfile(p){
 }
 const REMOTE_PROFILE_PREFIX='bc_remote_profile_v1_';
 const _remoteProfileKey=pid=>REMOTE_PROFILE_PREFIX+encodeURIComponent(String(pid||'').toLowerCase());
-async function applyRemoteProfile(pid,p,createChat=true){
+async function applyRemoteProfile(pid,p,createChat=false){
   if(!pid||pid===MY_ID||!_validRemoteProfile(p))return;
   const rights=flags805(pid);
   if(rights.avatar===false)p={...p,avatar:'👤'};
@@ -1768,7 +1768,12 @@ async function warmAllChatKeys(){
 }
 const chatLocks=new Map();
 async function withChatLock(pid,fn){pid=String(pid).replace(/^group:/,'');while(chatLocks.get(pid))await chatLocks.get(pid);let resolveLock;const lockPromise=new Promise(res=>{resolveLock=res;});chatLocks.set(pid,lockPromise);try{return await fn();}finally{chatLocks.delete(pid);resolveLock();}}
-async function upsertMsg(pid,m,pack){return withChatLock(pid,()=>kcAppend(pid,m,pack));}
+async function upsertMsg(pid,m,pack){
+  const result=await withChatLock(pid,()=>kcAppend(pid,m,pack));
+  if(pid===activePid&&m.type==='recv'&&!m._metaPending&&!m.call&&$('contactBar804')?.hidden)
+    contactBar804(pid);
+  return result;
+}
 
 // ── CRYPTO ──
 const keyCache=Object.create(null);
@@ -2080,7 +2085,7 @@ async function pqGuard(p,id,receiving=false){
 async function pqOpen(){
   await _vaultReady;
   if(!pqModule){
-    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.11').then(m=>m.connect({
+    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.12').then(m=>m.connect({
       me:MY_ID,database:openMessagesDB,master:_vaultDEK,rpc:pqRPC,guard:pqGuard
     })).finally(()=>{pqStarting=null;});
     pqModule=await pqStarting;
@@ -4494,6 +4499,7 @@ async function _resolvePendingFileMeta(pid){
     }
   });
   if(changedIds.length&&currentScreen==='scr-chat'&&activePid===pid){
+    contactBar804(pid);
     for(const id of changedIds){
       const m=await kcOne(pid,id);if(!m)continue;
       const row=document.querySelector(`.msg-row[data-msgid="${id}"]`);
@@ -5096,18 +5102,30 @@ async function onWS(msg){
         _ackEventNow(eventId);
         break;
       }
-      // Немедленно пробуем drain pending для этого отправителя (если есть ключ)
-      let key=await getKey(from,false,eventId?{eventId}:null);
+      const key=await getKey(from,false,eventId?{eventId}:null);
       if(restrictContact(from)){_ackEventNow(eventId);break;}
-      if(key)drainPending(from,key).catch(()=>{});
-      if(!key){const pending=lsGet(`bc_pending_${from}`,[]);if(!pending.some(p=>p.msgId===msg.msgId))pending.push({msgId:msg.msgId,payload:msg.payload,ts:Date.now()});lsSet(`bc_pending_${from}`,pending);const ct=loadContacts().find(c=>c.id===from);await getOrCreateChat(from,ct?.name,ct?.avatar);const chat=(await loadChats()).find(c=>c.peerId===from);await withChatLock(from, async () => {
-        const _chats = await loadChats();
-        const _chat = _chats.find(c => c.peerId === from);
-        await updateChat(from, { unread: (_chat?.unread || 0) + 1, lastMsg: 'Зашифровано', lastMsgTime: Date.now() });
-      });if(!kcSilentArchive(from))toast(`${ct?.name||from}: (зашифровано)`);break;}
+      if(!key){
+        // Typing, presence and other transient packets have no durable event.
+        // An optional profile refresh can be skipped: the next real message
+        // includes the profile until the peer confirms that version.
+        if(!eventId)break;
+        if(profileSync812(from,msg.msgId)){_ackEventNow(eventId);break;}
+        // An unopened envelope may be a control packet. Keep it retryable
+        // without creating a conversation, an unread badge or a notification.
+        const name='bc_pending_'+from, pending=lsGet(name,[]);
+        if(!pending.some(p=>p.msgId===msg.msgId)){
+          pending.push({msgId:msg.msgId,payload:msg.payload,eventId,ts:Date.now()});
+          lsSet(name,pending);
+        }
+        break;
+      }
       try{
         const buf=typeof msg.payload==='string'?base64ToArrayBuffer(msg.payload):new Uint8Array(msg.payload).buffer;
         await kcDirect.receive(from,msg.msgId,buf,key,env=>handleEnvelope(from,env));
+        if(localStorage.getItem('bc_pending_'+from)){
+          clearPending812(from,new Set([msg.msgId]));
+          drainPending(from,key).catch(()=>{});
+        }
         // Подтверждаем только обработку durable-события. Сервер больше не создаёт
         // msg-delivered на этот ACK, поэтому на отправителе остаётся одна галочка.
         _ackEventNow(eventId);
@@ -5156,7 +5174,9 @@ async function handleEnvelope(from,env){
   if(env.type==='k7-status'){kcReceiveStatus(from,env);return;}
   if(env?.type==='group-key'||env?.type==='group-key803')return;
   if(env && (env.type==='group-control'||env.type==='group-msg')){ await handleGroupEnvelope(from,env); return; }
-  await kcProfileIn(from,null,env,env.type!=='profile-update');
+  // Only user-visible content may introduce a new direct conversation.
+  const content=['msg','media','voice','video_note','sticker','file-ref'].includes(env.type);
+  await kcProfileIn(from,null,env,content);
   if(env.type==='profile-update'){
     return;
   }
@@ -5362,17 +5382,19 @@ async function handleEnvelope(from,env){
 async function _drainAllPendingOnReconnect(){
   // Небольшая задержка — даём серверу время прислать очередные incoming-msg
   await new Promise(r=>setTimeout(r,800));
-  const chats = await loadChats();
-  for(const chat of chats){
-    if(chat.peerId===MY_ID) continue;
-    // Групповые сообщения не лежат в bc_pending_<peerId> и не используют
-    // личный public-key/getKey pipeline.
-    if(chat.isGroup||String(chat.peerId||'').startsWith('group:')) continue;
-    if(!localStorage.getItem('bc_pending_'+chat.peerId))continue;
-    const key = await getKey(chat.peerId).catch(()=>null);
-    if(key){
-      await drainPending(chat.peerId, key).catch(()=>{});
-    }
+  // A first delivery may have been deferred before any chat existed.
+  const ids=[];
+  for(let i=0;i<localStorage.length;i++){
+    const k=localStorage.key(i);
+    if(k?.startsWith('bc_pending_')&&personal804(k.slice(11)))ids.push(k.slice(11));
+  }
+  for(const id of ids){
+    if(restrictContact(id))continue;
+    const rows=lsGet('bc_pending_'+id,[]);
+    if(!Array.isArray(rows)||!rows.length)continue;
+    const receipt=rows.find(p=>Number.isSafeInteger(p.eventId));
+    const key=await getKey(id,false,receipt?{eventId:receipt.eventId}:null).catch(()=>null);
+    if(key)await drainPending(id,key).catch(()=>{});
   }
   // Отдельно возобновляем groupPending после восстановления group-list/key.
   await _groupFlushPending().catch(()=>{});
@@ -5414,27 +5436,34 @@ async function _sendChatReadReceipt(pid){
   }catch(e){}
 }
 
-// ГАРАНТИРОВАННая ДОСТАВКА: drainPending — не удаляем bc_pending_ до успешной расшифровки
-// Раньше: localStorage.removeItem вызывался ДО расшифровки — если расшифровка упала, сообщение терялось
+function profileSync812(from,id){
+  return typeof id==='string'&&id.startsWith('profile-sync-'+from+'-'+MY_ID+'-');
+}
+function clearPending812(pid,processed){
+  const name='bc_pending_'+pid,rows=lsGet(name,[]);
+  const rest=rows.filter(p=>!processed.has(p.msgId));
+  if(rest.length===rows.length)return;
+  if(rest.length)lsSet(name,rest);else lsDel(name);
+}
+const draining812=new Map();
 async function drainPending(pid,key){
-  const pending=lsGet(`bc_pending_${pid}`,[]);
-  if(!pending.length)return;
-  const failed=[];
-  for(const p of pending){
-    try{
-      await decryptAndStore(pid,p.payload,key,p.msgId);
-      // Успешно расшифровано — не добавляем в failed
-    }catch(e){
-      wsAudit('pending_error');
-      failed.push(p); // Оставляем для повторной попытки
+  if(draining812.has(pid))return draining812.get(pid);
+  const pending=lsGet('bc_pending_'+pid,[]);
+  if(!pending.length||restrictContact(pid))return;
+  const job=(async()=>{
+    const done=new Set();
+    for(const p of pending){
+      if(restrictContact(pid))break;
+      try{
+        await decryptAndStore(pid,p.payload,key,p.msgId);
+        done.add(p.msgId);
+        if(p.eventId)_ackEventNow(p.eventId);
+      }catch(e){wsAudit('pending_error');}
     }
-  }
-  // Удаляем ТОЛЬКО успешно расшифрованные, неудачные остаются для повторного дрейна
-  if(failed.length>0){
-    lsSet(`bc_pending_${pid}`,failed);
-  }else{
-    localStorage.removeItem(`bc_pending_${pid}`);
-  }
+    if(done.size)clearPending812(pid,done);
+  })();
+  draining812.set(pid,job);
+  try{await job;}finally{draining812.delete(pid);}
 }
 
 // ── PRESENCE ──
@@ -5734,11 +5763,12 @@ function updateSendBtn(){
 }
 
 // ── CHATS ──
-async function getOrCreateChat(pid,peerName,avatar){let chats=await loadChats();let c=chats.find(c=>c.peerId===pid);if(!c){c={peerId:pid,peerName:peerName||(pid===MY_ID?'⭐ Избранное':pid),avatar:avatar||(pid===MY_ID?'⭐':'👤'),nameSource:peerName?'contact':'id',avatarSource:avatar?'contact':'default',lastMsg:null,lastMsgTime:null,unread:0};chats.push(c);}else{if(peerName&&c.nameSource!=='manual'){c.peerName=peerName;c.nameSource='contact';}if(avatar&&c.avatarSource!=='manual'){c.avatar=avatar;c.avatarSource='contact';}}await saveChats(chats);return c;}
+async function getOrCreateChat(pid,peerName,avatar){let chats=await loadChats();let c=chats.find(c=>c.peerId===pid);if(!c){c={peerId:pid,peerName:peerName||(pid===MY_ID?'⭐ Избранное':pid),avatar:avatar||(pid===MY_ID?'⭐':'👤'),nameSource:peerName?'contact':'id',avatarSource:avatar?'contact':'default',lastMsg:null,lastMsgTime:null,unread:0};chats.push(c);}else{delete c.profileOnly812;if(peerName&&c.nameSource!=='manual'){c.peerName=peerName;c.nameSource='contact';}if(avatar&&c.avatarSource!=='manual'){c.avatar=avatar;c.avatarSource='contact';}}await saveChats(chats);return c;}
 async function updateChat(pid,upd){
   const chats=await loadChats(),i=chats.findIndex(x=>x.peerId===pid);
   if(i!==-1){
     const old=chats[i],next={...old,...upd};
+    if(upd.lastMsgTime)delete next.profileOnly812;
     // Новое непрочитанное, включая вложения и сообщения группы. Изменения
     // профиля, отметки, исходящие сообщения и синхронизация чата сюда не попадают.
     if(old.archived&&upd.unread>(old.unread||0)&&!kcKeepArchived(pid))next.archived=false;
@@ -7550,6 +7580,21 @@ async function showChatCtx(pid,tx,ty){
   },true);
 }
 
+async function hideProfilePlaceholders812(){
+  const chats=await loadChats();
+  let changed=false;
+  for(const c of chats){
+    const id=c.peerId;
+    if(c.lastMsg!=='Зашифровано'||!personal804(id)||c.isGroup||c.pinned||c.archived||
+       c.nameSource==='manual'||saved804(id)||lsGet('k7.draft.'+id,''))continue;
+    const pending=lsGet('bc_pending_'+id,[]);
+    if(!Array.isArray(pending)||!pending.some(p=>profileSync812(id,p?.msgId)))continue;
+    if((await kcIndex(id)).rows.length||c.lastMsg!=='Зашифровано')continue;
+    Object.assign(c,{profileOnly812:true,lastMsg:null,lastMsgTime:null,unread:0});
+    changed=true;
+  }
+  if(changed)await saveChats(chats);
+}
 async function renderChatList(){
   const list=$('chatList'),empty=$('emptyChatsPlaceholder');
   const q=($('homeSearch')?.value||'').toLowerCase().trim();
@@ -7558,6 +7603,7 @@ async function renderChatList(){
   if(!K.boot803&&!chats.some(c=>c.peerId===MY_ID)){
     try{await initFavoritesChat();chats=await loadChats();}catch(e){console.warn('[favorites]',e);}
   }
+  chats=chats.filter(c=>!c.profileOnly812||c.lastMsgTime||saved804(c.peerId));
   kcTabs(chats);
   // Сортировка: Избранное → Закреплённые (по pinOrder убыв.) → Остальные (по lastMsgTime)
   // pinOrder — timestamp закрепления. Последний закреплённый → вверху (как в Telegram).
@@ -7763,13 +7809,28 @@ function blockedList804(){
     }
   });
 }
+let contactCheck812=0;
 function contactBar804(id){
   const box=$('contactBar804');if(!box)return;
-  const chat=_chatsCache?.find(c=>c.peerId===id);
-  const known=canContact804(id)&&saved804(id);
-    const show=canContact804(id)&&!chat?.isGroup&&!chat?.hideContact804&&!known;
-  box.hidden=!show;
-  if(!show)return;
+  const token=++contactCheck812;
+  const eligible=()=>{
+    const chat=_chatsCache?.find(c=>c.peerId===id);
+    return id===activePid&&!!chat&&!chat.isGroup&&!chat.hideContact804&&canContact804(id)&&!saved804(id);
+  };
+  if(!eligible()){box.hidden=true;return;}
+  const paint=ix=>{
+    if(token!==contactCheck812||id!==activePid)return;
+    box.hidden=!eligible()||!ix.rows.some(row=>row.r&&!row.call&&!row.wait);
+    if(!box.hidden)fillContactBar812(box,id);
+  };
+  const ix=kcIndices.get(id);
+  if(ix)paint(ix);
+  else{
+    box.hidden=true;
+    kcIndex(id).then(paint).catch(()=>{});
+  }
+}
+function fillContactBar812(box,id){
   const mode=id+':add';
   if(box.dataset.mode===mode)return;
   box.dataset.mode=mode;box.textContent='';
@@ -8460,7 +8521,7 @@ function _imaDecode(b){
   return out;
 }
 // Обработка звука идёт в отдельном аудиопотоке, поэтому интерфейс её не прерывает.
-const _WORKLET='js/call-worklet.js?v=8.0.11';
+const _WORKLET='js/call-worklet.js?v=8.0.12';
 // Обновляем состояние отправки по длительности очереди, независимо от частоты кадров.
 // Снижение битрейта относится только к исходящему потоку, пропуски входящего его не меняют.
 function kcCallPressure(c,bytes,now){
@@ -11832,6 +11893,7 @@ async function loadChatHistory(pid,reset=false){
   const area=$('messagesArea');let msgs;
   try{msgs=await kcTail(pid);}catch(e){if(opening!==_openingToken)return;storageWarning();if(activePid.replace(/^group:/,'')===pid&&reset){K.transition=false;K.opened='';activePid='';goHome();++_openingToken;}return;}const total=msgs.length;
   if(opening!==_openingToken||activePid.replace(/^group:/,'')!==pid)return;
+  if(reset&&activePid===pid)contactBar804(pid);
   if(reset)K.after=null;else if(K.after)return;
   const INITIAL_BATCH=30;
   const items=_buildDisplayItems(msgs);
@@ -14954,6 +15016,7 @@ try{const _sftp=lsGet('_fileSentToPeer',{});Object.entries(_sftp).forEach(([fid,
 loadSavedTheme();
 init803().then(async()=>{
   await migrateLocalStorageMessages();
+  await hideProfilePlaceholders812().catch(()=>wsAudit('pending_preview_check'));
   initAvt();goScreen('scr-home');renderChatList();ensureWS();
   const idle=window.requestIdleCallback||((fn)=>setTimeout(fn,450));
   idle(()=>warmAllChatKeys().catch(()=>{}));
