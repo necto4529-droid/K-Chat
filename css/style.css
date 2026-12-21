@@ -2702,3 +2702,35 @@ body.power-save .vc-track i{transition:none}
 #settingsModal .bio805:has(#bioLockRow[style*="none"]){display:none}
 .up-sheet .up-actions.short805{grid-template-columns:repeat(2,1fr)}
 .up-sheet [data-act=copy][hidden],.up-sheet .up-field[hidden]{display:none!important}
+
+
+/* ===== 8.0.9: плавные анимации (только transform/opacity, без blur и тяжёлых теней) ===== */
+@keyframes spInFwd{from{opacity:0;transform:translate3d(36px,0,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+@keyframes spInBack{from{opacity:0;transform:translate3d(-24px,0,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+@keyframes spFade{from{opacity:0}to{opacity:1}}
+@keyframes spSheetIn{from{opacity:0;transform:translate3d(40px,0,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+.sp-anim-fwd{animation:spInFwd .3s cubic-bezier(.2,.85,.25,1) backwards}
+.sp-anim-back{animation:spInBack .26s cubic-bezier(.2,.85,.25,1) backwards}
+.sp-anim-title{animation:spFade .22s ease-out backwards}
+/* Окно настроек: въезд справа при открытии, быстрый уход при закрытии */
+#settingsModal.modal-overlay{transition:opacity .2s ease!important}
+#settingsModal .settings-sheet{transition:transform .2s cubic-bezier(.4,0,1,1)!important;transform:translate3d(28px,0,0)}
+#settingsModal.open .settings-sheet{transition:none!important;transform:none;animation:spSheetIn .32s cubic-bezier(.2,.85,.25,1) backwards}
+/* Нижние окна: мягкое появление и более быстрое закрытие */
+.modal{transition:transform .22s cubic-bezier(.4,0,1,1),opacity .2s ease!important}
+.modal-overlay.open .modal{transition:transform .34s cubic-bezier(.2,.85,.25,1),opacity .2s ease!important}
+.danger-dialog-sheet{transition:transform .22s cubic-bezier(.4,0,1,1),opacity .2s ease!important}
+.danger-dialog-overlay.open .danger-dialog-sheet{transition:transform .34s cubic-bezier(.2,.85,.25,1),opacity .2s ease!important}
+.autodel-sheet{transition:opacity .22s ease}
+.autodel-panel{transition:transform .3s cubic-bezier(.2,.85,.25,1)}
+.kc-closing{pointer-events:none}
+.kc-closing.autodel-sheet .autodel-panel{transition-duration:.22s;transition-timing-function:cubic-bezier(.4,0,1,1)}
+/* Переключатели и строки */
+.settings-tog-sw{transition:background-color .22s ease,border-color .22s ease!important}
+.settings-tog-knob{transition:transform .26s cubic-bezier(.3,1.25,.5,1)!important}
+.sp-nav,.settings-tog-row,.autodel-opt{transition:background-color .18s ease}
+.settings-tog-row:active,.sp-nav:active{background-color:rgba(255,255,255,.05)}
+@media (prefers-reduced-motion:reduce){
+  .sp-anim-fwd,.sp-anim-back,.sp-anim-title,#settingsModal.open .settings-sheet{animation:none!important}
+  #settingsModal .settings-sheet,.modal,.danger-dialog-sheet,.autodel-panel,.settings-tog-knob{transition-duration:.01s!important}
+}
