@@ -905,66 +905,6 @@ html.median-android #scr-chat>.chat-header{
     }
     .attach-sheet-handle-area{padding:8px 0 4px;touch-action:none}
 
-    .attach-grid{
-      display:grid;grid-template-columns:repeat(4,1fr);
-      gap:4px;padding:18px 10px 6px;
-    }
-    .attach-item{
-      display:flex;flex-direction:column;align-items:center;gap:9px;
-      padding:10px 4px 12px;border-radius:16px;cursor:pointer;
-      transition:background .15s,transform .12s;
-      /* Начальное состояние: скрыт, немного смещён вниз */
-      opacity:0;
-      transform:translateY(14px) scale(.88);
-    }
-    /*
-     * Анимация items запускается через JS-класс .attach-items-animate
-     * который добавляется ПОСЛЕ того как sheet закончил slide-in transition.
-     * Это гарантирует что анимация видна пользователю, а не "съедается"
-     * одновременным slide-up sheet-а. Каждый item получает nth-child задержку.
-     */
-    .attach-grid.attach-items-animate .attach-item{
-      animation:attachItemIn .28s cubic-bezier(.34,1.56,.64,1) both;
-    }
-    .attach-grid.attach-items-animate .attach-item:nth-child(1){animation-delay:0ms}
-    .attach-grid.attach-items-animate .attach-item:nth-child(2){animation-delay:40ms}
-    .attach-grid.attach-items-animate .attach-item:nth-child(3){animation-delay:70ms}
-    .attach-grid.attach-items-animate .attach-item:nth-child(4){animation-delay:95ms}
-    @keyframes attachItemIn{
-      0%  {opacity:0;transform:translateY(14px) scale(.88)}
-      60% {opacity:1;transform:translateY(-3px) scale(1.04)}
-      100%{opacity:1;transform:translateY(0) scale(1)}
-    }
-    .attach-item:active{transform:scale(.91)!important;background:rgba(255,255,255,.06)}
-    .attach-item-icon{
-      width:52px;height:52px;border-radius:15px;
-      display:flex;align-items:center;justify-content:center;
-      font-size:24px;flex-shrink:0;
-      box-shadow:0 4px 16px rgba(0,0,0,.3);
-    }
-    .attach-item-label{
-      font-size:12.5px;font-weight:600;color:rgba(255,255,255,.88);
-      font-family:-apple-system,sans-serif;text-align:center;
-    }
-    /* Цвета иконок — в стиле приложения */
-    .attach-item-icon.photo{background:linear-gradient(135deg,rgba(0,255,136,.22),rgba(0,255,136,.08))}
-    .attach-item-icon.video{background:linear-gradient(135deg,rgba(0,217,255,.22),rgba(0,217,255,.08))}
-    .attach-item-icon.file{background:linear-gradient(135deg,rgba(255,166,43,.22),rgba(255,166,43,.08))}
-    .attach-item-icon.sticker{background:linear-gradient(135deg,rgba(139,92,246,.26),rgba(139,92,246,.1))}
-
-    /* Скрытие input-bar при открытой панели — анимация как у sticker-mode */
-    .chat-input-bar.attach-mode .attach-btn,
-    .chat-input-bar.attach-mode .msg-input-wrap,
-    .chat-input-bar.attach-mode .mic-btn,
-    .chat-input-bar.attach-mode #sendBtn{
-      opacity:0;pointer-events:none;transition:opacity .2s;
-    }
-
-    /* power-save: упрощаем анимации */
-    body.power-save .attach-backdrop{transition:opacity .1s ease!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
-    body.power-save .attach-sheet{transition:transform .15s ease!important}
-    body.power-save .attach-item{animation:none!important;opacity:1!important;transform:none!important}
-    body.power-save .attach-grid.attach-items-animate .attach-item{animation:none!important;opacity:1!important;transform:none!important}
     /* Нижняя строка записи повторяет панель ввода чата. */
     .vn-control-capsule{
       position:absolute;bottom:0;left:0;right:0;z-index:2;
@@ -2744,3 +2684,135 @@ body.power-save .vc-track i{transition:none}
 .toast.limit-hint810{white-space:normal;line-height:1.4;text-align:center;width:max-content;max-width:min(90vw,370px);bottom:calc(82px + var(--safe-b))}
 
 #accessCard802[hidden]{display:none!important}
+
+/* Composer */
+#chatInputBar{gap:7px}
+#chatInputBar .msg-input-wrap{align-items:flex-end;min-height:44px;padding:1px 3px 1px 14px;gap:0}
+#chatInputBar .msg-input{line-height:21px;padding:10px 0;min-height:41px;max-height:120px;flex:1}
+#chatInputBar .composer-tool,#chatInputBar #kCompose{display:flex;align-items:center;justify-content:center;flex:0 0 36px;width:36px;height:40px;padding:0;margin:0;background:none;color:var(--muted);border:0;box-shadow:none;border-radius:20px;cursor:pointer}
+#chatInputBar .composer-tool:active,#chatInputBar #kCompose:active{color:var(--g);background:var(--surface-2)}
+#chatInputBar .composer-tool svg.lucide-icon{width:22px;height:22px}
+#chatInputBar #kCompose{font-family:inherit;font-size:16px;font-weight:600;margin-left:-9px;margin-right:2px}
+#chatInputBar:not(.has-text) #kCompose,#chatInputBar:not(.has-send) #sendBtn,#chatInputBar.has-send #micBtn{display:none!important}
+#chatInputBar #micBtn,#chatInputBar #sendBtn{width:44px;height:44px;flex:0 0 44px}
+#chatInputBar.has-send #sendBtn{animation:gIn .15s ease-out}
+#chatInputBar.blocked-mode .composer-tool{pointer-events:none;opacity:.4}
+@keyframes gIn{from{transform:scale(.8);opacity:0}}
+#attachBackdrop{background:rgba(0,0,0,.54);z-index:270}
+#attachSheet{position:fixed;inset:auto 0 0;margin:auto;display:flex;flex-direction:column;max-width:620px;max-height:calc(100% - var(--safe-t,0px) - 12px);max-height:calc(100dvh - var(--safe-t,0px) - 12px);background:var(--bar);color:var(--text);border:1px solid var(--hairline);border-bottom:0;border-radius:22px 22px 0 0;box-shadow:0 -8px 36px rgba(0,0,0,.24);padding:0 0 var(--safe-b,0px);z-index:271;overflow:hidden;isolation:isolate;overscroll-behavior:contain}
+#attachSheet:not(.open){visibility:hidden;pointer-events:none}
+#attachSheet.gFull{height:100%;height:100dvh;max-height:100%;max-width:none;padding-top:var(--safe-t,0px);border:0;border-radius:0;background:var(--bg)}
+#attachSheet [hidden]{display:none!important}
+#attachSheet .attach-sheet-handle-area{padding:10px 0 2px}
+#attachSheet .attach-sheet-drag{background:var(--surface-3);margin:0 auto}
+.gBtn,.gHead,.gBar,.gTabs,.gCaption,.gColors,.gStatus{display:flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0}
+.gBtn{font:inherit;font-size:14px;font-weight:500;cursor:pointer;background:transparent;color:inherit;min-width:40px;min-height:40px;border:none;border-radius:50px;padding:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.gBtn:active{background:var(--surface-3)}
+.gBtn:disabled{opacity:.33;cursor:default}
+.gBtn svg{display:block;flex:none;pointer-events:none}
+.gHead{justify-content:space-between;padding:4px 10px 8px;min-height:52px}
+.gHead .gCount{font-size:17px;font-weight:600;min-width:0;overflow:hidden;white-space:nowrap;margin-right:auto;padding:0 4px;opacity:1}
+.gHead .gClear{font-size:13px;color:var(--g);padding-inline:6px}
+.gHead .gApply{background:var(--g);color:var(--bg)}
+.gGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;overflow:auto;overscroll-behavior:contain;min-height:0;max-height:56vh;max-height:56dvh;align-content:start;margin:0 8px;scrollbar-width:none;overflow-anchor:none}
+.gEmpty{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 6px 12px}
+.gPick{border:1px solid var(--hairline);background:var(--surface);flex-direction:column;gap:12px;border-radius:18px;height:clamp(92px,20vh,146px)}
+.gPick svg,.gCamera svg{color:var(--g);width:29px;height:29px}
+.gTile{position:relative;overflow:hidden;aspect-ratio:1/1;border-radius:8px;min-width:0;background:var(--surface);isolation:isolate}
+.gTile.chosen{background:var(--g)}
+.gPhoto{position:absolute;inset:0;width:100%;height:100%;border-radius:8px;background:var(--surface-2);overflow:hidden;transition:transform .16s ease}
+.gPhoto img{width:100%;height:100%;object-fit:cover;pointer-events:none}
+.chosen .gPhoto{transform:scale(.94)}
+.gCheck{min-width:40px;min-height:40px;background:transparent!important;position:relative}
+.gCheck:before{content:'';position:absolute;border:2px solid #fff;box-shadow:0 1px 3px #0005;border-radius:50%;width:21px;height:21px;background:rgba(0,0,0,.23)}
+.gTile .gCheck{position:absolute;top:0;right:0}
+.gCheck svg{width:16px;height:16px;stroke-width:3;opacity:0;position:relative}
+.gCheck[aria-pressed=true]:before{background:var(--g)}
+.gCheck[aria-pressed=true] svg{opacity:1;color:#fff}
+.gVideo{position:absolute;left:6px;bottom:6px;background:#0009;border-radius:20px;display:flex;align-items:center;padding:3px 6px;gap:2px;font-size:11px;color:#fff}
+.gVideo svg{width:13px;height:13px}
+.gTabs{border-top:1px solid var(--hairline);margin-top:7px;padding:5px 8px 7px;gap:8px}
+.gTab{flex:1;flex-direction:column;gap:4px;color:var(--muted);font-size:12px;min-height:57px;border-radius:15px}
+.gTab[aria-pressed=true],.gRatio.on{color:var(--g);background:var(--g-08)}
+.gCaption{gap:8px;padding:9px 10px 2px}
+.gFull .gCaption{padding-bottom:10px}
+.gCaption .msg-input-wrap{padding:9px 14px}
+.gCaption .msg-input{line-height:21px;max-height:88px}
+.gSubmit.send-btn{min-width:44px;min-height:44px;position:relative}
+.gSubmit small:not(:empty){position:absolute;top:-5px;right:-4px;min-width:21px;padding:1px 4px;line-height:16px;background:var(--text);color:var(--bg);border:2px solid var(--bar);border-radius:15px;font-size:11px;font-weight:700}
+.gStage{position:relative;display:flex;align-items:center;justify-content:center;min-height:0;flex:1;background:#08090b;overflow:hidden}
+.gOriginal{position:absolute;width:100%;height:100%;object-fit:contain;touch-action:pinch-zoom}
+.gBar{min-height:48px;justify-content:space-evenly;padding:4px 8px;gap:3px}
+.gEdit,.gFrame canvas{touch-action:none}
+.gFrame{position:relative;flex:none}
+.gFrame canvas{position:absolute;inset:0;width:100%;height:100%}
+.gTools{padding-bottom:10px}
+.gTools input{width:45%;accent-color:var(--g)}
+.gRatio{font-size:13px;min-width:42px}
+.gColors{padding:12px 8px;gap:clamp(6px,2.2vw,14px)}
+.gColor{min-width:27px;min-height:27px;border:2px solid var(--hairline)}
+.gColor.on{outline:2px solid var(--text);outline-offset:2px}
+.gWorking>:not(.gStatus){pointer-events:none}
+.gStatus{position:absolute;inset:0;z-index:4;background:rgba(0,0,0,.78);color:#fff;font-size:14px}
+.gStatus button{background:#ffffff24}
+@media(min-width:520px){.gGrid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:350px){.gHead{gap:2px;padding-inline:5px}.gHead .gCount{font-size:15px}.gHead .gClear{font-size:12px}.gBar{padding-inline:4px}.gTab{min-height:49px}.gBtn.gRatio{min-width:39px}}
+@media(prefers-reduced-motion:reduce){#chatInputBar.has-send #sendBtn,.gPhoto{animation:none;transition:none}}
+#attachSheet{max-height:calc(var(--tray-h,100vh) - var(--safe-t,0px) - 6px)}
+#attachSheet.gFull{height:var(--tray-h,100vh);max-height:var(--tray-h,100vh)}
+.gFolder{grid-column:1/-1;min-height:44px;color:var(--g);margin:0 6px 6px;text-align:center}
+.gFolder svg{width:19px;height:19px}
+.gStrip{position:relative;display:flex;flex:none;gap:4px;padding:7px;overflow-x:auto;background:var(--bar);scrollbar-width:none;overscroll-behavior:contain}
+.gMini{flex:none;width:42px;height:42px;border-radius:8px;overflow:hidden;background:var(--surface-2);color:var(--muted);font-size:12px}
+.gMini img{width:100%;height:100%;object-fit:cover}
+.gMini.on{outline:2px solid var(--g);outline-offset:1px}
+.gFull .gHead{padding-top:8px}
+.gFull .gBar:empty{display:none}
+@media(max-height:500px){.gStrip{display:none}.gFull .gHead{min-height:42px;padding-block:2px}.gTabs{margin-top:0;padding:0}.gTab{min-height:44px;flex-direction:row}.gColors{padding:6px}.gCaption{padding-block:3px}}
+.album-grid.album-fit{grid-template-columns:repeat(6,minmax(0,1fr))}
+.album-grid.album-fit>div{height:auto!important;display:block}
+.album-grid.album-fit .album-span-6{aspect-ratio:1.75}
+.album-grid.album-fit .album-span-3{aspect-ratio:1.18}
+.album-grid.album-fit .album-span-2{aspect-ratio:1}
+.album-grid.album-fit>div .media-img{height:100%!important;width:100%!important;object-fit:cover;position:absolute;inset:0}
+
+#chatInputBar>.attach-btn{width:44px;height:44px;flex:0 0 44px;padding:0}
+#chatInputBar>.attach-btn .lucide-icon{width:22px;height:22px}
+.gHead .gCount:not(:disabled):is(button){color:var(--g);background:var(--g-08);padding-inline:11px;font-size:15px;min-height:36px}
+.gHead .gClear{color:var(--muted)}
+.gHead .gClear:active{color:var(--g)}
+.gGrid{gap:3px}
+.gPhoto,.gTile{border-radius:9px}
+.gTile.chosen{background:var(--g-18)}
+.gTile.chosen .gPhoto{transform:scale(.955)}
+.gTile.chosen:after{content:'';position:absolute;inset:0;border:2px solid var(--g);border-radius:inherit;pointer-events:none}
+.gCamera{color:var(--g);background:var(--surface);border:1px solid var(--hairline)}
+.gHint{font-size:13px;text-align:center;padding:0 6px 10px;color:var(--muted)}
+.gFloat{position:absolute;z-index:5;pointer-events:none;opacity:.94;box-shadow:0 6px 24px #0006}
+.gLift{opacity:.36}
+.gTile.gDrop:not(.gLift):after{border:4px solid var(--g)}
+.gGrid img{-webkit-touch-callout:none;user-select:none;-webkit-user-drag:none}
+.gOrder{position:absolute;right:5px;bottom:5px;background:#000a;border-radius:20px;min-width:21px;height:21px;padding-inline:5px;text-align:center;color:#fff;font-size:12px;font-weight:600;line-height:21px;pointer-events:none}
+.gFull .gHead .gCount{margin:auto;text-align:center;font-size:16px;font-variant-numeric:tabular-nums}
+.gSwipe{touch-action:pan-y pinch-zoom;user-select:none;-webkit-touch-callout:none;background:#08090b}
+.gSwipe .mv-slide .gSheetMedia,.gSwipe .mv-slide .gUnderlay{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:pan-y pinch-zoom}
+.gSwipe .mv-slide[aria-hidden=true]{pointer-events:none}
+.gSwipe .mv-slide .gUnderlay{pointer-events:none}
+.gActions{justify-content:center;gap:6px;padding:4px 8px 0}
+.gActions .gBtn{padding:0 12px;gap:8px;font-size:14px}
+.gActions .gBtn svg{width:20px;height:20px}
+.gActions .gBtn:last-child:nth-child(3){padding:0;color:var(--muted)}
+.gFull .gCaption{padding-top:6px}
+.gStrip{padding:10px 12px 7px;gap:7px;scroll-padding:8px}
+.gMini{position:relative;width:44px;height:44px;opacity:.72}
+.gMini.on{opacity:1;outline-offset:1px}
+.gMini svg{position:absolute;width:16px;height:16px;bottom:2px;left:2px;color:#fff;filter:drop-shadow(0 1px 3px #000)}
+.gStrip:after,.gStrip:before{content:'';margin-inline:auto}
+@media(max-width:355px){.gActions .gBtn{font-size:13px;gap:5px;padding-inline:7px}.gHead .gCount:not(:disabled):is(button){font-size:14px;padding-inline:7px}}
+@media(max-height:500px){.gActions{padding:0;min-height:40px}.gFull .gCaption{padding:3px 8px}}
+@media(prefers-reduced-motion:reduce){.gSwipe .mv-slide.anim{transition:none}}
+.gHead button.gCount{flex-shrink:1;text-overflow:ellipsis}
+.gHead .gClear{white-space:nowrap}
+.gActions button{white-space:nowrap}
+.gSwipe .mv-slide img{user-select:none;-webkit-user-drag:none}
+@media(max-width:355px){.gCaption .msg-input::placeholder{font-size:14px}}
