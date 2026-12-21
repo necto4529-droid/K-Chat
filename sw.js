@@ -1,21 +1,21 @@
 ﻿/* ================================================================
-   K-Chat Service Worker — v160
+   K-Chat Service Worker — v161
    Навигация получает свежий HTML с резервной копией для офлайн-запуска.
    Код запрашиваем из сети с резервной копией для офлайна.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v160';
+const CACHE_NAME = 'kchat-v161';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './css/style.css','./css/style.css?v=8.0.11',
-  './js/script.js','./js/script.js?v=8.0.11',
+  './css/style.css','./css/style.css?v=8.0.12',
+  './js/script.js','./js/script.js?v=8.0.12',
   './js/crop.js?v=8.0.0','./js/storage.js?v=8.0.0',
-  './js/signal/protocol.js?v=8.0.11','./js/signal/signal_wasm.js?v=8.0.0','./js/signal/signal_wasm_bg.wasm?v=8.0.0',
+  './js/signal/protocol.js?v=8.0.12','./js/signal/signal_wasm.js?v=8.0.0','./js/signal/signal_wasm_bg.wasm?v=8.0.0',
   './js/argon/argon2-bundled.min.js?v=1.18.0',
-  './js/call-worklet.js?v=8.0.11','./fonts/inter-latin.woff2','./fonts/inter-cyrillic.woff2',
+  './js/call-worklet.js?v=8.0.12','./fonts/inter-latin.woff2','./fonts/inter-cyrillic.woff2',
   './stickers.js',
   './icons/icon-192x192.png',
   './icons/icon-512x512.png'
