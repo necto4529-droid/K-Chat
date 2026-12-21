@@ -2157,7 +2157,7 @@ async function pqGuard(p,id,receiving=false){
 async function pqOpen(){
   await _vaultReady;
   if(!pqModule){
-    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.19').then(m=>m.connect({
+    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.20').then(m=>m.connect({
       me:MY_ID,database:openMessagesDB,master:_vaultDEK,rpc:pqRPC,guard:pqGuard
     })).finally(()=>{pqStarting=null;});
     pqModule=await pqStarting;
@@ -4933,7 +4933,7 @@ async function onWS(msg){
       // Приватность: подписываемся только на статусы своих контактов.
       _sendPresenceSubscriptions();
       if(activePid)check810(activePid);
-      if(IS_MEDIAN)kcRegisterDevice(ws);
+      if(IS_MEDIAN||window.KChatPush)kcRegisterDevice(ws);
 
       // ИСПРАВЛЕНИЕ КЛИЕНТСКОГО ДУБЛЯ:
       // Сервер уже отправил все накопленные события через flushEventsToUser.
@@ -5963,8 +5963,36 @@ function kcRegisterDevice(socket,attempt=0){
   registerMedianFcmToken().catch(()=>{});
   if(attempt<3&&areNotificationsEnabled())kcLater('fcm',[1500,3500,10000][attempt],()=>kcRegisterDevice(socket,attempt+1));
 }
+function nativePush820(ask=false){
+  const bridge=window.KChatPush;
+  if(!bridge)return;
+  bridge.onmessage=e=>{
+    const token=e.data;
+    if(!areNotificationsEnabled())return;
+    if(['denied','missing','error'].includes(token)){
+      const msg=token==='denied'?'Разрешите уведомления в настройках Android':token==='missing'?'В этой сборке Firebase не настроен':'Не удалось получить токен Firebase';
+      if($('notificationsDesc'))$('notificationsDesc').textContent=msg;
+      if(ask)toast(msg,'warn');
+      return;
+    }
+    if(typeof token!=='string'||token.length<20||token.length>4096)return;
+    if(lsGet(FCM_TOKEN_CACHE_KEY,'')!==token)K.fcmReady=null;
+    lsSet(FCM_TOKEN_CACHE_KEY,token);
+    if(wsUp&&K.fcmReady!==ws)wsSend({type:'register-fcm',token,deviceId:getFcmDeviceId(),platform:'android',app:'kchat'});
+    if(ask)toast('Уведомления разрешены');
+  };
+  bridge.postMessage(ask?'ask':'token');
+}
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden&&window.KChatPush&&wsUp&&areNotificationsEnabled())nativePush820();
+});
 async function registerMedianFcmToken(){
   await _vaultReady;
+  if(window.KChatPush){
+    if(!areNotificationsEnabled())disableMedianFcmToken();
+    else if(!wsUp||K.fcmReady!==ws)nativePush820();
+    return null;
+  }
   if(!IS_MEDIAN)return null;
   if(wsUp&&K.fcmReady===ws&&areNotificationsEnabled())return lsGet(FCM_TOKEN_CACHE_KEY,'');
   if(!areNotificationsEnabled()){
@@ -6015,7 +6043,7 @@ async function registerMedianFcmToken(){
 
 function disableMedianFcmToken(){
   K.fcmReady=null;kcLater('fcm');
-  if(!IS_MEDIAN||!wsUp)return;
+  if((!IS_MEDIAN&&!window.KChatPush)||!wsUp)return;
   wsSend({type:'unregister-fcm',token:lsGet(FCM_TOKEN_CACHE_KEY,''),deviceId:getFcmDeviceId()});
   wsAudit('fcm_token_unregistration_sent');
 }
@@ -6990,6 +7018,7 @@ function openSettingsModal(){
         : 'Push-уведомления отключены на этом устройстве';
       _vib('tick');
       if(nowOn){
+        if(window.KChatPush){nativePush820(true);return;}
         registerMedianFcmToken().catch(()=>{});
         toast(IS_MEDIAN?'Уведомления включены':'Push доступны в приложении для Android');
       }else{
@@ -7300,6 +7329,39 @@ function closeSettingsModal(){
 
 
 
+let importView820=null;
+function hideImport820(){
+  importView820?.cover.remove();importView820=null;
+}
+async function progress820(stage,done=0,total=0){
+  if(!importView820){
+    const cover=kcEl('div','autodel-sheet open');cover.id='restore820';
+    cover.setAttribute('role','dialog');cover.setAttribute('aria-modal','true');
+    cover.setAttribute('aria-label','Импорт резервной копии');
+    const panel=kcEl('div','autodel-panel'),body=kcEl('div','autodel-options');
+    const row=kcEl('div','autodel-opt vc-info'),text=kcEl('div','autodel-opt-label vc-text');
+    const label=kcEl('div','vc-name'),sub=kcEl('div','vc-sub'),pct=kcEl('span','vc-pct');
+    label.setAttribute('aria-live','polite');text.append(label,sub);
+    row.append(kcRowIcon('folder','autodel-opt-icon'),text,pct);
+    const wrap=kcEl('div','vc-progress'),track=kcEl('div','vc-track'),fill=kcEl('i');
+    track.setAttribute('role','progressbar');track.append(fill);wrap.append(track);
+    body.append(row,wrap,kcEl('div','vc-hint','Оставьте K-Chat открытым до завершения импорта.'));
+    panel.append(kcEl('div','autodel-drag'),kcEl('div','autodel-title','Импорт резервной копии'),body);
+    cover.append(kcEl('div','autodel-backdrop'),panel);document.body.append(cover);
+    importView820={cover,label,sub,pct,track,fill};
+  }
+  const {label,sub,pct,track,fill}=importView820;
+  const changed=label.textContent!==stage;
+  label.textContent=stage;track.setAttribute('aria-label',stage);
+  sub.textContent=total?done+' из '+total:'Пожалуйста, подождите…';
+  const n=total?Math.floor(100*done/total):0;
+  pct.textContent=total?n+'%':'';
+  track.classList.toggle('waiting',!total);
+  if(total)track.setAttribute('aria-valuenow',n);else track.removeAttribute('aria-valuenow');
+  fill.style.width=total?n+'%':'32%';
+  if(changed)await new Promise(resolve=>setTimeout(resolve,32));
+}
+
 let saving819=false;
 async function save819(blob,name){
   const port=window.KChatSave;
@@ -7497,6 +7559,7 @@ async function open819(file,password){
     let offset=28+length;
     const created=[];
     try{
+      if(parts.length)await progress820('Фотографии',0,parts.length);
       for(const m of parts){
         const {n,len,type}=m.photo819;
         const bytes=await decData(await file.slice(offset,offset+len).arrayBuffer(),key,aad819(n));
@@ -7504,6 +7567,7 @@ async function open819(file,password){
         const blobId='photo819_'+uid();created.push(blobId);
         await saveBlob(blobId,bytes);
         m.media={blobId,type};delete m.photo819;
+        await progress820('Фотографии',n+1,parts.length);
       }
     }catch(e){for(const id of created)await deleteBlob(id).catch(()=>{});throw e;}
   }};
@@ -7621,7 +7685,11 @@ async function read803(x,password){
 }
 async function merge803(x,restore){
   if(x.myId!==MY_ID)throw Error('Другой профиль');
+  await progress820('Профиль и стикеры');
   await restore819(x,restore);
+  const count820=Object.keys(x.messages).length;
+  let i820=0;
+  if(count820)await progress820('Переписки',0,count820);
   const people=loadContacts(),chats=await loadChats();
   if(x.more){
     for(const c of x.contacts){const old=people.find(v=>v.id===c.id);if(old&&!old.avatar)old.avatar=c.avatar;}
@@ -7652,7 +7720,9 @@ async function merge803(x,restore){
       const last=next[next.length-1];
       if(c&&last){c.lastMsg=String(last.text||'').slice(0,150);c.lastMsgTime=Date.parse(last.time);}
     });
+    await progress820('Переписки',++i820,count820);
   }
+  await progress820('Сохранение данных');
   if(restore){
     if(x.rules805)lsSet('k7.privacy805.'+x.myId,x.rules805);
     lsSet('bc_blocked_contacts',x.blocked);
@@ -7689,11 +7759,14 @@ async function init803(){
   const label='recover803:'+MY_ID;
   const rec=await _vaultRawGet(label);
   if(rec){
+    try{
+    await progress820('Восстановление профиля');
     const x=clean803(await _vOpenJson(rec,label),true,true);
     if(x.myId!==MY_ID||x.secret!==getDeviceSecret())throw Error('Профиль не совпадает');
     await merge803(x,true);
     await _vaultRawPut(label,null);
     toast('Профиль восстановлен. Сверьте коды безопасности заново.','warn');
+    }finally{hideImport820();}
   }
   K.boot803=false;
   return initFavoritesChat();
@@ -7725,22 +7798,26 @@ async function export819(){
 async function importAllData(e){
   if(K.copy819)return;
   K.copy819=true;
-  try{await import819(e);}finally{K.copy819=false;}
+  try{await import819(e);}finally{hideImport820();K.copy819=false;}
 }
 async function import819(e){
   const file=e.target.files?.[0];e.target.value='';if(!file)return;
   if(!file.size||file.size>max819){toast('Нужен файл до 512 МиБ','err');return;}
   try{
+    await progress820("Чтение файла");
     const modern=await file.slice(0,8).text()==='KCHAT004';
     if(!modern&&file.size>copy803Size)throw Error('size');
     const x=modern?{version:3}:JSON.parse(await file.text());
     let pass='';
     if(x?.version===3){
+      hideImport820();
       const p=await _secPrompt({title:'Открыть копию',fields:[{id:'pass',label:'Пароль резервной копии'}],ok:'Продолжить'});
       if(!p)return;pass=p.pass;
     }
+    await progress820('Проверка копии');
     const archive=modern?await open819(file,pass):null;
     const data=archive?archive.data:await read803(x,pass);
+    hideImport820();
     if(data.myId!==MY_ID){
       if(!data.secret){toast('Старая копия подходит только для своего профиля','warn');return;}
       if(!await _secPrompt({title:'Восстановить '+data.myId+'?',text:'Подходит только для пустого профиля. Закройте K-Chat на других устройствах. Изменится код безопасности. После входа сверьте его с друзьями.',ok:'Восстановить'}))return;
@@ -7748,7 +7825,9 @@ async function import819(e){
         toast('Для переноса другого аккаунта нужен пустой профиль','warn');return;
       }
       await archive?.materialize();
+      await progress820('Подготовка профиля');
       try{await stage803(data);}catch{toast('Для восстановления нужен пустой профиль и свободное место','warn');return;}
+      await progress820('Открытие профиля');
       location.reload();return;
     }
     if(!await _secPrompt({title:'Добавить историю?',text:'Добавим недостающие сообщения, фото, контакты и наборы. Вернём архив и закрепления из копии. Используйте только свою копию.',ok:'Добавить'}))return;
@@ -8896,7 +8975,7 @@ function _imaDecode(b){
   return out;
 }
 // Обработка звука идёт в отдельном аудиопотоке, поэтому интерфейс её не прерывает.
-const _WORKLET='js/call-worklet.js?v=8.0.19';
+const _WORKLET='js/call-worklet.js?v=8.0.20';
 // Обновляем состояние отправки по длительности очереди, независимо от частоты кадров.
 // Снижение битрейта относится только к исходящему потоку, пропуски входящего его не меняют.
 function kcCallPressure(c,bytes,now){
@@ -16645,6 +16724,7 @@ document.addEventListener('focusin',e=>{
     if(key===last)return;
     const meta=document.querySelector('meta[name="theme-color"]');
     if(meta)meta.content='#'+hex;
+    try{window.KChatBar?.postMessage(hex);}catch{}
     try{
       if(!screenSet&&window.median?.android?.screen?.normal){window.median.android.screen.normal();screenSet=true;}
       if(bar&&typeof bar.set==='function'){
