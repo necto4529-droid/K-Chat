@@ -601,7 +601,7 @@ const WS_AUDIT_KEY='bc_ws_audit_v2',WS_AUDIT_MAX=100;
 try{localStorage.removeItem('bc_ws_audit_v1');}catch{}
 let kcLogs=lsGet(WS_AUDIT_KEY,[]).slice(-WS_AUDIT_MAX),kcLogTimer;
 function kcLogFlush(){
-  clearTimeout(kcLogTimer);kcLogTimer=0;
+  clearTimeout(kcLogTimer);kcLogTimer=0;kcLogTimer=0;
   try{lsSet(WS_AUDIT_KEY,kcLogs);}catch(_){}
 }
 function wsAudit(event){
@@ -616,6 +616,123 @@ function wsAudit(event){
     if(!kcLogTimer)kcLogTimer=setTimeout(kcLogFlush,4000);
   }catch(_){}
 }
+// Temporary 8.0.14 safety diagnostics. No identifiers, raw errors or key material.
+// Only codes from the closed vocabulary below may cross the persistence boundary.
+let auditEpoch814=0,identityNew814=false;
+const checkCodes814={
+  OK:'Код показан. Привязка найдена.',
+  NEW:'Код показан. Привязки и ключа чата пока нет.',
+  LEGACY:'Код показан. Привязка найдена только в старом хранилище.',
+  MATCH:'Привязки нет. Ключ чата соответствует этим устройствам. Сверьте код с собеседником.',
+  RAM:'Привязки нет. Совпадающий ключ есть только в памяти приложения.',
+  DIFFERENT:'Привязки нет. Сохранённый ключ чата не совпал с ключом устройств.',
+  MEMORY:'Привязки нет. Ключ в памяти не совпал с ключом устройств.',
+  CHANGED:'Ключ собеседника отличается от сохранённого.',
+  SESSION:'Ключ защищённого сеанса изменился.',
+  CACHED:'Показан сохранённый код без ответа сервера.',
+  OFFLINE:'Нет соединения с сервером.',
+  TIMEOUT:'Сервер не ответил на запрос ключа вовремя.',
+  NO_KEY:'Сервер ответил без ключа. Причина в ответе не указана.',
+  NO_PQ:'Нет подключения к каталогу K-Chat 8.',
+  EMPTY_PQ:'В ответе каталога нет ключа ранее известного сеанса.',
+  UPDATED:'Данные чата изменились во время проверки. Откройте код заново.',
+  RESTORED:'После сверки привязка восстановлена. Ключ чата сохранён.',
+  CONFIRMED:'Код подтверждён.',
+  ERROR:'Проверка прервалась. Ниже указан этап.'
+};
+const checkSteps814={
+  device:'чтение ключа устройства',server:'запрос ключа',pending:'подготовка чата',
+  pin:'чтение привязки',peer:'проверка ключа собеседника',base:'сравнение ключей чата',
+  directory:'каталог K-Chat 8',session:'чтение сеанса',observe:'обновление привязки',
+  code:'расчёт кода',display:'показ кода',confirm:'повторная сверка',save:'сохранение привязки',
+  strict:'настройка строгого режима'
+};
+const checkStates814={
+  yes:'есть',no:'нет',bad:'неверный формат',blocked:'нет доступа',failed:'ошибка чтения',
+  conflict:'записи различаются',fresh:'создан при этом запуске',existing:'сохранён ранее',
+  same:'совпадает',different:'отличается',empty:'нет ключа в ответе',timeout:'нет ответа',
+  offline:'нет связи',ok:'получен',active:'активен',unknown:'не проверено'
+};
+const checkLabels814={
+  device:'Ключ устройства',db:'Привязка в IndexedDB',fallback:'Запись в localStorage',disk:'Ключ чата в IndexedDB',
+  memory:'Ключ в памяти',raw:'Старый формат ключа',salt:'Соль пароля чата',server:'Ключ с сервера',
+  comparison:'Сравнение',pq:'Каталог K-Chat 8',session:'Сеанс K-Chat 8',wait:'Ожидание подготовки'
+};
+const checkErrors814=['AbortError','DataError','InvalidStateError','InvalidAccessError','NotSupportedError','OperationError','QuotaExceededError','SecurityError','NotFoundError','TypeError','TimeoutError','UnknownError','Error'];
+function checkSummary814(row){
+  const has=(map,k)=>typeof k==='string'&&Object.prototype.hasOwnProperty.call(map,k);
+  if(!row||!has(checkCodes814,row.result))return '';
+  const out=['K-Chat 8.0.14 · '+(row.median?'Median':'Веб')+' · '+row.result,checkCodes814[row.result]];
+  if(has(checkSteps814,row.step))out.push('Этап — '+checkSteps814[row.step]);
+  if(checkErrors814.includes(row.error))out.push(row.error);
+  for(const [k,label] of Object.entries(checkLabels814)){
+    if(has(checkStates814,row[k]))out.push(label+' — '+checkStates814[row[k]]);
+  }
+  if(row.restoredFrom==='MATCH')out.push('До сверки привязки не было. Ключи совпали.');
+  return out.join('\n');
+}
+function paintCheck814(){
+  const count=$('wsAuditCount');if(count)count.textContent=String(kcLogs.length);
+  const card=$('safetyAudit814');if(!card)return;
+  const last=kcLogs.slice().reverse().find(e=>e?.event==='safety_check');
+  const summary=checkSummary814(last);
+  card.hidden=!summary;
+  if(!summary)return;
+  $('safetyTitle814').textContent=summary.split('\n')[0];
+  $('safetyText814').textContent=summary.slice(summary.indexOf('\n')+1);
+  $('copySafety814').onclick=async()=>{
+    try{
+      if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(summary);
+      else{
+        const area=document.createElement('textarea');area.value=summary;document.body.appendChild(area);
+        try{area.select();if(!document.execCommand('copy'))throw Error();}finally{area.remove();}
+      }
+      toast('Результат скопирован');
+    }catch{toast('Не удалось скопировать. Можно скачать журнал.','warn');}
+  };
+}
+function startCheck814(){
+  const epoch=auditEpoch814, flags={};
+  let row;
+  function record(result,error){
+    try{
+      if(epoch!==auditEpoch814||!Object.hasOwn(checkCodes814,result))return;
+      if(row&&!kcLogs.includes(row))return;
+      if(!row){
+        const previous=kcLogs.filter(e=>e?.event==='safety_check');
+        if(previous.length>=10)kcLogs.splice(kcLogs.indexOf(previous[0]),1);
+        row={event:'safety_check',ts:Math.floor(Date.now()/900000)*900000,count:1,version:'8.0.14',median:!!IS_MEDIAN};
+        kcLogs.push(row);
+        while(kcLogs.length>WS_AUDIT_MAX)kcLogs.shift();
+      }
+      if(result==='RESTORED'&&row.result==='MATCH')row.restoredFrom='MATCH';
+      row.result=result;
+      if(Object.hasOwn(checkSteps814,flags.step))row.step=flags.step;
+      if(error)row.error=checkErrors814.includes(error.name)?error.name:'Error';
+      for(const k of Object.keys(checkLabels814))if(Object.hasOwn(checkStates814,flags[k]))row[k]=flags[k];
+      kcLogFlush();paintCheck814();
+    }catch{} // A full or disabled store must not interfere with verification.
+  }
+  return {flags,record};
+}
+function localCheck814(p,flags,pin){
+  try{
+    const raw=localStorage.getItem(_peerPubKey(p));
+    flags.fallback='no';
+    if(raw!==null){
+      flags.fallback='bad';
+      try{
+        const value=JSON.parse(raw);
+        if(typeof value?.pub==='string'&&value.pub.length===88)
+          flags.fallback=pin&&pin.pub!==value.pub?'conflict':'yes';
+      }catch{}
+    }
+    flags.raw=localStorage.getItem('bc_secret_'+p)!==null?'yes':'no';
+    flags.salt=localStorage.getItem('k8.salt.'+p)!==null?'yes':'no';
+  }catch{flags.fallback='blocked';}
+  flags.memory=keyCache[p]?'yes':'no';
+}
+
 K.detailed=opt('trace',false);
 window.addEventListener('pagehide',kcLogFlush);
 window.exportWsAudit=()=>{
@@ -626,8 +743,11 @@ window.exportWsAudit=()=>{
   toast('Журнал сохранён в файл');
 };
 window.clearWsAudit=()=>{
-  if(!confirm('Удалить весь журнал сетевых событий?'))return;
-  kcLogs=[];localStorage.removeItem(WS_AUDIT_KEY);wsAudit('audit_cleared');toast('Журнал очищен');
+  if(!confirm('Очистить журнал соединения и проверок кода безопасности?'))return;
+  auditEpoch814++;
+  kcLogs=[];paintCheck814();
+  try{localStorage.removeItem(WS_AUDIT_KEY);toast('Журнал очищен');}
+  catch{toast('Не удалось очистить журнал на устройстве','warn');}
 };
 wsAudit('app_start',{href:location.href.split('?')[0]});
 
@@ -1866,7 +1986,7 @@ async function kcLoadIdentity(){
   return new Promise((ok,no)=>{
     const tx=d.transaction('identity','readwrite'),os=tx.objectStore('identity'),r=os.get('self');
     r.onsuccess=()=>{if(!r.result)os.add(created,'self');};
-    tx.oncomplete=()=>ok(r.result||created);
+    tx.oncomplete=()=>{if(!r.result)identityNew814=true;ok(r.result||created);};
     tx.onabort=()=>no(tx.error);
   });
 }
@@ -1917,12 +2037,23 @@ window.addEventListener('storage',e=>{
   delete keyCache[p];kcChecks.delete(p);
   if(activePid===p&&wsUp)warmKey(p);
 });
-async function kcPin(p){
+async function kcPin(p,flags){
   const db=await openMessagesDB();
   const pin=await new Promise((ok,no)=>{
     const r=db.transaction('identity').objectStore('identity').get(kcPinId(p));
     r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);
   });
+  if(flags){
+    flags.db=!pin?'no':typeof pin.pub==='string'&&pin.pub.length===88?'yes':'bad';
+    localCheck814(p,flags,pin);
+    try{
+      const exists=await new Promise((ok,no)=>{
+        const req=db.transaction('keys').objectStore('keys').getKey(p);
+        req.onsuccess=()=>ok(req.result!==undefined);req.onerror=()=>no(req.error);
+      });
+      flags.disk=exists?'yes':'no';
+    }catch{flags.disk='failed';}
+  }
   return pin||lsGet(_peerPubKey(p),null);
 }
 async function kcWritePin(p,old,next,key){
@@ -1940,9 +2071,33 @@ async function kcWritePin(p,old,next,key){
   try{lsSet(_peerPubKey(p),{pub:next.pub,ts:next.ts,verified:next.verified,rev:(old?.rev||0)+1});}catch{}
   kcChecks.delete(p);
 }
+async function kcDeviceChatKey(identity,publicKey){
+  return crypto.subtle.deriveKey({name:'ECDH',public:publicKey},identity.privateKey,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+// Older releases kept the base key and the peer record in separate stores.
+// Check the non-exportable keys locally. This is not a user verification.
+async function kcUnboundKeyState(pid,identity,publicKey,flags){
+  const saved=await loadPersistedKey(pid),active=keyCache[pid];
+  if(!saved&&!active)return 'empty';
+  const candidate=await kcDeviceChatKey(identity,publicKey);
+  const probe=crypto.getRandomValues(new Uint8Array(32));
+  const aad=ENC.encode('K-Chat/local-key-check/1');
+  const box=await encData(probe,candidate,aad);
+  for(const key of new Set([saved,active])){
+    if(!key)continue;
+    if(flags)flags.activeOnly=key!==saved;
+    try{
+      const data=new Uint8Array(await decData(box,key,aad));
+      if(data.length!==probe.length||!probe.every((v,i)=>v===data[i]))return 'different';
+    }catch(e){
+      if(e.name==='OperationError')return 'different';
+      throw e;
+    }
+  }
+  return saved?'matches':'memory';
+}
 async function kcInstallPeer(pid,identity,pub,verified,expected,pq=null){
-  const publicKey=await kcPeerPublic(pub);
-  const key=await crypto.subtle.deriveKey({name:'ECDH',public:publicKey},identity.privateKey,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const key=await kcDeviceChatKey(identity,await kcPeerPublic(pub));
   const old=await kcPin(pid);
   if(verified&&(old?.pub!==expected?.pub||old?.rev!==expected?.rev))throw Error('key changed during confirmation');
   if(old&&old.pub!==pub&&!verified)throw Error('key changed');
@@ -2085,7 +2240,7 @@ async function pqGuard(p,id,receiving=false){
 async function pqOpen(){
   await _vaultReady;
   if(!pqModule){
-    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.12').then(m=>m.connect({
+    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.14').then(m=>m.connect({
       me:MY_ID,database:openMessagesDB,master:_vaultDEK,rpc:pqRPC,guard:pqGuard
     })).finally(()=>{pqStarting=null;});
     pqModule=await pqStarting;
@@ -4914,7 +5069,7 @@ async function onWS(msg){
       if(msg.flags805)receive805(msg);
       const peerId=(msg.peerId||'').toLowerCase();
       const waiter=_publicKeyWaiters.get(peerId);
-      if(waiter){clearTimeout(waiter.timer);_publicKeyWaiters.delete(peerId);waiter.resolve(msg.publicKey?{publicKey:msg.publicKey,keyVersion:msg.keyVersion||1}:null);}
+      if(waiter){waiter.answered=true;clearTimeout(waiter.timer);_publicKeyWaiters.delete(peerId);waiter.resolve(msg.publicKey?{publicKey:msg.publicKey,keyVersion:msg.keyVersion||1}:null);}
       if(peerId===activePid)contactBar804(peerId);
       wsAudit('public_key_received',{peerId,keyVersion:msg.keyVersion||null,available:!!msg.publicKey});
       if(msg.publicKey)setTimeout(()=>_drainOutbox().catch(()=>{}),0);
@@ -6534,7 +6689,7 @@ function openSettingsModal(){
           <div class="settings-card">
             <div class="settings-tog-row sp-nav" data-go="diag">
               <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg></span>
-              <div class="settings-tog-info"><div class="settings-tog-title">Диагностика</div><div class="settings-tog-desc">Журнал соединения, очереди</div></div>
+              <div class="settings-tog-info"><div class="settings-tog-title">Диагностика</div><div class="settings-tog-desc">Журнал соединения, проверка кода, очереди</div></div>
               <span class="settings-profile-chevron">›</span>
             </div>
           </div>
@@ -6703,14 +6858,28 @@ function openSettingsModal(){
         </div>
         <div class="sp-page" data-sp="diag">
 <!-- Диагностика соединения -->
+        <div class="settings-sec" id="safetyAudit814" hidden>
+          <div class="settings-sec-label">Последняя проверка кода</div>
+          <div class="settings-card">
+            <div class="settings-tog-row" style="cursor:default">
+              <div class="settings-tog-info">
+                <div class="settings-tog-title" id="safetyTitle814"></div>
+                <div class="sec-dlg-text" style="white-space:pre-line;overflow-wrap:anywhere;user-select:text" id="safetyText814"></div>
+              </div>
+            </div>
+            <div style="display:flex;padding:0 12px 12px">
+              <button class="btn btn-ghost" id="copySafety814" style="margin:0;flex:1;padding:10px 8px;font-size:13px">Скопировать результат</button>
+            </div>
+          </div>
+        </div>
         <div class="settings-sec">
           <div class="settings-sec-label">Диагностика соединения</div>
           <div class="settings-card">
             <div class="settings-tog-row" style="cursor:default">
               <span class="settings-tog-icon"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 16 4-5 3 3 6-8"/></svg></span>
               <div class="settings-tog-info">
-                <div class="settings-tog-title">Журнал WebSocket</div>
-                <div class="settings-tog-desc">Разрывы, коды закрытия, переподключения и события Median сохраняются локально. Записей: <b id="wsAuditCount">0</b></div>
+                <div class="settings-tog-title">Журнал диагностики</div>
+                <div class="settings-tog-desc">Соединение и последние 10 проверок кода безопасности. Хранится на устройстве. Всего записей: <b id="wsAuditCount">0</b></div>
               </div>
             </div>
             <div style="display:flex;gap:8px;padding:10px 12px 12px">
@@ -6753,6 +6922,7 @@ function openSettingsModal(){
   const profileOpen=document.getElementById('settingsProfileOpen');
   if(profileOpen)profileOpen.onclick=()=>openUserProfile(MY_ID);
 
+  paintCheck814();
   const auditCount=document.getElementById('wsAuditCount');
   if(auditCount)auditCount.textContent=String(kcLogs.length);
   const exportAuditBtn=document.getElementById('exportWsAuditBtn');
@@ -7078,6 +7248,7 @@ function _spShow(name){
   const pr=document.getElementById('settingsProfileOpen')?.closest('.settings-sec');if(pr)pr.classList.toggle('off',!!_spCur);
   const t=document.getElementById('settingsBarTitle');if(t)t.textContent=_spCur?_SP_TITLES[_spCur]:'Настройки';
   const sh=m.querySelector('.settings-sheet');if(sh)sh.scrollTop=0;
+  if(_spCur==='diag')paintCheck814();
   if(_spCur==='sec'){try{_secRefresh();}catch(e){}}
   try{
     let depth=0;try{depth=kcStack.length;}catch(e){}
@@ -8521,7 +8692,7 @@ function _imaDecode(b){
   return out;
 }
 // Обработка звука идёт в отдельном аудиопотоке, поэтому интерфейс её не прерывает.
-const _WORKLET='js/call-worklet.js?v=8.0.12';
+const _WORKLET='js/call-worklet.js?v=8.0.14';
 // Обновляем состояние отправки по длительности очереди, независимо от частоты кадров.
 // Снижение битрейта относится только к исходящему потоку, пропуски входящего его не меняют.
 function kcCallPressure(c,bytes,now){
@@ -17366,31 +17537,62 @@ async function _safetyCode(pubA,pubB){
 const _peerPubKey=pid=>'bc_peerpub_'+pid;
 async function openSafetyCode(pid){
   pid=String(pid||'').toLowerCase();
+  const {flags:d,record}=startCheck814();
   try{
+    d.step='device';
     const identity=await _ensureIdentity();
-    const pinned=await kcPin(pid);
-    const live=wsUp?(await _requestPublicKey(pid))?.publicKey:null;
+    d.device=identityNew814?'fresh':'existing';
+    d.step='server';
+    const request=wsUp?_requestPublicKey(pid):null;
+    const waiter=_publicKeyWaiters.get(pid);
+    const live=request?(await request)?.publicKey:null;
+    d.server=live?'ok':waiter?.answered?'empty':(!request||!wsUp||navigator.onLine===false)?'offline':'timeout';
+    const unavailable=d.server==='offline'?'OFFLINE':d.server==='timeout'?'TIMEOUT':'NO_KEY';
+    d.step='pending';
+    // Opening the conversation can finish installing the key during lookup.
+    const pending=kcKeyJobs.get(pid);
+    if(pending){d.wait='yes';await pending;}
+    d.step='pin';
+    const pinned=await kcPin(pid,d);
     const pub=live||pinned?.pub;
-    if((!live||!pqSocket||ws!==pqSocket)&&(pinned?.pq||await pqHasPeer(pid))){toast('Для сверки ключей K-Chat 8 нужно подключение','warn');return;}
-    if(!pub){toast('Не удалось получить ключ собеседника','err');return;}
-    await kcPeerPublic(pub);
-    if(!pinned&&(keyCache[pid]||await loadPersistedKey(pid))){
-      toast('У чата свой пароль. Код устройства не подтверждает пароль.','warn');return;
-    }
+    d.step='peer';
+    if((!live||!pqSocket||ws!==pqSocket)&&(pinned?.pq||await pqHasPeer(pid))){record(live?'NO_PQ':unavailable);toast('Для сверки ключей K-Chat 8 нужно подключение','warn');return;}
+    if(!pub){record(unavailable);toast('Не удалось получить ключ собеседника','err');return;}
+    const deviceKey=await kcPeerPublic(pub);
+    d.step='base';
+    const binding=pinned?null:await kcUnboundKeyState(pid,identity,deviceKey,d);
+    if(binding&&binding!=='empty')d.comparison=binding==='different'?'different':'same';
+    const readOnly=binding==='different';
     let pqPeer=null,pqActive=false,previousPQ=null;
     if(live&&pqSocket&&ws===pqSocket){
+      d.step='directory';
       const mod=await pqReady();
       pqPeer=(await pqRPC('lookup',{target:pid})).identity;
+      d.pq=pqPeer?'yes':'no';d.step='session';
       const st=await mod.status(pid);pqActive=st.active;previousPQ=st.id;
-      if((pinned?.pq||st.id)&&!pqPeer)throw Error('PQ directory unavailable');
+      d.session=st.active?'active':st.id?'yes':'no';
+      if((pinned?.pq||st.id)&&!pqPeer){record('EMPTY_PQ');toast('Не удалось получить код','err');return;}
     }
-    const changed=!!pinned&&(pub!==pinned.pub||!!(pqPeer&&(pinned.pq||previousPQ)&&(pinned.pq||previousPQ)!==pqPeer));
+    const changed=!!((pinned&&pub!==pinned.pub)||(pqPeer&&(pinned?.pq||previousPQ)&&(pinned?.pq||previousPQ)!==pqPeer));
+    d.step='observe';
     if(live&&pinned)await kcObservePin(pid,pinned,live);
     const checked=await kcPin(pid);
-    if(checked?.pub!==pinned?.pub)throw Error('key changed during display');
+    if(checked?.pub!==pinned?.pub){
+      record('UPDATED');toast('Данные чата обновились. Откройте код ещё раз.','warn');return;
+    }
     const verified=!changed&&pinned?.verified===identity.publicKey&&(!pqPeer||pinned?.pq===pqPeer);
+    d.step='code';
     const code=pqPeer?await _safetyCode(identity.publicKey+'.'+pqLocal,pub+'.'+pqPeer):await _safetyCode(identity.publicKey,pub);
     const grid=code.map(x=>`<span>${x}</span>`).join('');
+    d.step='display';
+    if(readOnly){
+      record(d.activeOnly?'MEMORY':'DIFFERENT');
+      await _secPrompt({title:'Код безопасности',
+        text:'Это код текущих устройств. Сохранённый ключ чата с ними не совпадает. Подтверждение недоступно.',
+        extra:`<div class="safety-grid changed">${grid}</div><div class="sec-dlg-text">Ключ чата и история сохранены. Если вы меняли устройство или задавали пароль чата, сообщите об этом собеседнику.</div>`,
+        ok:'Закрыть'});
+      return;
+    }
     const tx=await kcDirect.load(pid,'tx');
     const info=pqPeer?(pqActive?'Сеанс K-Chat 8 активен.':'Оба устройства поддерживают K-Chat 8. Сеанс начнётся при отправке.')+(tx.c?.files?' Для файлов используются отдельные ключи.':''):checked?.paused?'Отправка приостановлена. Проверьте ключ при подключении.':
       tx.c?'Для новых личных сообщений ключ меняется при каждой отправке.'+(tx.c.files?' Для каждого файла создаётся отдельный ключ.':''):
@@ -17398,11 +17600,14 @@ async function openSafetyCode(pid){
     const strict=!!checked?.strict;
     const mode=verified&&live?('<button type="button" class="btn btn-ghost" data-alt>'+ (strict?'Отключить строгий режим':'Включить строгий режим')+'</button>'):'';
     const name=_memberProfile(pid).name||pid;
-    const text=changed?'Ключ изменился. Ниже новый код. До подтверждения сохранён прежний ключ.':(!live?'Нет ответа сервера. Показан сохранённый код.':verified?'Вы уже сверили этот код.':'Сравните все цифры.');
+    const text=changed?'Ключ изменился. Ниже новый код. До подтверждения сохранён прежний ключ.':binding==='matches'?'После сверки восстановится привязка чата к устройству собеседника.':(!live?'Нет ответа сервера. Показан сохранённый код.':verified?'Вы уже сверили этот код.':'Сравните все цифры.');
+    record(changed?(pinned&&pub!==pinned.pub?'CHANGED':'SESSION'):!live?'CACHED':
+      binding==='matches'?'MATCH':binding==='memory'?'RAM':binding==='empty'?'NEW':d.db==='no'?'LEGACY':'OK');
     const v=await _secPrompt({title:'Код безопасности',text:text+' Сверьте код с «'+name+'» лично или по другому доверенному каналу.',
       extra:`<div class="safety-grid${changed?' changed':''}">${grid}</div><div class="sec-dlg-text">${changed?'После смены ключа начнётся новый сеанс.':info}${strict?' Строгий режим включён.':''}</div>${mode}`,
       fields:[],ok:!live||verified?'Готово':changed?'Код совпадает, принять ключ':'Код совпадает',danger:changed});
     if(v?.alt&&live&&verified){
+      d.step='strict';
       const agreed=await _secPrompt({title:strict?'Отключить строгий режим?':'Строгий режим',
         text:strict?'Снова разрешить совместимый режим для отправки и звонков?':'Для исходящих сообщений и файлов нужен защищённый сеанс. Если оба устройства ещё не подключились, отправка подождёт. Для звонков обязательны отдельные ключи. Старые входящие сообщения останутся доступными. Включите режим отдельно на каждом устройстве.',
         ok:strict?'Отключить':'Включить',danger:strict});
@@ -17413,23 +17618,32 @@ async function openSafetyCode(pid){
       toast(strict?'Строгий режим отключён':'Строгий режим включён');return;
     }
     if(v&&live&&!verified){
+      d.step='confirm';
       const latest=await _requestPublicKey(pid);
-      if(latest?.publicKey!==pub){toast('Ключ не подтверждён. Откройте код безопасности снова.','warn');return;}
+      if(latest?.publicKey!==pub){record(latest?.publicKey?'UPDATED':wsUp?'NO_KEY':'OFFLINE');toast('Ключ не подтверждён. Откройте код безопасности снова.','warn');return;}
       const now=await kcPin(pid);
-      if(now?.pub!==pinned?.pub)throw Error('key changed during confirmation');
-      if(!pinned&&(keyCache[pid]||await loadPersistedKey(pid))){
-        toast('У чата свой пароль. Код устройства не подтверждает пароль.','warn');return;
+      if(now?.pub!==checked?.pub||now?.rev!==checked?.rev||(await _identityLoad())?.publicKey!==identity.publicKey||
+         (!checked&&await kcUnboundKeyState(pid,identity,deviceKey)!==binding)){
+        record('UPDATED');toast('Ключи изменились. Сверьте код ещё раз.','warn');return;
       }
       if(pqPeer){
+        d.step='directory';
         if((await pqRPC('lookup',{target:pid})).identity!==pqPeer)throw Error('key changed');
         const mod=await pqOpen(),st=await mod.status(pid);
+        if(st.id!==previousPQ)throw Error('peer changed during confirmation');
         if(st.id&&st.id!==pqPeer)await mod.reset(pid,true);
       }
-      await kcInstallPeer(pid,identity,pub,true,checked,pqPeer);
+      d.step='save';
+      if(binding==='matches'){
+        // Restore only the missing peer record. Never rewrite the chat key or history.
+        await kcWritePin(pid,checked,{pub,pq:pqPeer,ts:Date.now(),verified:identity.publicKey,strict:false});
+        kcHolds.delete(pid);
+      }else await kcInstallPeer(pid,identity,pub,true,checked,pqPeer);
       kcDirect.start(pid).catch(()=>{});kcResumeQueue(pid);updateSendBtn();_outboxDrainSoon();
+      record(binding==='matches'?'RESTORED':'CONFIRMED');
       toast('Код безопасности подтверждён');
     }
-  }catch(e){console.warn('safety code',e);toast('Не удалось получить код','err');}
+  }catch(e){record('ERROR',e);toast('Не удалось получить код','err');}
 }
 window.openSafetyCode=openSafetyCode;
 
