@@ -2820,3 +2820,9 @@ body.power-save .vc-track i{transition:none}
 .gActions button{white-space:nowrap}
 .gSwipe .mv-slide img{user-select:none;-webkit-user-drag:none}
 @media(max-width:355px){.gCaption .msg-input::placeholder{font-size:14px}}
+
+#restore820{z-index:2147483646;touch-action:none}
+#restore820 .vc-track{overflow:hidden}
+#restore820 .waiting i{animation:restoreWait820 1.25s ease-in-out infinite alternate;transition:none}
+@keyframes restoreWait820{from{transform:translateX(0)}to{transform:translateX(212%)}}
+@media(prefers-reduced-motion:reduce){#restore820 .waiting i{animation:none}}
