@@ -2715,9 +2715,13 @@ body.power-save .vc-track i{transition:none}
 .gHead .gClear{font-size:13px;color:var(--g);padding-inline:6px}
 .gHead .gApply{background:var(--g);color:var(--bg)}
 .gGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;overflow:auto;overscroll-behavior:contain;min-height:0;max-height:56vh;max-height:56dvh;align-content:start;margin:0 8px;scrollbar-width:none;overflow-anchor:none}
-.gEmpty{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 6px 12px}
-.gPick{border:1px solid var(--hairline);background:var(--surface);flex-direction:column;gap:12px;border-radius:18px;height:clamp(92px,20vh,146px)}
-.gPick svg,.gCamera svg{color:var(--g);width:29px;height:29px}
+.gEmpty{grid-column:1/-1;display:flex;flex-direction:column;align-items:stretch;margin:4px 6px 10px;border-radius:16px;background:var(--surface);border:1px solid var(--hairline)}
+.gEmpty .gPick,.gEmpty .gFolder,.gGrant{display:flex;align-items:center;justify-content:flex-start;gap:12px;color:var(--text);min-height:51px;border-radius:0;padding:0 16px;margin:0;font:inherit;font-size:15px}
+.gEmpty .gFolder{border-top:1px solid var(--hairline)}
+.gEmpty .gPick svg,.gEmpty .gFolder svg,.gCamera svg,.gGrant svg{color:var(--g);width:22px;height:22px}
+.gCamera svg{width:29px;height:29px}
+.gGrant{color:var(--g);justify-content:center;min-height:42px}
+.gRead{text-align:center;color:var(--muted);font-size:14px;padding:20px 10px}
 .gTile{position:relative;overflow:hidden;aspect-ratio:1/1;border-radius:8px;min-width:0;background:var(--surface);isolation:isolate}
 .gTile.chosen{background:var(--g)}
 .gPhoto{position:absolute;inset:0;width:100%;height:100%;border-radius:8px;background:var(--surface-2);overflow:hidden;transition:transform .16s ease}
