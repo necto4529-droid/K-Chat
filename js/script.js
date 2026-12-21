@@ -1869,27 +1869,27 @@ async function _publishIdentity(){
   if(!wsUp)return false;
   try{const identity=await _ensureIdentity();wsSend({type:'publish-public-key',publicKey:identity.publicKey,keyVersion:identity.keyVersion||1});wsAudit('identity_public_key_published',{keyVersion:identity.keyVersion||1});return true;}catch(e){wsAudit('identity_publish_failed',{error:String(e)});return false;}
 }
-function _requestPublicKey(pid,call=false){
+function _requestPublicKey(pid,call=false,receipt=null){
   pid=(pid||'').toLowerCase();
   if(!pid||!wsUp)return Promise.resolve(null);
   const existing=_publicKeyWaiters.get(pid);
   if(existing){
-    if(existing.call===call)return existing.promise;
-    return existing.promise.then(()=>_requestPublicKey(pid,call));
+    if(existing.call===call&&(!receipt||existing.receipt))return existing.promise;
+    return existing.promise.then(k=>k||_requestPublicKey(pid,call,receipt));
   }
   let resolve;
   const promise=new Promise(r=>{resolve=r;});
   const timer=setTimeout(()=>{if(_publicKeyWaiters.get(pid)?.resolve===resolve){_publicKeyWaiters.delete(pid);resolve(null);}},6000);
-  _publicKeyWaiters.set(pid,{resolve,timer,promise,call});
-  wsSend({type:'get-public-key',peerId:pid,...(call?{purpose:'call'}:{})});
+  _publicKeyWaiters.set(pid,{resolve,timer,promise,call,receipt});
+  wsSend({type:'get-public-key',peerId:pid,...(receipt?{receipt811:receipt}:{}),...(call?{purpose:'call',callId:typeof call==='string'?call:undefined}:{})});
   wsAudit('public_key_requested',{peerId:pid});
   return promise;
 }
-async function _getAutoChatKey(pid,call=false){
+async function _getAutoChatKey(pid,call=false,receipt=null){
   pid=(pid||'').toLowerCase();
   if(!pid||pid===MY_ID||!wsUp)return null;
   const identity=await _ensureIdentity();
-  const peer=await _requestPublicKey(pid,call);
+  const peer=await _requestPublicKey(pid,call,receipt);
   if(!peer?.publicKey)return null;
   const pinned=await kcPin(pid);
   if(pinned&&pinned.pub!==peer.publicKey){
@@ -2007,22 +2007,22 @@ function kcKeyNotice(p){
   kcWarnings.set(p,Date.now());
   toast('Ключ собеседника изменился. Сверьте код безопасности в профиле.','warn');
 }
-async function getKey(pid,call=false){
+async function getKey(pid,call=false,receipt=null){
   if(keyCache[pid])return keyCache[pid];
   if(kcKeyJobs.has(pid)){
     const pending=kcKeyJobs.get(pid);
-    if(!call||pending.call804)return pending;
+    if((!call||pending.call804===call)&&(!receipt||pending.receipt))return pending;
     const key=await pending;
     if(key)return key;
-    return getKey(pid,true);
+    return getKey(pid,call,receipt);
   }
   const job=(async()=>{
     const k=await loadPersistedKey(pid);
     if(k)return keyCache[pid]=k;
-    try{return await _getAutoChatKey(pid,call);}
+    try{return await _getAutoChatKey(pid,call,receipt);}
     catch(e){wsAudit('auto_chat_key_failed',{peerId:pid,error:String(e)});return null;}
   })();
-  job.call804=call;kcKeyJobs.set(pid,job);
+  job.receipt=receipt;job.call804=call;kcKeyJobs.set(pid,job);
   try{return await job;}finally{kcKeyJobs.delete(pid);}
 }
 async function kcWarmSession(pid){
@@ -2080,7 +2080,7 @@ async function pqGuard(p,id,receiving=false){
 async function pqOpen(){
   await _vaultReady;
   if(!pqModule){
-    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.5').then(m=>m.connect({
+    if(!pqStarting)pqStarting=import('./signal/protocol.js?v=8.0.11').then(m=>m.connect({
       me:MY_ID,database:openMessagesDB,master:_vaultDEK,rpc:pqRPC,guard:pqGuard
     })).finally(()=>{pqStarting=null;});
     pqModule=await pqStarting;
@@ -2358,7 +2358,17 @@ window.submitKeyModal=async function(){const pwd=$('keyModalPwd').value;if(pwd.l
   const key=await deriveKey(pwd,_kmPid,salt,legacy);
   if(!legacy)lsSet('k8.salt.'+_kmPid,salt);$('keyModalPwd').value='';keyCache[_kmPid]=key;localStorage.removeItem(`bc_pwd_${_kmPid}`);sessionStorage.removeItem(`bc_pwd_${_kmPid}`);if($('keyModalRemember').checked){await persistKey(_kmPid,key);}$('keyModalOverlay').classList.remove('open');if(_kmResolve){_kmResolve(key);_kmResolve=null;}updateSendBtn();_resolvePendingFileMeta(_kmPid).catch(()=>{});}catch(e){toast('Ошибка вычисления ключа','err');$('keySpinner').style.display='none';$('keyModalBtn').disabled=false;$('keyModalBtn').textContent='Продолжить';}};
 window.cancelKeyModal=function(){$('keyModalOverlay').classList.remove('open');if(_kmReject){_kmReject(new Error('cancelled'));_kmReject=null;}};
-async function ensureKey(pid){let key=await getKey(pid);if(key)return key;return promptKey(pid);}
+async function ensureKey(pid){
+  if(stop810(pid))throw Error('privacy');
+  const key=await getKey(pid);
+  if(stop810(pid))throw Error('privacy');
+  if(key)return key;
+  // A failed lookup in a new chat is never a request for a shared password.
+  const history=_chatsCache?.find(c=>c.peerId===pid);
+  if(lsGet('k8.salt.'+pid,null)||(!/^bc-[a-z0-9]{4}-[a-z0-9]{4}$/.test(pid)&&history?.lastMsg))return promptKey(pid);
+  toast(wsUp?'Не удалось начать чат. Проверьте ID или попробуйте позже.':'Для начала переписки нужно подключение','warn');
+  throw Error('key unavailable');
+}
 
 // ══════════════════════════════════════════════════════
 // ── АНИМИРОВАННЫЕ СТАТУСЫ (Telegram-style, heartbeat) ──
@@ -2736,10 +2746,10 @@ function _onMsgRejected(msgId, reason) {
   const item = _outboxLoad().find(x => x.msgId === msgId);
   wsAudit('msg_rejected',{msgId,reason:String(reason||'')});
   if (item) {
-    if(reason==='privacy'){unavailable804.add(item.peerId);kcTouch(asked804,item.peerId,Date.now(),64);contactBar804(activePid);}
     _outboxPatch(msgId,{blocked:reason||'rejected'});kcFail(item,reason);
 
-    toast('Сообщение не отправлено: ' + (reason==='privacy'?'получатель принимает сообщения только от контактов. Ему отправлен запрос в контакты':reason==='queue-full'?'очередь получателя заполнена, повторите позже':reason === 'bad-target' ? 'неверный ID' : reason), 'err');
+    if(reason==='privacy'){if(!['profile-update','live'].includes(item.type))paint810(item.peerId);return;}
+    toast('Сообщение не отправлено: ' + (reason==='queue-full'?'очередь получателя заполнена, повторите позже':reason === 'bad-target' ? 'неверный ID' : reason), 'err');
   }
 }
 
@@ -3051,8 +3061,8 @@ function ensureWS(){
     K.privacyRequest='';
     K.sentPeer=null;K.peerSocket=ws;
     const mutes=kcMutePacket();K.mutePacket=JSON.stringify(mutes);
-    const access802=kcAccessPacket();ws.lastAccess=JSON.stringify(access802);
-    ws.send(encodeMessage({type:'auth',id:MY_ID,secret:getDeviceSecret(),contactRequests804:true,access802,...kcPrivacyPacket(),mutes,
+    const access802=kcAccessPacket(true);ws.lastAccess=JSON.stringify(access802);
+    ws.send(encodeMessage({type:'auth',id:MY_ID,secret:getDeviceSecret(),access802,...kcPrivacyPacket(),mutes,
       background:document.hidden||!!K.nativePaused}));
     wsAudit('auth_sent');
     updateSendBtn();
@@ -3099,6 +3109,7 @@ function ensureWS(){
     clearTimeout(connTimeout);
     _wsLock = false;
     wsUp=false;
+    if(activePid)paint810(activePid);
     for(const cancel of [...pqWait.values()])cancel({error:'closed'});
     updateSendBtn();
 
@@ -3146,6 +3157,7 @@ function ensureWS(){
   ws.onerror=(err)=>{
     _wsLock = false;
     wsUp=false;
+    if(activePid)paint810(activePid);
     console.error('[WS] Error:', err);
     wsAudit('error',{error:String(err&&err.message||err||'WebSocket error')});
   };
@@ -4293,7 +4305,7 @@ async function handleFileAvailable(msg){
   const ct=loadContacts().find(c=>c.id===senderId);
   await getOrCreateChat(senderId,ct?.name,ct?.avatar);
 
-  const key=await getKey(senderId);
+  const key=await getKey(senderId,false,{fileId});
   const isEncrypted=rawName.startsWith(FILE_META_PREFIX);
   const meta=await decryptFileMeta(rawName,key);
   if(meta?.file751){
@@ -4814,9 +4826,6 @@ async function onWS(msg){
     case 'fcm-registered':K.fcmReady=ws;kcLater('fcm');return;
     case 'pq-result':pqWait.get(msg.ticket)?.(msg);return;
     case 'pq-low':pqWake();return;
-    case 'contact-inbox804':receive804(msg.items);return;
-    case 'contact-ack804':ack804(msg);return;
-    case 'contact-accepted804':accepted804(msg.peer);return;
     case 'access-result':
       if(!msg.ok){
         if(ws)ws.lastAccess=null;
@@ -4824,11 +4833,11 @@ async function onWS(msg){
         toast('Не удалось сохранить ограничения на сервере','warn');
       }return;
     case 'call-unavailable':
-      if(CALL?.id===msg.callId){unavailable804.add(CALL.peer);kcTouch(asked804,CALL.peer,Date.now(),64);contactBar804(activePid);toast('Звонок недоступен. Если собеседник принимает звонки только от контактов, ему отправлен запрос в контакты','warn');endCall(false);}return;
+      if(CALL?.id===msg.callId){if(msg.reason==='privacy')hint810(CALL.peer,'calls');else toast('Звонок сейчас недоступен');endCall(false);}return;
     case 'registered':
       if(ws){
-        ws.privacy805=!!msg.privacy805;ws.access802=!!msg.access802;ws.requests804=Array.isArray(msg.contactRequests804);
-        receive804(msg.contactRequests804);syncAccess();
+        ws.privacy805=!!msg.privacy805;ws.access802=!!msg.access802;
+        ws.limits810=!!msg.limits810;syncAccess();
       }
       if(ws)ws._kcWaiting=false;
       pqSocket=msg.pq8===true?ws:null;
@@ -4845,7 +4854,7 @@ async function onWS(msg){
       updateBar();
       // Приватность: подписываемся только на статусы своих контактов.
       _sendPresenceSubscriptions();
-      if(activePid) wsSend({type:'query-presence',target:activePid});
+      if(activePid)check810(activePid);
       if(IS_MEDIAN)kcRegisterDevice(ws);
 
       // ИСПРАВЛЕНИЕ КЛИЕНТСКОГО ДУБЛЯ:
@@ -4896,11 +4905,10 @@ async function onWS(msg){
       }
       break;
     case 'public-key':{
+      if(msg.flags805)receive805(msg);
       const peerId=(msg.peerId||'').toLowerCase();
       const waiter=_publicKeyWaiters.get(peerId);
       if(waiter){clearTimeout(waiter.timer);_publicKeyWaiters.delete(peerId);waiter.resolve(msg.publicKey?{publicKey:msg.publicKey,keyVersion:msg.keyVersion||1}:null);}
-      if(msg.publicKey)unavailable804.delete(peerId);
-      else if(peerId===activePid&&saved804(peerId))unavailable804.add(peerId);
       if(peerId===activePid)contactBar804(peerId);
       wsAudit('public_key_received',{peerId,keyVersion:msg.keyVersion||null,available:!!msg.publicKey});
       if(msg.publicKey)setTimeout(()=>_drainOutbox().catch(()=>{}),0);
@@ -4959,8 +4967,7 @@ async function onWS(msg){
         const item=_outboxLoad().find(x=>x.msgId===msg.fileId);
         if(item){_outboxPatch(msg.fileId,{blocked:'privacy'});kcFail(item,'privacy');}
       }
-      if(msg.reason==='privacy'){const it=_outboxLoad().find(x=>x.msgId===msg.fileId);if(it){unavailable804.add(it.peerId);kcTouch(asked804,it.peerId,Date.now(),64);contactBar804(activePid);}}
-      if(['privacy','quota'].includes(msg.reason))toast(msg.reason==='quota'?'Лимит хранения файлов исчерпан':'Получатель принимает файлы только от контактов. Ему отправлен запрос в контакты','warn');
+      if(msg.reason==='quota')toast('Лимит хранения файлов исчерпан','warn');
       const w=storeAckWaiters.get('hdr_'+msg.fileId);
       if(w)w.resolve(null);
       wsAudit('file_header_rejected',{fileId:msg.fileId,reason:msg.reason||'unknown'});
@@ -5090,8 +5097,9 @@ async function onWS(msg){
         break;
       }
       // Немедленно пробуем drain pending для этого отправителя (если есть ключ)
-      getKey(from).then(k=>{if(k)drainPending(from,k).catch(()=>{});}).catch(()=>{});
-      let key=await getKey(from);
+      let key=await getKey(from,false,eventId?{eventId}:null);
+      if(restrictContact(from)){_ackEventNow(eventId);break;}
+      if(key)drainPending(from,key).catch(()=>{});
       if(!key){const pending=lsGet(`bc_pending_${from}`,[]);if(!pending.some(p=>p.msgId===msg.msgId))pending.push({msgId:msg.msgId,payload:msg.payload,ts:Date.now()});lsSet(`bc_pending_${from}`,pending);const ct=loadContacts().find(c=>c.id===from);await getOrCreateChat(from,ct?.name,ct?.avatar);const chat=(await loadChats()).find(c=>c.peerId===from);await withChatLock(from, async () => {
         const _chats = await loadChats();
         const _chat = _chats.find(c => c.peerId === from);
@@ -5718,7 +5726,7 @@ function kcPresenceTimer(){
 kcPresenceTimer();document.addEventListener('visibilitychange',kcPresenceTimer);
 function updateSendBtn(){
   if(!activePid){$('sendBtn').disabled=true;return;}
-  if(isContactBlocked(activePid)||lsGet(`bc_blocked_by_${activePid}`,false)){$('sendBtn').disabled=true;updateBar();return;}
+  if(isContactBlocked(activePid)||lsGet(`bc_blocked_by_${activePid}`,false)||denied810(activePid,'inbox')||K.check810===activePid){$('sendBtn').disabled=true;updateBar();return;}
   // Улучшение для 2G/3G: Кнопка отправки ВСЕГДА активна, если есть текст.
   // Если интернета нет (!wsUp), сообщение уйдет в Outbox автоматически.
   $('sendBtn').disabled=false;
@@ -6118,13 +6126,13 @@ function kcPrivacySend(){
 }
 function kcPrivacyLabel(){paint805();}
 const groups805={
- id:['ID','user-round','Кто видит мой ID в профиле','Скрывает ID в профиле, списке контактов и заголовке чата. ID остаётся адресом аккаунта и передаётся в запросах в контакты.'],
+ id:['ID','user-round','Кто видит мой ID в профиле','Скрывает ID в профиле, списке контактов и заголовке чата. ID остаётся адресом аккаунта.'],
  seen:['Время захода','clock','Кто видит время моего захода','Остальные видят «Был(а) недавно» и видят вас в сети только пока у вас открыт личный чат с ними.'],
  avatar:['Аватар профиля','image','Кто видит мой аватар','Вместо фотографии остальные увидят стандартный значок.'],
  forward:['Пересылка сообщений','send-horizontal','Кто может пересылать мои сообщения','Для остальных в K-Chat исчезнет кнопка «Переслать». Это не запрещает копировать текст или делать снимки экрана.'],
  calls:['Звонки','phone','Кто может мне звонить','Ограничение действует отдельно от личных сообщений.'],
  voice:['Голосовые сообщения','mic','Кто может присылать мне голосовые','Действует в личных чатах. Собеседнику также должно быть разрешено отправлять сообщения.'],
- inbox:['Сообщения','message-circle','Кто может мне писать','Это правило относится к личным сообщениям и файлам. Запросы в контакты настраиваются отдельно.'],
+ inbox:['Сообщения','message-circle','Кто может мне писать','В режиме «Контакты» вам могут писать только люди, которых вы добавили в контакты. Если вы напишете первым, собеседник сможет ответить только после того, как вы его добавите.'],
  about:['О себе','pencil','Кто видит моё описание','Остальные не увидят описание в вашем профиле.'],
  music:['Музыка в профиле','play','Кто видит мою музыку','Остальные не увидят список треков и не смогут загружать их из вашего профиля.']
 };
@@ -6145,7 +6153,9 @@ function rules805(){
 }
 function allow805(k,id,rule=rules805()[k]){
   if(id===MY_ID)return true;
-  return !rule.no.includes(id)&&(rule.yes.includes(id)||rule.mode==='all'||(rule.mode==='contacts'&&saved804(id)));
+  if(rule.no.includes(id))return false;
+  if(k==='inbox'&&rule.mode==='contacts')return saved804(id);
+  return rule.yes.includes(id)||rule.mode==='all'||(rule.mode==='contacts'&&saved804(id));
 }
 function summary805(r){
   const n=[r.no.length?'-'+r.no.length:'',r.yes.length?'+'+r.yes.length:''].filter(Boolean);
@@ -6162,7 +6172,7 @@ function paint805(){
       row=kcOption(card,icon,name,'',()=>editor805(k),kcEl('span','value805'));
       row.dataset.rule=k;
     }
-    row.querySelector('.value805').textContent=summary805(rules[k]);
+    row.querySelector('.value805').textContent=summary805(k==='inbox'&&rules[k].mode==='contacts'?{...rules[k],yes:[]}:rules[k]);
   }
 }
 function save805(k,r){
@@ -6204,22 +6214,20 @@ function editor805(k){
     p.append(kcEl('div','sec-foot',note));
     const exceptions=kcSection(p,'Исключения');
     const view=['id','seen','avatar','about','music'].includes(k);
+    const contactsOnly=k==='inbox'&&r.mode==='contacts';
     for(const f of ['no','yes']){
+      if(contactsOnly&&f==='yes')continue;
       if(!r[f].length&&((r.mode==='none'&&f==='no')||(r.mode==='all'&&f==='yes')))continue;
       const text=f==='yes'?(view?'Всегда показывать':'Всегда разрешать'):(view?'Всегда скрывать':'Никогда не разрешать');
       kcOption(exceptions,f==='yes'?'user-round':'eye-off',text,r[f].length?'Выбрано · '+r[f].length:'Нет исключений',()=>picker805(k,f,text)).dataset.exception=f;
     }
-    p.append(kcEl('div','sec-foot','Исключения важнее общего правила. Если выбрать человека в другом списке, он переместится туда.'));
+    p.append(kcEl('div','sec-foot',contactsOnly?'Здесь можно запретить сообщения отдельным контактам.':'Исключения важнее общего правила. Если выбрать человека в другом списке, он переместится туда.'));
   });
 }
 function kcPrivacyInit(){
   for(const b of document.querySelectorAll('[data-access-back]'))b.onclick=()=>window.settingsBack();
   for(const b of document.querySelectorAll('[data-access-close]'))b.onclick=()=>window.closeSettingsModal();
   paint805();
-  const access=$('accessCard802');
-  if(access&&!access.childElementCount)kcSwitch(access,'requests804','user-round','Запросы в контакты','При отключении входящие запросы удалятся.',on=>{
-    if(!on)receive804([]);syncAccess();
-  });
   blockedRow804();
 }
 function flags805(id){return id===MY_ID?{}:lsGet('k7.scope805.'+id,{});}
@@ -6239,6 +6247,7 @@ function paintPeer805(id){
   const m=$('userProfileModal');
   if(m?.dataset.peer!==id||id===MY_ID)return;
   const r=flags805(id),p=_memberProfile(id);
+  limitControl810(m.querySelector('[data-act=call]'),!canContact804(id)||r.calls===false,'Позвонить');
   for(const b of m.querySelectorAll('[data-act=copy]'))b.hidden=r.id===false;
   m.querySelector('.up-actions')?.classList.toggle('short805',r.id===false);
   const name=m.querySelector('.up-name'),av=m.querySelector('.up-av'),about=m.querySelector('.up-field:not(.up-live) .up-about');
@@ -6249,12 +6258,86 @@ function paintPeer805(id){
     about.classList.toggle('empty',!p.about);about.textContent=p.about||'Не указано';
   }
 }
+// Use the same per-viewer decision for chat, profile and send actions.
+const notice810={
+  inbox:'Пользователь ограничил круг лиц, которые могут ему писать.',
+  calls:'Пользователь ограничил круг лиц, которые могут ему звонить.',
+  voice:'Пользователь ограничил круг лиц, которые могут отправлять ему голосовые сообщения.'
+};
+function denied810(id,kind){
+  if(!personal804(id))return false;
+  const r=flags805(id);
+  return r[kind]===false||(kind==='voice'&&r.inbox===false);
+}
+function hint810(id,kind){
+  const key=id+'/'+kind;
+  if(K.hint810===key&&Date.now()-K.hintAt810<4800)return;
+  K.hint810=key;K.hintAt810=Date.now();toast(notice810[kind],'limit-hint810');
+}
+function stop810(id,kind='inbox'){
+  if(!denied810(id,kind))return false;
+  if(kind==='voice'&&denied810(id,'inbox'))kind='inbox';
+  if(kind!=='inbox'||id!==activePid||currentScreen!=='scr-chat')hint810(id,kind);
+  return true;
+}
+function limitControl810(el,off,label){
+  if(!el)return;
+  el.classList.toggle('limited810',off);
+  el.setAttribute('aria-disabled',String(off));
+  el.setAttribute('aria-label',label+(off?' · ограничено настройками собеседника':''));
+}
+function paint810(id){
+  if(!id||activePid!==id)return;
+  const privateChat=personal804(id),r=privateChat?flags805(id):{};
+  const locked=privateChat&&!canContact804(id);
+  const pending=wsUp&&!locked&&K.check810===id&&typeof r.inbox!=='boolean';
+  const hide=!locked&&(pending||r.inbox===false);
+  const screen=$('scr-chat'),bar=$('inboxLimit810');
+  screen.classList.toggle('limited810',hide);
+  bar.hidden=!hide;
+  if(hide){
+    if(!$('limitIcon810').firstChild)$('limitIcon810').innerHTML=kcIcon('lock-keyhole');
+    const label=pending?'Проверяем доступ…':notice810.inbox;
+    if($('limitLabel810').textContent!==label)$('limitLabel810').textContent=label;
+    if(document.activeElement===$('messageInput'))$('messageInput').blur();
+    if($('attachSheet')?.classList.contains('open'))closeAttachSheet();
+    if($('stickerPanel')?.classList.contains('open'))closeStickerPanel();
+    clearTimeout(window._tyd);
+    $('sendBtn').disabled=true;
+  }
+  limitControl810($('callBtn'),locked||r.calls===false,'Позвонить');
+  limitControl810($('micBtn'),_micMode==='voice'&&r.voice===false,_micMode==='voice'?'Голосовое сообщение':'Видеокружок');
+  if(id===K.recordPid&&isRecording&&(r.voice===false||r.inbox===false))stopRecordingForPreview();
+  if(id===K.videoPid&&_vnRecording&&r.inbox===false)cancelVideoNote();
+}
+function check810(id){
+  clearTimeout(K.checkTimer810);K.check810='';
+  if(personal804(id)&&wsUp){
+    if(ws?.limits810&&typeof flags805(id).inbox!=='boolean'){
+      K.check810=id;
+      K.checkTimer810=setTimeout(()=>{K.check810='';if(id===activePid){paint810(id);updateSendBtn();}},1800);
+    }
+    wsSend({type:'query-presence',target:id});
+  }
+  paint810(id);
+}
 function receive805(packet){
   const id=packet.target||packet.peerId,flags=packet.flags805;
   if(!personal804(id)||!flags)return;
   const old=flags805(id);
-  if(JSON.stringify(old)===JSON.stringify(flags))return;
+  const waiting=K.check810===id;
+  if(waiting){clearTimeout(K.checkTimer810);K.check810='';}
+  if(JSON.stringify(old)===JSON.stringify(flags)){
+    if(waiting&&activePid===id){paint810(id);updateSendBtn();}
+    return;
+  }
   lsSet('k7.scope805.'+id,flags);
+  if(activePid===id){
+    if($('toast').classList.contains('limit-hint810')&&
+       ['voice','calls','inbox'].some(k=>old[k]===false&&flags[k]===true&&K.hint810===id+'/'+k))$('toast').classList.remove('show');
+    paint810(id);updateSendBtn();
+    if(old.inbox===false&&flags.inbox===true&&wsUp&&!keyCache[id])warmKey(id);
+  }
   if((flags.id===false)!==(old.id===false)){
     if(activePid===id)$('peerName').textContent=display805(id,_chatsCache?.find(c=>c.peerId===id)?.peerName);
     renderContacts();renderChatList().catch(()=>{});
@@ -6298,9 +6381,10 @@ function picker805(k,f,title){
       const prev=people.get(id);
       people.set(id,{peerId:id,peerName:prev?.peerName||name||id,avatar:prev?.avatar||avatar});
     }
+    const contactsOnly=k==='inbox'&&rules805().inbox.mode==='contacts';
     for(const c of loadContacts())add(c.id,c.name,c.avatar);
-    for(const c of chats)if(!c.isGroup)add(c.peerId,c.peerName,c.avatar);
-    for(const g of _groupsCache||[])for(const id of g.groupMembers||[]){
+    if(!contactsOnly)for(const c of chats)if(!c.isGroup)add(c.peerId,c.peerName,c.avatar);
+    if(!contactsOnly)for(const g of _groupsCache||[])for(const id of g.groupMembers||[]){
       if(!people.has(id)&&id!==MY_ID){const profile=_memberProfile(id);add(id,profile.name,profile.avatar);}
     }
     for(const id of ids)if(!people.has(id))add(id);
@@ -7157,7 +7241,6 @@ function clean803(x,secure){
         out.rules805[k]={mode:r.mode,yes:r.yes,no:r.no};
       }
     }
-    out.requests=x.requests!==false;
     out.blocked=[...new Set(x.blocked)];out.inbox=!!x.inbox;out.calls=!!x.calls;
   }
   return out;
@@ -7209,7 +7292,6 @@ async function merge803(x,restore){
   }
   if(restore){
     if(x.rules805)lsSet('k7.privacy805.'+x.myId,x.rules805);
-    lsSet('k7.opt.requests804',x.requests!==false);
     lsSet('bc_blocked_contacts',x.blocked);
     lsSet('k7.opt.contactsInbox',x.inbox);lsSet('k7.opt.contactsCalls',x.calls);
     for(const g of x.groups)if(!await _groupByPid(g.id)){
@@ -7495,7 +7577,7 @@ async function renderChatList(){
     // Оба не закреплены — по времени последнего сообщения
     return (b.lastMsgTime||0)-(a.lastMsgTime||0);
   });
-  kcArchiveSummary(chats,q);requestRow804();
+  kcArchiveSummary(chats,q);
   if(K.inArchive)chats=chats.filter(c=>c.archived&&c.peerId!==MY_ID);
   else if(!q||K.folder)chats=chats.filter(c=>!c.archived||c.peerId===MY_ID);
   if(q)chats=chats.filter(c=>(c.peerName||'').toLowerCase().includes(q)||(c.peerId||'').toLowerCase().includes(q)||(c.lastMsg||'').toLowerCase().includes(q));
@@ -7570,7 +7652,6 @@ function kcMoveWindow(){
 $('homeBody').addEventListener('scroll',kcMoveWindow,{passive:true});
 window.addEventListener('resize',kcMoveWindow);
 function renderContacts(){
-  requestRow804();
   const q=($('contactsSearch')?.value||'').toLowerCase();
   let contacts=loadContacts();
   if(q)contacts=contacts.filter(c=>String(c.name||'').toLowerCase().includes(q)||c.id.toLowerCase().includes(q));
@@ -7609,10 +7690,8 @@ window.delContact=(i,e)=>{
     onYes:()=>{
       const list=loadContacts();
       const idx=list.findIndex(v=>v.id===c.id);if(idx<0)return;
-      decide804(c.id,false);
       list.splice(idx,1);
       saveContacts(list);
-      unavailable804.delete(c.id);refresh804();
       if(['avatar','about'].some(k=>rules805()[k].mode==='contacts'))revise805();
       _resetProfileSyncState(c.id);
       renderContacts();
@@ -7621,64 +7700,42 @@ window.delContact=(i,e)=>{
     }
   });
 };
-window.startChatWithContact=async id=>{const ct=loadContacts().find(c=>c.id===id);await getOrCreateChat(id,ct?.name,ct?.avatar);await renderChatList();goHome();setTimeout(()=>openChatById(id),120);};
+window.startChatWithContact=async id=>{id=contactId810(id);const ct=loadContacts().find(c=>c.id===id);await getOrCreateChat(id,ct?.name,ct?.avatar);await renderChatList();goHome();await new Promise(ok=>setTimeout(ok,120));if(currentScreen==='scr-home')await openChatById(id);};
 
 function initAvt(){}
 let _openChatAfterSave=false;
-window.openAddContact=()=>{requestSwitch804();$('newContactId').value='';$('addContactModal').classList.add('open');setTimeout(()=>$('newContactId').focus(),300);};
+// Normalize pasted profile IDs in the field and at every entry to contact creation.
+function contactId810(raw){
+  return String(raw??'').replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,'')
+    .trim().replace(/^(?:[@＠]\s*)+/,'').toLowerCase();
+}
+const contactInput810=$('newContactId');
+contactInput810.addEventListener('input',e=>{
+  if(e.isComposing)return;
+  const field=e.currentTarget,raw=field.value,id=contactId810(raw);
+  if(raw===id)return;
+  const pos=contactId810(raw.slice(0,field.selectionStart)).length;
+  field.value=id;field.setSelectionRange(pos,pos);
+});
+window.openAddContact=()=>{$('newContactId').value='';$('addContactModal').classList.add('open');setTimeout(()=>$('newContactId').focus(),300);};
 window.closeAddContact=()=>{$('addContactModal').classList.remove('open');_openChatAfterSave=false;};
 window.closeAddContactOverlay=e=>{if(e.target===$('addContactModal'))closeAddContact();};
-// Contacts are local and directional. An invitation never carries a chat message.
-const pending804=new Map(),unavailable804=new Set(),asked804=new Map();
-const recentlyAsked804=id=>Date.now()-(asked804.get(id)||0)<3600000;
-let received804=[];
+// A contact belongs only to the person who saved it.
 const personal804=id=>typeof id==='string'&&id!==MY_ID&&/^[a-z0-9][a-z0-9-]{2,39}$/.test(id);
 const saved804=id=>loadContacts().some(c=>c.id===id);
 const canContact804=id=>personal804(id)&&!isContactBlocked(id)&&!lsGet('bc_blocked_by_'+id,false);
-const supports804=()=>!!(wsUp&&ws?.requests804);
-function requests804(){
-  if(!received804.length||!opt('requests804'))return [];
-  const saved=new Set(loadContacts().map(c=>c.id));
-  return received804.filter(x=>x.expires>Date.now()&&!saved.has(x.sender)&&canContact804(x.sender));
-}
-function receive804(items){
-  received804=Array.isArray(items)?items.slice(0,30).filter(x=>personal804(x?.sender)&&Number.isSafeInteger(x.expires)):[];
-  refresh804();
-  if($('kPanel')?.dataset.requests804==='list')requestList804();
-  if($('kPanel')?.dataset.requests804==='detail'&&!requests804().some(x=>x.sender===$('kPanel').dataset.peer))kcDismiss();
-  const until=received804.reduce((min,x)=>x.expires>Date.now()?Math.min(min,x.expires):min,Infinity);
-  kcLater('contact-expiry804',Number.isFinite(until)?Math.min(604800000,until-Date.now()+100):0,
-    Number.isFinite(until)?()=>receive804(received804):undefined);
-}
-function requestRow804(){
-  const home=$('contactHome804'),contacts=$('contactBook804');
-  if(!home||!contacts)return;
-  const n=requests804().length;
-  for(const el of [home,contacts]){
-    el.hidden=!n||(el===home?(K.inArchive||!!K.folder||currentTab==='groups'||!!$('homeSearch').value.trim()):!!$('contactsSearch').value.trim());
-    if(el.hidden)continue;
-    if(!el.firstChild){
-      el.append(kcRowIcon('user-round','chat-avatar'));
-      const info=kcEl('div','chat-info'),line=kcEl('div','chat-name-row');
-      line.append(kcEl('span','chat-name','Запросы в контакты'));
-      info.append(line,kcEl('div','chat-last-msg','Посмотреть запросы'));
-      el.append(info,kcEl('span','chat-badge'));
-      kcBind(el,requestList804);
-    }
-    el.querySelector('.chat-badge').textContent=String(n);
-  }
-}
 function refresh804(){
-  requestRow804();contactBar804(activePid);
+  contactBar804(activePid);
   const modal=$('userProfileModal');
   if(modal?.classList.contains('open'))profileContact804(modal,modal.dataset.peer);
 }
 function blockedRow804(){
   const card=$('accessCard802');if(!card)return;
   const n=lsGet('bc_blocked_contacts',[]).filter(personal804).length;
+  card.hidden=!n;
   let row=$('blocked804');
   if(!n){
-    if(row){row.previousElementSibling?.remove();row.remove();}
+    row?.remove();
     return;
   }
   if(!row){
@@ -7705,62 +7762,6 @@ function blockedList804(){
       });
     }
   });
-}
-function requestList804(){
-  const items=requests804();
-  if(!items.length){kcDismiss();return;}
-  const body=kcLayer('Запросы в контакты');
-  $('kPanel').dataset.requests804='list';
-  for(const {sender} of items)kcAction(body,'user-round','@'+sender,()=>reviewRequest804(sender));
-}
-function reviewRequest804(id){
-  if(!requests804().some(x=>x.sender===id))return requestList804();
-  const body=kcLayer('Запрос в контакты');
-  $('kPanel').dataset.requests804='detail';$('kPanel').dataset.peer=id;
-  body.append(kcEl('div','sec-dlg-text','@'+id+' просит добавить его в контакты. Сверьте ID перед добавлением.'));
-  const decide=async action=>{
-    if(!supports804())return toast('Дождитесь подключения к серверу','warn');
-    if(!requests804().some(x=>x.sender===id))return requestList804();
-    if(action==='add'){
-      kcDismiss();return add804(id);
-    }
-    if(action==='block'){
-      if(!await _secPrompt({title:'Заблокировать пользователя?',text:'Вы перестанете получать сообщения, звонки и запросы от @'+id+'.',ok:'Заблокировать',danger:true}))return;
-      if(!requests804().some(x=>x.sender===id))return requestList804();
-      setContactBlocked(id,true);
-      if(activePid===id)updateBlockUI(id);
-      renderChatList();
-    }
-    decide804(id,false);kcDismiss();
-    toast(action==='block'?'Пользователь заблокирован':'Запрос отклонён');
-  };
-  kcAction(body,'user-round','Добавить в контакты',()=>decide('add'));
-  kcAction(body,'x','Отклонить',()=>decide('decline'));
-  kcAction(body,'alert-triangle','Заблокировать',()=>decide('block')).classList.add('danger');
-}
-function decide804(peer,accept){
-  if(!received804.some(x=>x.sender===peer))return;
-  received804=received804.filter(x=>x.sender!==peer);
-  if(supports804())wsSend({type:'contact-decide804',peer,accept});
-  refresh804();
-}
-function ack804(msg){
-  const id=pending804.get(msg.requestId);if(!id)return;
-  pending804.delete(msg.requestId);
-  if(!msg.ok)return toast('Не удалось отправить запрос. Попробуйте позже.','warn');
-  kcLater('ask804:'+msg.requestId);
-  kcTouch(asked804,id,Date.now(),64);unavailable804.delete(id);refresh804();
-  toast('Сервер принял запрос');
-}
-function accepted804(id){
-  if(!canContact804(id)||!saved804(id))return;
-  asked804.delete(id);unavailable804.delete(id);refresh804();
-  // Wake only scheduled retries. A failed or cancelled message needs an explicit retry.
-  const list=_outboxLoad();
-  let changed=false;
-  for(const x of list)if(x.peerId===id&&!x.blocked&&!x.awaitTrust){x.nextTry=0;changed=true;}
-  if(changed){_outboxSave(list);_outboxDrainSoon();}
-  if(activePid===id&&currentScreen==='scr-chat')toast('Собеседник добавил вас в контакты');
 }
 function contactBar804(id){
   const box=$('contactBar804');if(!box)return;
@@ -7792,26 +7793,21 @@ function profileContact804(m,id){
   if(card.hidden)return;
   kcOption(card,'user-round','Добавить в контакты','',async()=>{await add804(id);});
 }
-function requestSwitch804(){
-  // Переключатель убран: запрос в контакты уходит автоматически, когда собеседник
-  // принимает сообщения/звонки только от контактов, а вас в контактах у него нет.
-  const panel=$('askOnAdd804');if(panel){panel.textContent='';panel.hidden=true;}
-}
 async function add804(id,open=false){
+  id=contactId810(id);
   if(!personal804(id))return toast(id===MY_ID?'Нельзя добавить себя':'Проверьте ID собеседника','err');
   if(!canContact804(id))return toast('Контакт недоступен','warn');
   const contacts=loadContacts();
   if(contacts.some(c=>c.id===id))return toast('Контакт уже добавлен','warn');
   if(contacts.length>=4096)return toast('Достигнут лимит контактов','warn');
-  const incoming=received804.some(x=>x.sender===id);
   _resetProfileSyncState(id);
   const profile=_memberProfile(id);
   contacts.push({id,name:profile.name===id?'':profile.name||'',nameSource:'profile',added:Date.now(),avatar:profile.avatar==='👤'?null:profile.avatar,avatarSource:'profile'});
-  saveContacts(contacts);decide804(id,true);
+  saveContacts(contacts);
   if(['avatar','about'].some(k=>rules805()[k].mode==='contacts'))revise805();
   if($('addContactModal').classList.contains('open'))closeAddContact();
   refresh804();renderContacts();_sendPresenceSubscriptions();
-  toast('Контакт добавлен');
+  if(!open)toast('Контакт добавлен');
   const pending=lsGet(_remoteProfileKey(id),null);
   if(pending)await applyRemoteProfile(id,pending,false);
   _queueProfileSync(id);
@@ -7823,9 +7819,10 @@ async function add804(id,open=false){
   }
 }
 window.saveContact=async()=>{
-  const id=$('newContactId').value.trim().toLowerCase().replace(/^@/,'');
+  const id=contactId810($('newContactId').value);
+  $('newContactId').value=id;
   if(!id)return toast('Введите ID','err');
-  try{await add804(id,_openChatAfterSave,false);}
+  try{await add804(id,_openChatAfterSave);}
   catch{storageWarning();}
 };
 
@@ -8293,17 +8290,18 @@ async function startCall(){
   const peer=activePid;if(CALL||!peer||peer===MY_ID||String(peer).startsWith('group:'))return;
   if(!wsUp){toast('Нет связи с сервером','err');return;}
   if(isContactBlocked(peer)){toast('Контакт заблокирован','warn');return;}
+  if(stop810(peer,'calls'))return;
   if(window._callAsking)return;
   window._callAsking=true;
   let okCall=null;
   try{okCall=await _secPrompt({title:'Позвонить?',text:`Голосовой звонок: ${($('peerName')?.textContent||peer).trim()}`,ok:'Позвонить'});}
   finally{window._callAsking=false;}
-  if(!okCall||CALL||activePid!==peer)return;
+  if(!okCall||CALL||activePid!==peer||stop810(peer,'calls'))return;
   if(!wsUp){toast('Нет связи с сервером','err');return;}
-  if(!(await getKey(peer,true))){toast('Не удалось получить ключ звонка','warn');return;}
+  if(!(await getKey(peer,true))){if(!stop810(peer,'calls'))toast('Не удалось получить ключ звонка','warn');return;}
   if(!await kcActionAllowed(peer,'call'))return;
   const strictCall=!!(await kcPin(peer))?.strict;
-  if(CALL||activePid!==peer||!wsUp||isContactBlocked(peer))return;
+  if(CALL||activePid!==peer||!wsUp||isContactBlocked(peer)||stop810(peer,'calls'))return;
   let actx;
   try{actx=new AudioContext({latencyHint:'interactive'});}
   catch(_){toast('Звук недоступен на этом устройстве','err');return;}
@@ -8376,10 +8374,15 @@ function endCall(notify){
 let _callChain=Promise.resolve();
 function onCallSignal(m){_callChain=_callChain.then(()=>_onCall(m)).catch(e=>console.warn('call signal',e));}
 async function _onCall(m){
-  const peer=m.from;if(restrictContact(peer,true))return;let key=await getKey(peer,true);
+  const peer=m.from;
+  // An answer to our existing call is not a new incoming call.
+  const response=()=>m.kind!=='offer'&&CALL&&CALL.id===m.callId&&CALL.peer===peer;
+  const forbidden=()=>isContactBlocked(peer)||(!response()&&restrictContact(peer,true));
+  if(forbidden())return;
+  let key=await getKey(peer,m.callId);
   // приложение только что открыто по уведомлению: ключ может ещё загружаться
-  for(let i=0;!key&&i<10;i++){await new Promise(ok=>setTimeout(ok,500));key=await getKey(peer,true);}
-  if(!key||restrictContact(peer,true))return;
+  for(let i=0;!key&&i<10;i++){await new Promise(ok=>setTimeout(ok,500));key=await getKey(peer,m.callId);}
+  if(!key||forbidden())return;
   // Собеседник не получил наше «завершить» и всё ещё на линии — повторяем.
   if(_callDone.has(m.callId)){
     const old=kcEndedCalls.get(m.callId);
@@ -8457,7 +8460,7 @@ function _imaDecode(b){
   return out;
 }
 // Обработка звука идёт в отдельном аудиопотоке, поэтому интерфейс её не прерывает.
-const _WORKLET='js/call-worklet.js?v=8.0.5';
+const _WORKLET='js/call-worklet.js?v=8.0.11';
 // Обновляем состояние отправки по длительности очереди, независимо от частоты кадров.
 // Снижение битрейта относится только к исходящему потоку, пропуски входящего его не меняют.
 function kcCallPressure(c,bytes,now){
@@ -8999,6 +9002,7 @@ async function openForward(msgId){
 }
 async function _forwardTo(src,target,m){
   if(!canForward805(src,m))return toast('Автор запретил пересылку','warn');
+  if(stop810(target,m.voice?'voice':'inbox'))return;
   const bin=async(x)=>x?.data?.startsWith('data:')?new Blob([base64ToArrayBuffer(x.data.split(',')[1])],{type:x.type||''}):x?.blobId?await _blobFromId(x.blobId):null;
   const part=m.voice||m.media||m.file,blob=part?await bin(part):null;
   if(part&&!blob){toast('Сначала скачайте файл','warn');throw new Error('not-downloaded');}
@@ -9032,7 +9036,7 @@ window.openChatById=async function(pid){
   _sendActiveChatState();
   const token=++_openingToken;
   closeFab();resetMsgSearch();exitSelectionMode();clearMediaPreview();
-  activePid=pid;stopPeerActivity();_sendPresenceSubscriptions();contactBar804(pid);
+  activePid=pid;stopPeerActivity();_sendPresenceSubscriptions();contactBar804(pid);check810(pid);
   cancelEdit();cancelReply();kcRestoreDraft(pid);kcWallpaper(pid);
   const chat=(await loadChats()).find(c=>c.peerId===pid)||{};
   if(token!==_openingToken)return;
@@ -9081,11 +9085,11 @@ window.openChatById=async function(pid){
   initAutoDelBtn(pid);
   ensureWS();
   if(chat.isGroup||String(pid).startsWith('group:')) _groupFlushPending(chat.groupId).catch(()=>{});
-  else warmKey(pid);
+  else if(!denied810(pid,'inbox'))warmKey(pid);
 
   // Второстепенное — после завершения перехода.
   updateSendBtn();
-  if(wsUp){updateSendBtn();if(!chat.isGroup&&!String(pid).startsWith('group:'))wsSend({type:'query-presence',target:pid});}
+  paint810(pid);
   _flushPendingAcks(pid);
   setTimeout(()=>{
     if(activePid!==pid)return;
@@ -9797,6 +9801,7 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null,forcePid=null,qu
   _isScrollingUp=false;
   const targetPid=forcePid||activePid;
   if(!targetPid||isContactBlocked(targetPid)||lsGet('bc_blocked_by_'+targetPid,false))return null;
+  if(stop810(targetPid))return null;
   if(targetPid.startsWith('group:'))return _sendGroupMessage(text,fileInfo,null,targetPid,quote,fixedId);
   if(targetPid===MY_ID){
 
@@ -9946,6 +9951,7 @@ async function sendSingleMsg(text,fileInfo=null,existingId=null,forcePid=null,qu
 async function sendMsg(){
   const pid=activePid,inp=$('messageInput'),raw=inp.value,text=raw.trim(),quote=replyTo;
   if(!pid||processingFiles||queueInProgress||K.busy.has(pid)||(!pendingFiles.length&&!text))return;
+  if(K.check810===pid||stop810(pid))return;
   if(editId){await commitEdit(text);return;}
   K.busy.add(pid);
   try{
@@ -10017,6 +10023,7 @@ $('messageInput').addEventListener('input',function(){
 async function sendTyping(isTyping){
   const pid=activePid;if(!pid||pid===MY_ID)return;
   if(kcTransferStatus(pid))return;
+  if(isTyping&&denied810(pid,'inbox'))return;
   if(isTyping&&K.typingPid===pid&&Date.now()-K.typingTs<2500)return;
   K.typingPid=isTyping?pid:null;K.typingTs=Date.now();
   if(String(activePid).startsWith('group:'))return _sendGroupActivity(activePid,isTyping?'typing':null);const key=keyCache[activePid];if(!key||!wsUp)return;try{const enc=await encData(ENC.encode(JSON.stringify({type:'typing',isTyping,ts:Date.now()})),key);wsSend({type:'send-msg',target:pid,msgId:uid(),payload:payloadToB64(enc),ephemeral:true});}catch(e){}}
@@ -12381,17 +12388,25 @@ window.deleteChat=async()=>{
 // ══════════════════════════════════════════════════════
 // ── БЛОКИРОВКА КОНТАКТА (Telegram-style) ──
 // ══════════════════════════════════════════════════════
-function kcAccessPacket(){
+function kcAccessPacket(network=false){
   const rules=rules805(),inbox=rules.inbox.mode!=='all',calls=rules.calls.mode!=='all';
   const ids=a=>[...new Set(a.map(x=>String(x).toLowerCase()).filter(x=>x!==MY_ID&&/^[a-z0-9][a-z0-9-]{2,39}$/.test(x)))].sort();
-  return {inbox,calls,rules805:rules,requests:opt('requests804'),blocked:ids(lsGet('bc_blocked_contacts',[])),
+  if(network&&rules.inbox.mode==='contacts')rules.inbox.yes=[];
+  return {inbox,calls,rules805:rules,blocked:ids(lsGet('bc_blocked_contacts',[])),
     contacts:Object.values(rules).some(r=>r.mode==='contacts')?ids(loadContacts().map(c=>c.id)):[]};
+}
+// wsSend returns false both on failure and on a successful enqueue. Track
+// the last queued policy too, or a quick A → B → A can leave B on the server.
+function queueAccess810(packet){
+  if(!wsUp||ws?.readyState!==WebSocket.OPEN)return false;
+  const before=_wsQueue.length;
+  return wsSend(packet)||_wsQueue.length>before;
 }
 function syncAccess(){
   if(!wsUp||!ws?.access802)return;
-  const access802=kcAccessPacket(),key=JSON.stringify(access802);
+  const access802=kcAccessPacket(true),key=JSON.stringify(access802);
   if(key===ws.lastAccess)return;
-  if(wsSend({type:'access-set',access802}))ws.lastAccess=key;
+  if(queueAccess810({type:'access-set',access802}))ws.lastAccess=key;
 }
 function restrictContact(id,call=false){
   return isContactBlocked(id)||!allow805(call?'calls':'inbox',id);
@@ -12482,6 +12497,7 @@ window.toggleMuteChat=function(){
 };
 
 function updateBlockUI(pid){
+  paint810(pid);
   const btn=$('blockContactBtn');
   if(!btn)return;
   const blocked=isContactBlocked(pid);
@@ -12636,7 +12652,7 @@ function updateRecTimer(){const el=Date.now()-recStartTime;const s=Math.floor(el
 
 window.toggleRecording=async function(){
   if(processingFiles)return;if(isRecording){stopRecordingForPreview();return;}
-  if(flags805(activePid).voice===false)return toast('Собеседник ограничил голосовые сообщения','warn');
+  if(!activePid||stop810(activePid,'voice'))return;
   K.recordPid=activePid;
   try{
     // ── СТУДИЙНЫЕ аудио-параметры (Идеально чистый звук Float32 48kHz) ──
@@ -12648,7 +12664,11 @@ window.toggleRecording=async function(){
       noiseSuppression:false, // Отключаем встроенный шумодав браузера (портит тембр)
       autoGainControl:false,  // Отключаем прыжки громкости
       latency:0,
-    }});micStream=stream;
+    }});
+    if(K.recordPid!==activePid||denied810(activePid,'voice')){
+      stream.getTracks().forEach(t=>t.stop());return;
+    }
+    micStream=stream;
     try{
       audioCtx=new(window.AudioContext||window.webkitAudioContext)();
       analyser=audioCtx.createAnalyser();
@@ -12757,6 +12777,8 @@ window.seekPreview=function(e){
 };
 
 window.resumeRecording=async function(){
+  if(!activePid||K.previewPid!==activePid||stop810(activePid,'voice'))return;
+  K.recordPid=activePid;
   clearInterval(_recActivityHb);_recActivityHb=null;
   _stopPreviewAudio();$('voicePreviewBar').classList.remove('active');const oldChunks=[...audioChunks];
   try{
@@ -12767,7 +12789,11 @@ window.resumeRecording=async function(){
       noiseSuppression:false,
       autoGainControl:false,
       latency:0,
-    }});micStream=stream;
+    }});
+    if(K.recordPid!==activePid||denied810(activePid,'voice')){
+      stream.getTracks().forEach(t=>t.stop());return;
+    }
+    micStream=stream;
     try{
       audioCtx=new(window.AudioContext||window.webkitAudioContext)();
       analyser=audioCtx.createAnalyser();analyser.fftSize=64;
@@ -12799,7 +12825,7 @@ window.resumeRecording=async function(){
 window.cancelPreview=function(){clearInterval(_recActivityHb);_recActivityHb=null;_stopPreviewAudio();previewBlob=null;previewDur=0;previewWaveform=[];pvbBarEls=[];$('voicePreviewBar').classList.remove('active');_sendActivityStop(activePid);_vib('notificationWarning');toast('Запись удалена');};
 
 window.sendPreviewVoice=async function(){
-  if(!previewBlob||K.sendingVoice)return;
+  if(!previewBlob||K.sendingVoice||stop810(activePid,'voice'))return;
   const pid=K.previewPid,quote=replyTo,blob=previewBlob,dur=previewDur,wf=previewWaveform;
   if(!pid||pid!==activePid){toast('Откройте исходный чат для голосового','warn');return;}
   K.sendingVoice=true;
@@ -12869,7 +12895,7 @@ function _stopRecordingInternal(){return new Promise(resolve=>{clearInterval(rec
 function generateWaveform(){const arr=[];for(let i=0;i<WF_BARS;i++)arr.push(Math.max(0.08,Math.min(1,Math.random()*0.9+0.08)));return arr;}
 
 async function sendVoiceMessage(dataURL,duration,waveform,pid=activePid,quote=replyTo){
-  if(flags805(pid).voice===false){toast('Собеседник ограничил голосовые сообщения','warn');return null;}
+  if(stop810(pid,'voice'))return null;
   if(!pid||isContactBlocked(pid))return null;
   if(pid&&await _groupByPid(pid)){const b=new Blob([base64ToArrayBuffer(dataURL.replace(/^data:[^,]+,/,''))],{type:'audio/webm'});return _sendGroupMessage('',{blob:b,name:'voice.webm',type:'audio/webm',size:b.size,durSec:duration,waveform,isVoice:true},null,pid,quote);}
   if(pid===MY_ID){
@@ -12925,7 +12951,7 @@ function _applyMicMode(animate){
 function _toggleMicMode(){
   if(isRecording||_vnRecording)return;
   _micMode=(_micMode==='voice')?'video':'voice';
-  lsSet('bc_mic_mode',_micMode);
+  lsSet('bc_mic_mode',_micMode);paint810(activePid);
   _applyMicMode(true);
   if(typeof _vib==='function')_vib('tick');
 }
@@ -12941,8 +12967,11 @@ function _initMicBtn(){
     if(processingFiles)return;
     e.preventDefault();
     _micLongFired=false;
+    const pid=activePid;
+    clearTimeout(_micLongTimer);
     _micLongTimer=setTimeout(()=>{
       _micLongFired=true;
+      if(pid!==activePid||!pid||stop810(pid,_micMode==='video'?'inbox':'voice'))return;
       if(_micMode==='video'){
         startVideoNote();
       }else{
@@ -13165,7 +13194,7 @@ async function _vnApplyCameraTrack(newStream,wantedMode){
 window.flipCamera=flipCamera;
 
 async function startVideoNote(){
-  if(_vnRecording||isRecording||processingFiles)return;
+  if(_vnRecording||isRecording||processingFiles||!activePid||stop810(activePid))return;
   K.videoPid=activePid;
 
   // Всегда начинаем с фронтальной
@@ -14981,7 +15010,7 @@ function openStickerPanel(){
   // Только явное действие пользователя (меню «+» → Стикер); не клавиатура и не фокус
   if(!window._stickerUserOpen)return;
   window._stickerUserOpen=false;
-  if(!activePid||isContactBlocked(activePid))return;
+  if(!activePid||isContactBlocked(activePid)||denied810(activePid,'inbox'))return;
   // Блокируем открытие если сейчас идёт навигация к сообщению
   if(window._stickerNavLock)return;
   // Закрываем панель вложений если открыта
@@ -15251,6 +15280,7 @@ function renderStickerGrid(packIdx,query){
 }
 
 async function sendSticker(emoji,source=kcPackSource(emoji),pid=activePid,quote=replyTo){
+  if(stop810(pid))return;
   if(!pid)return;
   if(isContactBlocked(pid))return;
   _vib('impactLight'); // тактильный отклик — стикер отправлен
@@ -15273,7 +15303,7 @@ async function sendSticker(emoji,source=kcPackSource(emoji),pid=activePid,quote=
     if(activePid===pid&&replyTo===quote)cancelReply();return m.id;
   }
   const key=await getKey(pid);
-  if(!key){toast('Сначала установите ключ шифрования','warn');return;}
+  if(!key){if(!stop810(pid))toast('Не удалось начать чат. Проверьте ID или попробуйте позже.','warn');return;}
   // Картинки остаются в своём наборе.
   kcRecentAdd(emoji);
   const msgId=uid();
@@ -16226,13 +16256,19 @@ function openUserProfile(id){
     if(a==='edit'){openProfileModal();return;}
     if(a==='safety'){openSafetyCode(id);return;}
     if(a==='music'){pmOpenEditor();return;}
-    if(a==='call'){m.classList.remove('open');closeGroupProfile();startChatWithContact(id).then(()=>startCall());return;}
+    if(a==='call'){
+      if(stop810(id,'calls')||!canContact804(id))return;
+      m.classList.remove('open');closeGroupProfile();
+      if(activePid===id&&currentScreen==='scr-chat')startCall();
+      else startChatWithContact(id).then(()=>{if(activePid===id&&currentScreen==='scr-chat')startCall();});
+      return;
+    }
     m.classList.remove('open');
     if(a==='write'){closeGroupProfile();startChatWithContact(id);}
   });
   m.classList.add('open');
   try{pmMountProfile(id);}catch(e){}
-  if(!me&&wsUp)_sendPresenceSubscriptions([id]);
+  if(!me&&wsUp){_sendPresenceSubscriptions([id]);wsSend({type:'query-presence',target:id});}
 }
 window.openUserProfile=openUserProfile;
 document.addEventListener('click',e=>{const u=e.target.closest?.('.uid-link');if(!u)return;e.preventDefault();e.stopPropagation();openUserProfile(u.dataset.uid);},true);
@@ -17673,7 +17709,7 @@ async function kcFail(item,reason){
 }
 async function kcRetry(pid,id){
   if(!pid||isContactBlocked(pid))return;
-  const m=await kcOne(pid,id);if(!m||m.sendState!=='failed')return;
+  const m=await kcOne(pid,id);if(!m||m.sendState!=='failed'||stop810(pid,m.voice?'voice':'inbox'))return;
   const group=pid.startsWith('group:');
   if(!group){
     if(!_outboxLoad().some(x=>x.msgId===id)){
@@ -18320,7 +18356,7 @@ function kcDue(force){
       if(force?job.id!==force:job.at>Date.now()||job.error)continue;
       try{
         const {pid,text,quote,id}=job;
-        if(!(await loadChats()).some(c=>c.peerId===pid)||isContactBlocked(pid))throw Error('chat unavailable');
+        if(!(await loadChats()).some(c=>c.peerId===pid)||isContactBlocked(pid)||denied810(pid,'inbox'))throw Error('chat unavailable');
         const prev=await kcOne(pid,id);
         if(!prev||(!pid.startsWith('group:')&&pid!==MY_ID&&prev._pending&&!_outboxLoad().some(x=>x.msgId===id))){
           if(!pid.startsWith('group:')&&pid!==MY_ID&&!await getKey(pid))throw Error('key unavailable');
