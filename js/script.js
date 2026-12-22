@@ -6943,7 +6943,7 @@ function openSettingsModal(){
           <div class="settings-card">
             <div class="settings-tog-row" id="backupExportRow">
               <span class="settings-tog-icon">📤</span>
-              <div class="settings-tog-info"><div class="settings-tog-title">Экспорт резервной копии</div><div class="settings-tog-desc">Чаты и скачанные вложения под паролем</div></div>
+              <div class="settings-tog-info"><div class="settings-tog-title">Экспорт резервной копии</div><div class="settings-tog-desc">Чаты и скачанные фотографии под паролем</div></div>
               <span class="settings-profile-chevron">›</span>
             </div>
             <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
@@ -7706,6 +7706,19 @@ function attachment824(m){
   if(m.media)return {...m.media,kind:image819(m.media.type)?'photo':'file'};
   if(m.fileAvailable||m._photoPending||m._voicePending||m._vnPending||typeof m.file==='string')return {kind:'file'};
 }
+// Новые копии содержат только фото из чатов. Для импорта старых копий
+// attachment824 и install824 по-прежнему поддерживают все типы вложений.
+function exportPhoto828(m,chat){
+  if(m.voice||m.videoNote||m._voicePending||m._vnPending)return;
+  const media=m.media;
+  if(!media&&!m._photoPending)return;
+  const type=String(media?.type||m.fileAvailable?.mimeType||m.mime||'').split(';')[0].trim().toLowerCase();
+  if(!image819(type)&&!(m._photoPending&&!type))return;
+  const pending=!!(m._photoPending||m.fileAvailable);
+  const legacy825=!pending&&!media?.blobId&&/^m_[a-f0-9]{32}$/.test(m.id)?m.id+'_media':null;
+  return {kind:'photo',type:type||'image/jpeg',name:media?.name||m.fileAvailable?.name||'Фото',
+    blobId:media?.blobId,data:media?.data,legacy825,pending,chat825:chat};
+}
 function descriptor824(a,size){
   const kind=a.kind;
   let type=String(a.type||'').split(';')[0].toLowerCase();
@@ -7771,30 +7784,23 @@ async function archive819(x,password,compact=false){
     await progress820('Настройки и стикеры');
     await collect819(x);await prepare824(x);
   }
-  await progress820(compact?'Шифрование истории':'Шифрование вложений и истории');
+  await progress820(compact?'Шифрование истории':'Шифрование фотографий и истории');
   const salt=crypto.getRandomValues(new Uint8Array(16));
   const key=await _vPinKek(password,salt,600000);
-  const music=[];
-  if(!compact)for(const t of _pmOwn()){
-    if(!/^t[a-z0-9_-]{1,63}$/i.test(t?.id)||!/^audio\/[a-z0-9.+-]+$/i.test(t.mime)){issue824(x,'missing');continue;}
-    music.push({id:t.id,title:String(t.title||'Музыка').slice(0,120),artist:String(t.artist||'').slice(0,120),
-      local824:{kind:'file',type:t.mime,name:t.title,blobId:pmKey(MY_ID,t.id),duration:t.duration}});
-  }
-  const sources=[...Object.values(x.messages),music];
+  const sources=Object.values(x.messages);
   const photos=[],examples=[];let size=0,done=0,total=0;
   function unavailable(m,a,reason){
     issue824(x,reason);
     if(examples.length<5){
-      const label=a.name||m.title||({photo:'Фото',note:'Видеокружок',voice:'Голосовое сообщение',file:'Файл'}[a.kind]);
-      examples.push([a.chat825||'Музыка профиля',m.time?new Date(m.time).toLocaleDateString('ru-RU'):'',label].filter(Boolean).map(v=>String(v).slice(0,42)).join(' · '));
+      examples.push([a.chat825||'Чат',m.time?new Date(m.time).toLocaleDateString('ru-RU'):'',a.name].filter(Boolean).map(v=>String(v).slice(0,42)).join(' · '));
     }
   }
   for(const rows of sources)for(const m of rows)if(m.local824)total++;
   for(const rows of sources)for(const m of rows){
     const a=m.local824;if(!a)continue;delete m.local824;
-    await progress820('Вложения',++done,total);
+    await progress820('Фотографии',++done,total);
     const src=await source824(a).catch(()=>null);
-    if(!src?.size||(rows===music&&src.size>15*1024*1024)){unavailable(m,a,a.pending?'pending':'missing');continue;}
+    if(!src?.size){unavailable(m,a,a.pending?'pending':'missing');continue;}
     const info=descriptor824(a,src.size),n=photos.length;
     const len=src.size+28*Math.ceil(src.size/block824);
     if(size+len>max819)throw Error('Копия больше 2047 МиБ');
@@ -7807,12 +7813,11 @@ async function archive819(x,password,compact=false){
     if(parts.length!==Math.ceil(src.size/block824))continue;
     size+=len;m.photo819={...info,n,len};photos.push(new Blob(parts));
   }
-  if(!compact)x.music824=music.filter(t=>t.photo819);
   if(x.issues824){
     hideImport820();
     const r=x.issues824;
     const details=Object.entries(r).map(([k,v])=>({history:'Нечитаемые блоки переписки',chats:'Повторные или неверные ID чатов',ids:'Заменённые ID сообщений',contacts:'Неверные контакты',texts:'Преобразованные текстовые поля',privacy:'Повреждённые правила доступа заменены на «Никто»',pending:'Не скачано',unreadable:'Ошибка чтения части файла',missing:'Нет доступной локальной копии',sets:'Наборы стикеров',folders:'Папки',avatar:'Аватар',settings:'Настройки',dates:'Исправленные даты'}[k]+' — '+v)).join(', ');
-    if(!await _secPrompt({title:'Часть данных недоступна',text:details+'. '+(examples.length?'Примеры — '+examples.join(' / ')+'. ':'')+(r.missing||r.pending?'Можно отменить экспорт и сначала скачать вложения. ':'')+'Сохранить копию с указанными ограничениями?',ok:'Сохранить доступное'}))throw new DOMException('cancel','AbortError');
+    if(!await _secPrompt({title:'Часть данных недоступна',text:details+'. '+(examples.length?'Примеры — '+examples.join(' / ')+'. ':'')+(r.missing||r.pending?'Можно отменить экспорт и сначала скачать фотографии. ':'')+'Сохранить копию с указанными ограничениями?',ok:'Сохранить доступное'}))throw new DOMException('cancel','AbortError');
   }
   await progress820('Проверка данных');
   const raw=ENC.encode(JSON.stringify(clean803(x,true)));
@@ -7849,7 +7854,7 @@ async function open819(file,password){
     try{
       for(const m of parts){
         const a=m.photo819,{n,len,type}=a;
-        await progress820(verify?'Проверка вложений':'Восстановление вложений',n+1,parts.length);
+        await progress820(verify?'Проверка фотографий':'Восстановление вложений',n+1,parts.length);
         const chunks=[];
         for(let i=0;i<(a.kind?a.size:len-28);i+=block824){
           const count=a.kind?Math.min(block824,a.size-i)+28:len;
@@ -8044,7 +8049,7 @@ async function make803(password,compact=false){
     const id=c.peerId.startsWith('group:')?c.peerId.slice(6):c.peerId;
     x.messages[id]=(await exportRows824(id,x)).map(m=>{
       const row={id:typeof m.id==='number'?String(m.id):m.id,time:m.time??m.ts,
-        text:m.text,caption:m.caption,senderId:m.senderId,type:m.type};
+        text:m.text,caption:m.caption??m.fileAvailable?.caption,senderId:m.senderId,type:m.type};
       if(typeof row.time==='string'&&/^\d{13}$/.test(row.time))row.time=Number(row.time);
       if(typeof row.id!=='string'||!_SAFE_ID.test(row.id)||Object.prototype.hasOwnProperty.call(Object.prototype,row.id)){row.id=uid();issue824(x,'ids');}
       if(!Number.isFinite(new Date(row.time).getTime())){row.time=Number.isFinite(new Date(Number(m.ts)).getTime())?Number(m.ts):0;issue824(x,'dates');}
@@ -8052,13 +8057,8 @@ async function make803(password,compact=false){
       if(!compact){
         for(const k of ['albumId','albumIndex','albumSize','albumTotal','sticker','setHash','setSlot','builtinPack','edited','call','reactions'])row[k]=m[k];
         row.replyTo=m.replyTo;
-        const a=attachment824(m);
-        if(a){
-          const pending=!!(m.fileAvailable||m._photoPending||m._voicePending||m._vnPending||typeof m.file==='string');
-          const suffix=m.media?'_media':m.voice?'_voice':m.file&&typeof m.file==='object'?'_file':'';
-          const legacy825=!pending&&!a.blobId&&suffix&&/^m_[a-f0-9]{32}$/.test(m.id)?m.id+suffix:null;
-          row.local824={...a,name:a.name||m.fileAvailable?.name,legacy825,pending,chat825:c.peerName,duration:m.voiceDuration??m.duration??a.duration};
-        }
+        const photo=exportPhoto828(m,c.peerName);
+        if(photo)row.local824=photo;
       }
       return row;
     });
@@ -8170,7 +8170,7 @@ async function exportAllData(){
   try{await export819();}finally{K.copy819=false;}
 }
 async function export819(){
-  const p=await _secPrompt({title:'Зашифрованная копия',text:'Профиль, ключ входа, контакты, группы, чаты, стикеры и скачанные вложения, включая музыку, документы, видео и голосовые сообщения. Без личных сеансов. До 2047 МиБ. Для восстановления нужна версия 8.0.24 или новее. Сохраните пароль отдельно.',
+  const p=await _secPrompt({title:'Зашифрованная копия',text:'Профиль, ключ входа, контакты, группы, чаты, настройки и стикеры. Из вложений сохраняются только скачанные фотографии. Видео, файлы, голосовые сообщения, видеокружки, музыка и личные сеансы в копию не входят. До 2047 МиБ. Для восстановления нужна версия 8.0.24 или новее. Сохраните пароль отдельно.',
     fields:[{id:'a',label:'Новый пароль от 12 символов'},{id:'b',label:'Повторите пароль'}],ok:'Создать копию'});
   if(!p)return;
   if(p.a!==p.b||p.a.length<12){toast('Пароли должны совпадать и содержать от 12 символов','warn');return;}
