@@ -6561,7 +6561,7 @@ function paint810(id){
   const privateChat=personal804(id),r=privateChat?flags805(id):{};
   const locked=privateChat&&!canContact804(id);
   const pending=wsUp&&!locked&&K.check810===id&&typeof r.inbox!=='boolean';
-  const hide=!locked&&(pending||r.inbox===false);
+  const hide=!locked&&((pending&&document.activeElement!==$('messageInput'))||r.inbox===false);
   const screen=$('scr-chat'),bar=$('inboxLimit810');
   screen.classList.toggle('limited810',hide);
   bar.hidden=!hide;
@@ -6928,7 +6928,7 @@ function openSettingsModal(){
           <div class="settings-card">
             <div class="settings-tog-row" id="backupExportRow">
               <span class="settings-tog-icon">📤</span>
-              <div class="settings-tog-info"><div class="settings-tog-title">Экспорт резервной копии</div><div class="settings-tog-desc">Чаты, фотографии и стикеры под паролем</div></div>
+              <div class="settings-tog-info"><div class="settings-tog-title">Экспорт резервной копии</div><div class="settings-tog-desc">Чаты и скачанные вложения под паролем</div></div>
               <span class="settings-profile-chevron">›</span>
             </div>
             <div style="height:1px;background:rgba(255,255,255,.06);margin:0 2px"></div>
@@ -6937,7 +6937,7 @@ function openSettingsModal(){
               <div class="settings-tog-info"><div class="settings-tog-title">Импорт резервной копии</div><div class="settings-tog-desc">Восстановить профиль или добавить переписку</div></div>
               <span class="settings-profile-chevron">›</span>
             </div>
-            <input type="file" id="backupImportInput" accept=".kchat,.json,application/json,application/octet-stream" hidden>
+            <input type="file" id="backupImportInput" multiple accept=".kchat,.json,application/json,application/octet-stream" hidden>
           </div>
         </div>
         </div>
@@ -7504,7 +7504,7 @@ async function progress820(stage,done=0,total=0){
 
 let saving819=false;
 async function save819(blob,name,albumMime){
-  const port=window.KChatSave;
+  const port=window.KChatSave,backup=name.endsWith('.kchat')&&!!K.copy819;
   if(saving819)throw Error('Сохранение уже запущено');
   saving819=true;
   try{
@@ -7520,15 +7520,19 @@ async function save819(blob,name,albumMime){
     });
     await send(JSON.stringify({name,size:blob.size,albumMime}));
     const step=192*1024;
-    for(let i=0;i<blob.size;i+=step)await send(payloadToB64(await blob.slice(i,i+step).arrayBuffer()));
+    for(let i=0;i<blob.size;i+=step){
+      if(backup&&i%(8*step)===0){K.export823=true;await progress820('Запись файла',i,blob.size);}
+      await send(payloadToB64(await blob.slice(i,i+step).arrayBuffer()));
+    }
     const result=await send('finish');
     toast(result==='gallery'?'Фото сохранено в галерее · K-Chat':'Файл сохранён','ok');
   }catch(e){
-    if(albumMime)try{port.postMessage('abort');}catch{}
+    try{port.postMessage('abort');}catch{}
+    if(!albumMime&&name.endsWith('.kchat')&&e.name!=='AbortError')return 'retry';
     if(e.name==='NotAllowedError')toast('Разрешите сохранение фото в настройках Android','warn');
     else if(e.name!=='AbortError')toast('Не удалось сохранить файл','err');
   }
-  finally{port.onmessage=null;saving819=false;}
+  finally{port.onmessage=null;saving819=false;if(backup){hideImport820();K.export823=false;}}
 }
 const hash819=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 const image819=t=>typeof t==='string'&&/^image\/(?:jpeg|jpg|webp|png|gif|avif|heic|heif)$/i.test(t);
@@ -7590,21 +7594,26 @@ function extras819(x,out,check,record,text,peer,aid){
 }
 const prefs819=['drafts','position','hideArchive','muteArchive','keepArchived','keepArchivedFolders','quick','pauseMusic','resumeMusic','muteNotice'];
 async function collect819(x){
-  const a=x.more={status:await _metaGet('k7.status'),profile:getMyProfile(),packs:await _metaGet('k7.packs')||[],stars:await kcReadStars(),sets:[],
-    hidden:await _metaGet('k7.hiddenPacks')||[],folders:kcFolders(),muted:[..._mutedSet()],prefs:{}};
+  async function meta(k){
+    try{return await _metaGet(k);}catch{issue824(x,'settings');return null;}
+  }
+  const a=x.more={status:await meta('k7.status'),profile:getMyProfile(),packs:await meta('k7.packs')||[],stars:await meta(KC_STARS)||[],sets:[],
+    hidden:await meta('k7.hiddenPacks')||[],folders:kcFolders(),muted:[..._mutedSet()],prefs:{}};
   for(const k of prefs819)a.prefs[k]=lsGet('k7.opt.'+k,null);
   const known=new Set();
   async function add(id,key){
     if(!hash819(id)||known.has(id))return;
-    const data=await _metaGet(key);
+    const data=await meta(key);
     if(data){a.sets.push({id,data});known.add(id);}
   }
-  for(const s of a.stars)await add(s.hash,kcStarSetKey(s.hash));
+  for(const key of ['packs','stars','hidden','folders'])if(!Array.isArray(a[key])){issue824(x,'settings');a[key]=[];}
+  a.stars=a.stars.filter(Boolean).map(s=>({...s}));a.packs=a.packs.map(p=>({...p}));
+  for(const s of a.stars)if(hash819(s.hash))await add(s.hash,kcStarSetKey(s.hash));
   for(const c of x.chats){
     const id=c.peerId;
     c.pins819=getPinnedMsgs(id);c.position819=lsGet('k7.position.'+id,null);
     c.draft819=lsGet('k7.draft.'+id,'');
-    c.wall819=await _metaGet('k7.wall.'+id);
+    c.wall819=await meta('k7.wall.'+id);
     const p=lsGet(_remoteProfileKey(id),null);
     if(p&&_validRemoteProfile(p))c.remote819=p;
     for(const m of x.messages[id.replace(/^group:/,'')])if(m.setHash)await add(m.setHash,kcSetKey(id,m.setHash));
@@ -7637,6 +7646,21 @@ async function restore819(x,restore){
       if(!done.has(m.setHash)){await _metaPut(kcSetKey(id,m.setHash),data);done.add(m.setHash);}
     }
   }
+  if(x.music824?.length){
+    const own=_pmOwn().slice();
+    for(const t of x.music824){
+      const f=t.file,key=pmKey(MY_ID,t.id),known=own.some(v=>v.id===t.id);
+      if(known||own.length<10){
+        if(!await loadBlob(key)){
+          const data=await loadBlob(f.blobId);if(!data)throw Error('missing music');
+          await saveBlob(key,data instanceof Blob?await data.arrayBuffer():data);
+        }
+        if(!known)own.push({id:t.id,title:t.title,artist:t.artist,duration:f.duration||0,mime:f.type,size:f.size,ts:Date.now(),localOnly824:true});
+      }
+      await deleteBlob(f.blobId);
+    }
+    _pmSaveOwn(own);
+  }
   const profile=getMyProfile();
   if(restore||!profile.name&&!profile.about&&profile.avatar==='👤'||x.replaceProfile819)lsSet(PROFILE_KEY,{...a.profile,version:Math.max(a.profile.version,profile.version+1)});
   const folders=kcFolders();
@@ -7658,66 +7682,154 @@ async function restore819(x,restore){
     delete c.draft819;delete c.wall819;delete c.remote819;
   }
 }
-const max819=512*1024*1024;
+const max819=2047*1024*1024,block824=1024*1024;
+function attachment824(m){
+  if(m.voice)return {kind:'voice',type:'audio/webm',...m.voice};
+  if(m.videoNote)return {kind:'note',type:m.videoMime||'video/webm',data:m.videoData,blobId:m.videoBlobId};
+  if(m.file&&typeof m.file==='object')return {...m.file,kind:'file'};
+  if(m.media)return {...m.media,kind:image819(m.media.type)?'photo':'file'};
+  if(m.fileAvailable||m._photoPending||m._voicePending||m._vnPending||typeof m.file==='string')return {kind:'file'};
+}
+function descriptor824(a,size){
+  const kind=a.kind;
+  let type=String(a.type||'').split(';')[0].toLowerCase();
+  if(!/^[a-z0-9.+-]{1,48}\/[a-z0-9.+-]{1,96}$/.test(type))type='application/octet-stream';
+  if(kind==='voice'&&!type.startsWith('audio/'))type='audio/webm';
+  if(kind==='note'&&!type.startsWith('video/'))type='video/webm';
+  const name=String(a.name||'Файл').replace(/[\\/<>\x00-\x1f]/g,'_').slice(0,255);
+  const waveform=Array.isArray(a.waveform)?a.waveform.slice(0,512).filter(Number.isFinite):[];
+  return {kind,type,name,size,waveform,duration:Number.isFinite(a.duration)?Math.max(0,a.duration):0};
+}
+function install824(m,a,blobId){
+  const {kind,type,name,size,waveform,duration}=a;
+  if(kind==='photo')m.media={type,blobId};
+  if(kind==='file')m.file={name,type,size,blobId,duration};
+  if(kind==='voice'){m.voice={blobId,waveform,type};m.voiceDuration=duration;}
+  if(kind==='note')Object.assign(m,{videoNote:true,videoMime:type,videoBlobId:blobId,voiceDuration:duration});
+}
+async function source824(a){
+  if(a.blobId){
+    const src=await kcUploadSource(a.blobId).catch(()=>null);
+    if(src)return src;
+  }
+  if(a.data instanceof Blob)return a.data;
+  if(typeof a.data==='string'&&/^data:[^,]*;base64,/i.test(a.data))return new Blob([base64ToArrayBuffer(a.data.split(',')[1])]);
+  return null;
+}
+function issue824(x,k){x.issues824??={};x.issues824[k]=(x.issues824[k]||0)+1;}
+async function prepare824(x){
+  const a=x.more;
+  for(const c of x.chats)if(c.draft819&&typeof c.draft819!=='string'){
+    c.draft819=typeof c.draft819.text==='string'?c.draft819.text:'';issue824(x,'settings');
+  }
+  const valid=p=>p&&typeof p.name==='string'&&p.name.trim()&&p.name.length<=35&&Array.isArray(p.stickers)&&p.stickers.length&&p.stickers.length<=60&&p.stickers.every(kcPicture);
+  const sets=new Map();
+  for(const z of a.sets)if(valid(z.data)&&await kcSetHash(z.data)===z.id)sets.set(z.id,z.data);else issue824(x,'sets');
+  a.stars=a.stars.filter(s=>s&&typeof s.pic==='string');
+  for(const star of a.stars){
+    if(!hash819(star.hash)||Number.isInteger(star.slot)&&sets.get(star.hash)?.stickers[star.slot]===star.pic)continue;
+    if(!kcPicture(star.pic)){issue824(x,'sets');continue;}
+    const data={name:'Избранное',stickers:[star.pic]},hash=await kcSetHash(data);
+    sets.set(hash,data);Object.assign(star,{hash,slot:0});
+  }
+  a.stars=a.stars.filter(s=>!hash819(s.hash)||Number.isInteger(s.slot)&&sets.get(s.hash)?.stickers[s.slot]===s.pic);
+  a.sets=Array.from(sets,([id,data])=>({id,data}));
+  a.packs=a.packs.filter(p=>{if(valid(p)&&/^[\w.-]{1,128}$/.test(String(p.id))&&p.id!=null){p.id=String(p.id);return true;}issue824(x,'sets');return false;});
+  a.folders=a.folders.filter(f=>{if(f&&typeof f.id==='string'&&/^[\w.-]{1,128}$/.test(f.id)&&Array.isArray(f.ids)&&typeof f.name==='string'&&f.name.length<=80)return true;issue824(x,'folders');return false;});
+  if(!_validRemoteProfile(a.profile)){a.profile={...a.profile,avatar:'👤'};issue824(x,'avatar');}
+}
+
 const aad819=i=>ENC.encode('KChat/backup/4/'+i);
 async function archive819(x,password,compact=false){
   if(!compact){
     await progress820('Настройки и стикеры');
-    await collect819(x);
+    await collect819(x);await prepare824(x);
   }
-  await progress820(compact?'Шифрование истории':'Шифрование фотографий и истории');
+  await progress820(compact?'Шифрование истории':'Шифрование вложений и истории');
   const salt=crypto.getRandomValues(new Uint8Array(16));
   const key=await _vPinKek(password,salt,600000);
-  const photos=[];let size=0;
-  for(const rows of Object.values(x.messages))for(const m of rows){
-    if(!image819(m.media?.type)||m.videoNote||m.voice||m.file)continue;
-    let src=m.media.data;
-    let bytes=src?.startsWith('data:image/')?base64ToArrayBuffer(src.split(',')[1]):m.media.blobId?await loadBlob(m.media.blobId):null;
-    if(bytes instanceof Blob)bytes=await bytes.arrayBuffer();
-    if(!bytes?.byteLength){if(m.media.blobId||m.media.data)throw Error('Фото недоступно');continue;}
-    if(bytes.byteLength>48*1024*1024)throw Error('Фото больше 48 МиБ');
-    const part=await encData(bytes,key,aad819(photos.length));
-    size+=part.byteLength;
-    if(size>max819)throw Error('Копия больше 512 МиБ');
-    m.photo819={n:photos.length,len:part.byteLength,type:m.media.type};
-    photos.push(new Blob([part]));delete m.media;
+  const music=[];
+  if(!compact)for(const t of _pmOwn()){
+    if(!/^t[a-z0-9_-]{1,63}$/i.test(t?.id)||!/^audio\/[a-z0-9.+-]+$/i.test(t.mime)){issue824(x,'missing');continue;}
+    music.push({id:t.id,title:String(t.title||'Музыка').slice(0,120),artist:String(t.artist||'').slice(0,120),
+      local824:{kind:'file',type:t.mime,name:t.title,blobId:pmKey(MY_ID,t.id),duration:t.duration}});
+  }
+  const sources=[...Object.values(x.messages),music];
+  const photos=[];let size=0,done=0,total=0;
+  for(const rows of sources)for(const m of rows)if(m.local824)total++;
+  for(const rows of sources)for(const m of rows){
+    const a=m.local824;if(!a)continue;delete m.local824;
+    await progress820('Вложения',++done,total);
+    const src=await source824(a).catch(()=>null);
+    if(!src?.size||(rows===music&&src.size>15*1024*1024)){issue824(x,'missing');continue;}
+    const info=descriptor824(a,src.size),n=photos.length;
+    const len=src.size+28*Math.ceil(src.size/block824);
+    if(size+len>max819)throw Error('Копия больше 2047 МиБ');
+    const parts=[];
+    for(let i=0;i<src.size;i+=block824){
+      const bytes=await src.slice(i,i+block824).arrayBuffer().catch(()=>null);
+      if(!bytes||bytes.byteLength!==Math.min(block824,src.size-i)){issue824(x,'missing');break;}
+      parts.push(new Blob([await encData(bytes,key,aad819(n+'/'+i))]));
+    }
+    if(parts.length!==Math.ceil(src.size/block824))continue;
+    size+=len;m.photo819={...info,n,len};photos.push(new Blob(parts));
+  }
+  if(!compact)x.music824=music.filter(t=>t.photo819);
+  if(x.issues824){
+    hideImport820();
+    const r=x.issues824;
+    const details=Object.entries(r).map(([k,v])=>({history:'Нечитаемые блоки переписки',chats:'Повторные или неверные ID чатов',ids:'Заменённые ID сообщений',contacts:'Неверные контакты',texts:'Преобразованные текстовые поля',privacy:'Повреждённые правила доступа заменены на «Никто»',missing:'Недоступные вложения',sets:'Наборы стикеров',folders:'Папки',avatar:'Аватар',settings:'Настройки',dates:'Исправленные даты'}[k]+' — '+v)).join(', ');
+    if(!await _secPrompt({title:'Часть данных недоступна',text:details+'. '+(r.missing?'Можно отменить экспорт и сначала скачать вложения. ':'')+'Сохранить копию с указанными ограничениями?',ok:'Сохранить доступное'}))throw new DOMException('cancel','AbortError');
   }
   await progress820('Проверка данных');
   const raw=ENC.encode(JSON.stringify(clean803(x,true)));
-  if(raw.length>35*1024*1024)throw Error('История и наборы больше 35 МиБ');
+  if(raw.length>128*1024*1024)throw Error('История и наборы больше 128 МиБ');
   try{
     const head=await encData(raw,key,aad819('manifest'));
+    raw.fill(0);
     const len=new DataView(new ArrayBuffer(4));len.setUint32(0,head.byteLength);
-    const file=new Blob(['KCHAT004',salt,len.buffer,head,...photos],{type:'application/octet-stream'});
-    if(file.size>max819)throw Error('Копия больше 512 МиБ');
+    const file=new Blob(['KCHAT005',salt,len.buffer,head,...photos],{type:'application/octet-stream'});
+    if(file.size>max819)throw Error('Копия больше 2047 МиБ');
+    await progress820('Проверка архива');
+    const check=await open819(file,password);
+    await check.materialize(true);
+    if(x.issues824)file.partial824=true;
     return file;
   }finally{raw.fill(0);}
 }
 async function open819(file,password){
   const prefix=await file.slice(0,28).arrayBuffer();
   const length=new DataView(prefix).getUint32(24);
-  if(file.size>max819||length>35*1024*1024+28||length+28>file.size)throw Error('size');
+  if(file.size>max819||length>128*1024*1024+28||length+28>file.size)throw Error('size');
   const key=await _vPinKek(password,new Uint8Array(prefix.slice(8,24)),600000);
   const raw=new Uint8Array(await decData(await file.slice(28,28+length).arrayBuffer(),key,aad819('manifest')));
   let data;
   try{data=clean803(JSON.parse(DEC.decode(raw)),true);}finally{raw.fill(0);}
   const parts=[];
   for(const rows of Object.values(data.messages))for(const m of rows)if(m.photo819)parts.push(m);
+  parts.push(...(data.music824||[]));
   parts.sort((a,b)=>a.photo819.n-b.photo819.n);
   if(parts.some((m,i)=>m.photo819.n!==i)||parts.reduce((s,m)=>s+m.photo819.len,28+length)!==file.size)throw Error('length');
-  return {data,async materialize(){
+  return {data,async materialize(verify=false){
     let offset=28+length;
     const created=[];
     try{
-      if(parts.length)await progress820('Фотографии',0,parts.length);
       for(const m of parts){
-        const {n,len,type}=m.photo819;
-        const bytes=await decData(await file.slice(offset,offset+len).arrayBuffer(),key,aad819(n));
-        offset+=len;
-        const blobId='photo819_'+uid();created.push(blobId);
-        await saveBlob(blobId,bytes);
-        m.media={blobId,type};delete m.photo819;
-        await progress820('Фотографии',n+1,parts.length);
+        const a=m.photo819,{n,len,type}=a;
+        await progress820(verify?'Проверка вложений':'Восстановление вложений',n+1,parts.length);
+        const chunks=[];
+        for(let i=0;i<(a.kind?a.size:len-28);i+=block824){
+          const count=a.kind?Math.min(block824,a.size-i)+28:len;
+          const plain=await decData(await file.slice(offset,offset+count).arrayBuffer(),key,aad819(a.kind?n+'/'+i:n));
+          offset+=count;
+          if(!verify)chunks.push(new Blob([plain]));
+          if(!a.kind)break;
+        }
+        if(!verify){
+          const blobId='photo819_'+uid();created.push(blobId);
+          await saveBlob(blobId,new Blob(chunks,{type}));
+          install824(m,a.kind?a:{kind:'photo',type},blobId);delete m.photo819;
+        }
       }
     }catch(e){for(const id of created)await deleteBlob(id).catch(()=>{});throw e;}
   }};
@@ -7759,11 +7871,19 @@ function clean803(x,secure,staged=false){
       if(secure&&x.more){
         if(m.photo819){
           const {n,len,type}=m.photo819;
-          check(Number.isSafeInteger(n)&&n>=0&&Number.isSafeInteger(len)&&len>28&&len<=48*1024*1024+28&&image819(type));
-          extra.photo819={n,len,type};
+          check(Number.isSafeInteger(n)&&n>=0&&Number.isSafeInteger(len)&&len>28);
+          const a=m.photo819;
+          if(a.kind){
+            check(['photo','voice','file','note'].includes(a.kind)&&Number.isSafeInteger(a.size)&&a.size>0&&len===a.size+28*Math.ceil(a.size/block824)&&len<=max819);
+            check(a.kind!=='photo'||image819(type));
+            extra.photo819={...descriptor824(a,a.size),n,len};
+          }else{check(len<=48*1024*1024+28&&image819(type));extra.photo819={n,len,type};}
         }
-        if(staged&&image819(m.media?.type)&&/^photo819_m_[0-9a-f]{32}$/.test(m.media.blobId))extra.media={type:m.media.type,blobId:m.media.blobId};
-        if(extra.photo819||extra.media){
+        if(staged){
+          const a=attachment824(m);
+          if(a&&/^photo819_m_[0-9a-f]{32}$/.test(a.blobId))install824(extra,descriptor824({...a,duration:m.voiceDuration},a.size),a.blobId);
+        }
+        if(extra.photo819||extra.media||extra.voice||extra.file||extra.videoNote){
           extra.caption=text(m.caption,65536);
           if(typeof m.albumId==='string'&&_SAFE_ID.test(m.albumId))extra.albumId=m.albumId;
           for(const k of ['albumIndex','albumSize','albumTotal'])if(Number.isInteger(m[k])&&m[k]>=0&&m[k]<=100)extra[k]=m[k];
@@ -7783,7 +7903,7 @@ function clean803(x,secure,staged=false){
           }
         }
       }
-      const contents=extra.photo819||extra.media||extra.sticker?text(m.text,512000):text(m.text,512000)||text(m.caption,65536)||'Вложение не включено в копию';
+      const contents=extra.photo819||extra.media||extra.voice||extra.file||extra.videoNote||extra.sticker?text(m.text,512000):text(m.text,512000)||text(m.caption,65536)||'Вложение не включено в копию';
       return {id:m.id,type:m.type==='sent'?'sent':'recv',time:t.toISOString(),text:contents,
         ...(aid(m.senderId)?{senderId:m.senderId}:{}),reactions:{},edited:false,delivered:true,...extra};
     });
@@ -7791,6 +7911,22 @@ function clean803(x,secure,staged=false){
   if(secure){
     check(typeof x.secret==='string'&&x.secret.length>=16&&x.secret.length<=256);
     out.secret=x.secret;extras819(x,out,check,record,text,peer,aid);
+    if(x.music824){
+      check(Array.isArray(x.music824)&&x.music824.length<=10);
+      out.music824=x.music824.map(t=>{
+        check(record(t)&&typeof t.id==='string'&&/^t[a-z0-9_-]{1,63}$/i.test(t.id));
+        const track={id:t.id,title:text(t.title,120),artist:text(t.artist,120)};
+        const a=staged?t.file:t.photo819;
+        check(record(a)&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=15*1024*1024&&typeof a.type==='string'&&/^audio\/[a-z0-9.+-]+$/i.test(a.type));
+        if(staged){
+          check(/^photo819_m_[0-9a-f]{32}$/.test(a.blobId));track.file={type:a.type,size:a.size,blobId:a.blobId,duration:a.duration};
+        }else{
+          check(a.kind==='file'&&Number.isSafeInteger(a.n)&&a.n>=0&&a.len===a.size+28*Math.ceil(a.size/block824));
+          track.photo819={...descriptor824(a,a.size),n:a.n,len:a.len};
+        }
+        return track;
+      });
+    }
     check(Array.isArray(x.groups)&&x.groups.length<=1000);
     for(const g of x.groups){
       check(record(g)&&gid(g.id)&&Number.isSafeInteger(g.epoch)&&g.epoch>=1&&aid(g.owner)&&
@@ -7811,22 +7947,80 @@ function clean803(x,secure,staged=false){
   }
   return out;
 }
+// Recovery is deliberately isolated from ordinary history reads and writes.
+async function exportRows824(id,x){
+  try{return await loadMsgs(id);}catch{
+    const db=await openMessagesDB();
+    const [head,pages]=await new Promise((ok,no)=>{
+      const tx=db.transaction(STORE_NAME,'readonly'),os=tx.objectStore(STORE_NAME);
+      const h=os.get(id),p=os.getAll(kcPageRange(id));
+      tx.oncomplete=()=>ok([h.result,p.result]);tx.onabort=()=>no(Error('history unavailable'));
+    });
+    if(!head)throw Error('history unavailable');
+    const rows=[];
+    if(pages.length!==(head.pages7||0))issue824(x,'history');
+    for(const page of pages){
+      if(page.peerId[2]>=head.pages7)continue;
+      try{
+        const list=await _vOpenJson(page,'m:'+page.peerId);
+        if(!Array.isArray(list))throw Error();
+        rows.push(...list);
+      }catch{issue824(x,'history');}
+    }
+    try{
+      const tail=_vIsEnc(head)?await _vOpenJson(head,'m:'+id):head.messages;
+      if(!Array.isArray(tail))throw Error();
+      rows.push(...tail);
+    }catch{issue824(x,'history');}
+    return _normalizeMessageHistory(rows);
+  }
+}
+function normalize824(x){
+  const valid=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9-]{2,39}$/.test(v)&&!Object.prototype.hasOwnProperty.call(Object.prototype,v);
+  const seen=new Set();
+  x.chats=x.chats.filter(c=>{
+    const pid=c.peerId,id=typeof pid==='string'?pid.replace(/^group:/,''):'';
+    if(!seen.has(id)&&(valid(pid)||pid==='group:'+id&&/^[a-z0-9][a-z0-9_-]{2,63}$/.test(id)&&!Object.prototype.hasOwnProperty.call(Object.prototype,id))){
+      seen.add(id);c.peerName=String(c.peerName||id).slice(0,256);return true;
+    }
+    issue824(x,'chats');return false;
+  });
+  x.contacts=x.contacts.filter(c=>{if(valid(c.id)){c.name=String(c.name||c.id).slice(0,256);return true;}issue824(x,'contacts');return false;});
+  x.rules805={...x.rules805};
+  for(const k of Object.keys(groups805)){
+    const r=x.rules805[k];
+    if(!r||!Object.prototype.hasOwnProperty.call(modes805,r.mode)||![r.yes,r.no].every(a=>Array.isArray(a)&&a.length<=4096&&a.every(v=>valid(v)&&v!==x.myId))){
+      x.rules805[k]={mode:'none',yes:[],no:[]};issue824(x,'privacy');
+    }
+  }
+}
 async function make803(password,compact=false){
   if(!_vaultDEK||K.credentialLocked)throw Error('Unlock device first');
   if(password.length<12)throw Error('Нужен пароль от 12 символов');
   await progress820('Чтение переписки');
   const x={version:3,myId:MY_ID,secret:getDeviceSecret(),chats:(await loadChats()).map(c=>({...c})),
-    messages:Object.create(null),groups:[],...kcAccessPacket()};
-  x.contacts=loadContacts();
+    messages:Object.create(null),groups:[]};
+  try{Object.assign(x,kcAccessPacket());}
+  catch{
+    const blocked=lsGet('bc_blocked_contacts',[]);
+    if(!Array.isArray(blocked))throw Error('privacy');
+    Object.assign(x,{rules805:rules805(),inbox:true,calls:true,blocked});
+  }
+  x.contacts=loadContacts();normalize824(x);
   for(const c of x.chats){
     const id=c.peerId.startsWith('group:')?c.peerId.slice(6):c.peerId;
-    x.messages[id]=(await loadMsgs(id)).map(m=>{
+    x.messages[id]=(await exportRows824(id,x)).map(m=>{
       const row={id:typeof m.id==='number'?String(m.id):m.id,time:m.time??m.ts,
         text:m.text,caption:m.caption,senderId:m.senderId,type:m.type};
       if(typeof row.time==='string'&&/^\d{13}$/.test(row.time))row.time=Number(row.time);
+      if(typeof row.id!=='string'||!_SAFE_ID.test(row.id)||Object.prototype.hasOwnProperty.call(Object.prototype,row.id)){row.id=uid();issue824(x,'ids');}
+      if(!Number.isFinite(new Date(row.time).getTime())){row.time=Number.isFinite(new Date(Number(m.ts)).getTime())?Number(m.ts):0;issue824(x,'dates');}
+      for(const field of ['text','caption'])if(row[field]!=null&&typeof row[field]!=='string'){row[field]=String(row[field]);issue824(x,'texts');}
       if(!compact){
         for(const k of ['albumId','albumIndex','albumSize','albumTotal','sticker','setHash','setSlot','builtinPack','edited','call','reactions'])row[k]=m[k];
-        if(!m.videoNote&&!m.voice&&!m.file&&image819(m.media?.type))row.media=m.media;
+        row.replyTo=m.replyTo;
+        const a=attachment824(m);
+        if(a)row.local824={...a,duration:m.voiceDuration??m.duration??a.duration};
       }
       return row;
     });
@@ -7869,10 +8063,10 @@ async function merge803(x,restore){
       for(const m of rows){
         if(!ids.has(m.id)){next.push(m);ids.add(m.id);continue;}
         const i=pos.get(m.id),v=next[i];
-        if(v&&(m.media||m.sticker)&&!v.media&&!v.sticker&&!v.file&&!v.voice&&!v.videoNote&&v.type===m.type&&Date.parse(v.time)===Date.parse(m.time)&&
+        if(v&&(attachment824(m)||m.sticker)&&!v.media&&!v.sticker&&(!v.file||v.fileAvailable)&&!v.voice&&(!v.videoNote||v._vnPending)&&v.type===m.type&&Date.parse(v.time)===Date.parse(m.time)&&
           [m.text,m.caption,'Вложение не включено в копию'].includes(v.text)){
-          next[i]={...v,...m,reactions:v.reactions||{}};changed=true;
-        }else if(m.media)await deleteBlob(m.media.blobId);
+          next[i]={...v,file:null,fileAvailable:null,_vnPending:false,_voicePending:false,_photoPending:false,...m,reactions:v.reactions||{}};changed=true;
+        }else if(attachment824(m)?.blobId)await deleteBlob(attachment824(m).blobId);
       }
       if(!changed&&next.length===old.length)return;
       next.sort((a,b)=>Date.parse(a.time)-Date.parse(b.time));
@@ -7938,7 +8132,7 @@ async function exportAllData(){
   try{await export819();}finally{K.copy819=false;}
 }
 async function export819(){
-  const p=await _secPrompt({title:'Зашифрованная копия',text:'Профиль, ключ входа, контакты, группы, чаты, стикеры и сохранённые фотографии. Без видео, аудио, файлов и личных сеансов. До 512 МиБ. Сохраните пароль отдельно.',
+  const p=await _secPrompt({title:'Зашифрованная копия',text:'Профиль, ключ входа, контакты, группы, чаты, стикеры и скачанные вложения, включая музыку, документы, видео и голосовые сообщения. Без личных сеансов. До 2047 МиБ. Для восстановления нужна версия 8.0.24 или новее. Сохраните пароль отдельно.',
     fields:[{id:'a',label:'Новый пароль от 12 символов'},{id:'b',label:'Повторите пароль'}],ok:'Создать копию'});
   if(!p)return;
   if(p.a!==p.b||p.a.length<12){toast('Пароли должны совпадать и содержать от 12 символов','warn');return;}
@@ -7948,6 +8142,7 @@ async function export819(){
     K.export823=true;
     try{body=await make803(p.a,compact);}
     catch(e){
+      if(e.name==='AbortError')return;
       const stage=importView820?.label.textContent||'Чтение данных';
       hideImport820();
       if(e.message==='Unlock device first'){toast('Разблокируйте профиль и повторите экспорт','warn');return;}
@@ -7959,16 +8154,19 @@ async function export819(){
       if(!await compact823(reason))return;
       compact=true;continue;
     }finally{hideImport820();K.export823=false;}
-    const name='kchat-backup-'+(compact?'light-':'')+Date.now()+'.kchat';
-    if(window.KChatSave)return save819(body,name);
-    if(IS_MEDIAN||window.median?.share||window.gonative?.share){
+    const name='kchat-backup-'+(compact?'light-':body.partial824?'partial-':'')+Date.now()+'.kchat';
+    if(window.KChatSave){
+      const result=await save819(body,name);
+      if(result!=='retry')return;
+    }
+    if(IS_MEDIAN||window.median?.share||window.gonative?.share||window.showSaveFilePicker||navigator.share||window.KChatSave){
       const lighter=await saveMedian823(body,name,compact);
       if(!lighter)return;
       body=null;
       if(!await compact823('Уменьшить размер файла?'))return;
       compact=true;continue;
     }
-    download823(body,name);return;
+    if(await _secPrompt({title:'Копия проверена',text:name,ok:'Скачать файл'}))download823(body,name);return;
   }
 }
 function compact823(reason){
@@ -7980,20 +8178,41 @@ function download823(body,name){
   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
   toast('Проверьте файл в загрузках');
 }
+const slice824=12*1024*1024;
+function volume824(body,id,n){
+  const pos=new DataView(new ArrayBuffer(8));pos.setUint32(0,n);pos.setUint32(4,Math.ceil(body.size/slice824));
+  return new Blob(['KCHPART1',id,pos.buffer,body.slice(n*slice824,(n+1)*slice824)],{type:'application/octet-stream'});
+}
+async function join824(files){
+  if(files.length===1&&await files[0].slice(0,8).text()!=='KCHPART1')return files[0];
+  if(files.length>Math.ceil(max819/slice824))throw Error('size');
+  let group;const pieces=[];
+  for(const file of files){
+    const header=await file.slice(0,32).arrayBuffer(),pos=new DataView(header);
+    const id=Array.from(new Uint8Array(header,8,16)).join('.');
+    const n=pos.getUint32(24);group??=id;
+    if(DEC.decode(header.slice(0,8))!=='KCHPART1'||group!==id||n>=files.length||pos.getUint32(28)!==files.length||pieces[n]||
+      file.size<=32||file.size>slice824+32||(n<files.length-1&&file.size!==slice824+32))throw Error('parts');
+    pieces[n]=file.slice(32);
+  }
+  return new Blob(pieces);
+}
 async function saveMedian823(body,name,compact){
   const bridge=(await waitForMedianBridge())?.share||window.gonative?.share;
-  let native=typeof bridge?.downloadFile==='function'&&body.size<32*1024*1024;
+  let native=typeof bridge?.downloadFile==='function';
+  const multi=body.size>=32*1024*1024,count=Math.ceil(body.size/slice824),group=crypto.getRandomValues(new Uint8Array(16));
+  let index=0;
   let share=null;
   try{
     const files=[new File([body],name,{type:'application/octet-stream'})];
     if(navigator.share&&navigator.canShare?.({files}))share={files};
   }catch{}
   let picker=typeof window.showSaveFilePicker==='function';
-  let note='После сохранения проверьте наличие файла '+name+'.';
+  let note=multi&&native&&!picker?'':'После сохранения проверьте наличие файла '+name+'.';
   for(;;){
-    const action=picker?'Сохранить в файл':share?'Поделиться файлом':native?'Сохранить через Median':'Скачать файл';
+    const action=picker?'Сохранить в файл':native?(multi?'Сохранить часть '+(index+1)+' из '+count:'Сохранить через Median'):share?'Поделиться файлом':'Скачать файл';
     const choice=await _secPrompt({title:'Копия зашифрована · '+(body.size/1048576).toFixed(2)+' МиБ',
-      text:note,ok:action,extra:compact?'':'<button type="button" class="btn btn-ghost" data-alt>Уменьшить копию</button>'});
+      text:native&&multi&&!picker?'Для восстановления выберите все части вместе. Проверяйте каждую загрузку перед продолжением. '+note:note,ok:action,extra:compact?'':'<button type="button" class="btn btn-ghost" data-alt>Уменьшить копию</button>'});
     if(!choice)return false;
     if(choice.alt)return true;
     try{
@@ -8003,18 +8222,21 @@ async function saveMedian823(body,name,compact){
         try{await writer.write(body);await writer.close();}catch(e){try{await writer.abort();}catch{}throw e;}
         toast('Файл сохранён','ok');return false;
       }
-      if(share){await navigator.share(share);return false;}
+      if(!native&&share){await navigator.share(share);return false;}
       if(native){
-        const result=await bridge.downloadFile({url:await toDataURI(body),filename:name,open:false});
+        const volume=multi?volume824(body,group,index):body;
+        const filename=multi?name.slice(0,-6)+'-part-'+String(index+1).padStart(3,'0')+'.kchat':name;
+        const result=await bridge.downloadFile({url:await toDataURI(volume),filename,open:false});
         if(result===false||result?.success===false||result?.error)throw Error('save');
+        if(multi&&++index<count){note='Проверьте файл '+filename;continue;}
         native=false;
         note='Запрос передан Median. Проверьте загрузки. Если файл уже есть, закройте окно. Иначе попробуйте скачать его ещё раз.';
         continue;
       }
       download823(body,name);return false;
     }catch(e){
-      if(e.name==='AbortError')return false;
-      if(picker)picker=false;else if(share)share=null;else if(native)native=false;
+      if(e.name==='AbortError'){if(share&&!picker){share=null;note='Можно скачать копию напрямую.';continue;}return false;}
+      if(picker)picker=false;else if(native)native=false;else if(share)share=null;
       else{toast('Не удалось сохранить файл. Проверьте свободное место и разрешения приложения.','err');return false;}
       note='Не удалось сохранить файл выбранным способом. Попробуйте другой способ.';
     }
@@ -8026,11 +8248,13 @@ async function importAllData(e){
   try{await import819(e);}finally{hideImport820();K.copy819=false;}
 }
 async function import819(e){
-  const file=e.target.files?.[0];e.target.value='';if(!file)return;
-  if(!file.size||file.size>max819){toast('Нужен файл до 512 МиБ','err');return;}
+  const selection=Array.from(e.target.files||[]);e.target.value='';if(!selection.length)return;
+  let file;
+  try{file=await join824(selection);}catch{toast('Выберите один архив или все части одной копии вместе','warn');return;}
+  if(!file.size||file.size>max819){toast('Нужен файл до 2047 МиБ','err');return;}
   try{
     await progress820("Чтение файла");
-    const modern=await file.slice(0,8).text()==='KCHAT004';
+    const modern=['KCHAT004','KCHAT005'].includes(await file.slice(0,8).text());
     if(!modern&&file.size>copy803Size)throw Error('size');
     const x=modern?{version:3}:JSON.parse(await file.text());
     let pass='';
@@ -8055,14 +8279,20 @@ async function import819(e){
       await progress820('Открытие профиля');
       location.reload();return;
     }
-    if(!await _secPrompt({title:'Добавить историю?',text:'Добавим недостающие сообщения, фото, контакты и наборы. Вернём архив и закрепления из копии. Используйте только свою копию.',ok:'Добавить'}))return;
+    if(!await _secPrompt({title:'Добавить историю?',text:'Добавим недостающие сообщения, вложения, контакты и наборы. Вернём архив и закрепления из копии. Используйте только свою копию.',ok:'Добавить'}))return;
     if(data.more){
       const current=getMyProfile(),saved=data.more.profile;
       if((current.name||current.about||current.avatar!=='👤')&&(saved.name!==current.name||saved.about!==current.about||saved.avatar!==current.avatar))
         data.replaceProfile819=!!await _secPrompt({title:'Вернуть профиль из копии?',text:'Заменить текущее имя, описание и аватар? При отмене сохраним текущий профиль и продолжим импорт.',ok:'Заменить'});
     }
     await archive?.materialize();await merge803(data,false);renderChatList();closeSettingsModal();toast('Импорт завершён','ok');
-  }catch{toast('Неверный пароль, повреждённый файл или ошибка записи','err');}
+  }catch(e){
+    const reason=e.name==='QuotaExceededError'?'Недостаточно места для восстановления':
+      e.name==='OperationError'?'Не удалось расшифровать копию. Проверьте пароль и целостность файла.':
+      ['size','length'].includes(e.message)?'Копия скачана не полностью или повреждена':
+      'Ошибка восстановления на этапе «'+(importView820?.label.textContent||'Чтение файла')+'»';
+    toast(reason,'err');
+  }
 }
 const hl=(str,q)=>{if(!q)return str;const re=new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')})`,'gi');return str.replace(re,'<span class="search-highlight">$1</span>');};
 
@@ -8412,7 +8642,7 @@ window.delContact=(i,e)=>{
     }
   });
 };
-window.startChatWithContact=async id=>{id=contactId810(id);const ct=loadContacts().find(c=>c.id===id);await getOrCreateChat(id,ct?.name,ct?.avatar);await renderChatList();goHome();await new Promise(ok=>setTimeout(ok,120));if(currentScreen==='scr-home')await openChatById(id);};
+window.startChatWithContact=async id=>{const origin=currentScreen;id=contactId810(id);const ct=loadContacts().find(c=>c.id===id);await getOrCreateChat(id,ct?.name,ct?.avatar);await renderChatList();if(origin==='scr-contacts'){if(currentScreen===origin)await openChatById(id);return;}goHome();await new Promise(ok=>setTimeout(ok,120));if(currentScreen==='scr-home')await openChatById(id);};
 
 function initAvt(){}
 let _openChatAfterSave=false;
@@ -8577,6 +8807,7 @@ function goScreen(id){
       others.push(s);
     }
   });
+  if(id==='scr-chat'&&currentScreen!=='scr-chat')K.returnContacts824=currentScreen==='scr-contacts';
   currentScreen=id;
   if(id==='scr-chat'&&opt('hideArchive')){
     // Закрываем и временную строку, и открытый архив после перехода в переписку.
@@ -10836,7 +11067,7 @@ const gallery816=(()=>{
     if($('stickerPanel').classList.contains('open'))return closeStickerPanel();
     window._stickerUserOpen=true;openStickerPanel();
   };
-  return {open,close,reset,add,acceptFiles,picking:()=>!!picker&&valid(picker.s)};
+  return {open,close,reset,add,acceptFiles,back,shown,picking:()=>!!picker&&valid(picker.s)};
 })();
 window.triggerFileSelect=gallery816.open;
 function closeAttachSheet(){gallery816.close();}
@@ -11371,7 +11602,19 @@ async function sendMsg(){
         if(!pendingFiles.length)clearMediaPreview();else updateFilePreview();
       }
       if(done!==batch.length)return;
-    }else if(!await sendSingleMsg(text,null,null,pid,quote))return;
+    }else{
+      inp.value='';inp.style.height='';composer816();
+      let saved=false;
+      try{saved=!!await sendSingleMsg(text,null,null,pid,quote);}
+      finally{
+        if(activePid===pid&&!editId){
+          if(!saved){inp.value=raw+(inp.value?'\n'+inp.value:'');inp.dispatchEvent(new Event('input'));}
+          kcDraft(pid);
+        }
+      }
+      if(saved&&activePid===pid&&quote===replyTo)cancelReply();
+      return;
+    }
     if(activePid===pid&&inp.value===raw&&!editId){inp.value='';inp.style.height='';kcDraft(pid);}
     else if(lsGet('k7.draft.'+pid,'')===raw)lsDel('k7.draft.'+pid);
     if(activePid===pid&&quote===replyTo)cancelReply();
@@ -11409,6 +11652,10 @@ async function processSendQueue(caption,sendQueue,pid,quote){
 }
 
 
+// Suppress the button's focus transfer, preserving click and long press.
+for(const ev of ['pointerdown','mousedown'])$('sendBtn').addEventListener(ev,e=>{
+  if(e.button===0&&document.activeElement===$('messageInput'))e.preventDefault();
+},{capture:true,passive:false});
 $('sendBtn').addEventListener('click',e=>{if($('kPanel')||K.held||performance.now()<(K.noSendUntil||0)){e.preventDefault();return;}sendMsg().catch(console.warn);});
 $('messageInput').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMsg().catch(console.warn);}});
 $('messageInput').addEventListener('input',function(){
@@ -13724,7 +13971,7 @@ window.leaveChat=async()=>{
   const hlOld=document.querySelector('.msg-row-hl');if(hlOld)hlOld.remove();
   // Скрываем панель закреплённого при выходе из чата
   const pb=$('pinnedBar');if(pb)pb.classList.remove('visible');
-  goHome();
+  if(K.returnContacts824){K.returnContacts824=false;showContacts();}else goHome();
 };
 
 // ── Удаление личного чата: «у меня» или «у всех» (как в мессенджерах) ──
@@ -18029,12 +18276,12 @@ async function _pmSyncOwn(){
     const onSrv=new Set(srv.map(t=>t.id));
     for(const t of own){
       if(t.dirty&&onSrv.has(t.id)){try{_pmSend({type:'pmusic-meta',trackId:t.id,title:t.title,artist:t.artist||''});t.dirty=false;}catch(e){}}
-      if(onSrv.has(t.id)||t.err)continue;
+      if(onSrv.has(t.id)||t.err||t.localOnly824)continue;
       try{await _pmUpload(t);}
       catch(e){delete _pmProg[t.id];if(e&&e.reason){t.err=e.reason;_pmSaveOwn(_pmOwn().map(x=>x.id===t.id?{...x,err:e.reason}:x));toast(PM_ERR[e.reason]||'Не удалось загрузить трек','err');}else break;}
     }
     _pmSaveOwn(_pmOwn().map(x=>{const y=own.find(o=>o.id===x.id);return y?{...x,dirty:y.dirty}:x;}));
-    const ids=_pmOwn().map(t=>t.id);
+    const ids=_pmOwn().filter(t=>!t.localOnly824||onSrv.has(t.id)).map(t=>t.id);
     if(ids.length)try{_pmSend({type:'pmusic-order',order:ids});}catch(e){}
   }catch(e){}
   _pmSyncing=false;pmRefreshUI(true);
@@ -21043,5 +21290,61 @@ function kcInit(){
   refreshStatus();document.addEventListener('visibilitychange',refreshStatus);
 }
 kcInit();
+
+// Android's committed Back gesture and navigation button share one handler.
+// Only navigate away from the task once every visible layer is gone.
+(()=>{
+  const order=new WeakMap();let seq=0;
+  const layers='.modal-overlay.open,.autodel-sheet.open,#mediaViewer,.lightbox-overlay.open,#vidLightbox.open';
+  const notice=node=>{if(node?.matches?.(layers))order.set(node,++seq);};
+  new MutationObserver(list=>{
+    for(const r of list){
+      if(r.type==='childList')r.addedNodes.forEach(notice);
+      else if(!r.oldValue?.split(/\s+/).includes('open'))notice(r.target);
+    }
+  }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeOldValue:true,attributeFilter:['class']});
+  window.kChatBack824=()=>{
+    const open=id=>$(id)?.classList.contains('open');
+    if(_bioLocked)return false;
+    if(open('confirmOverlay')){$('confirmNoBtn').click();return true;}
+    if(open('dangerConfirmDialog')){_closeDangerDialog();return true;}
+    if(kcHold?.layer){kcPeekBack(kcHold);return true;}
+    if(_ctx||_emo){closeAll();return true;}
+    const top=[...document.querySelectorAll(layers)].sort((a,b)=>(order.get(a)||0)-(order.get(b)||0)).pop();
+    if(top){
+      switch(top.id){
+        case 'restore820':return true;
+        case 'mediaViewer':top.querySelector('[data-a="close"]')?.click();break;
+        case 'vidLightbox':window.closeVideoLightbox();break;
+        case 'lightboxOverlay':window.closeLightbox();break;
+        case 'kPanel':kcDismiss();break;
+        case 'settingsModal':window.settingsBack();break;
+        case 'autoDelCustomSheet':closeAutoDelCustomSheet();break;
+        case 'autoDelSheet':closeAutoDelSheet();break;
+        default:(top.querySelector('[data-no],.back-btn,.autodel-backdrop')||top).click();
+      }
+      return true;
+    }
+    if(gallery816.shown()){gallery816.back();return true;}
+    if(open('hdrMenu')){$('hdrMenu').classList.remove('open');return true;}
+    if(open('stickerPanel')){closeStickerPanel();return true;}
+    if(CALL&&!CALL.mini){CALL.mini=true;_callUI();kcResumeView();return true;}
+    if(currentScreen==='scr-chat'){
+      if(selectionMode)exitSelectionMode();
+      else if(open('msgSearchBar'))closeMsgSearch();
+      else if(editId)cancelEdit();
+      else if(replyTo)cancelReply();
+      else if(isRecording||_vnRecording)return true;
+      else leaveChat();
+      return true;
+    }
+    if(currentScreen==='scr-share'){closeShareScreen();return true;}
+    if(currentScreen==='scr-contacts'){goHome();return true;}
+    if(fabOpen){closeFab();return true;}
+    if($('homeSearch').value){$('homeSearch').value='';$('homeSearch').dispatchEvent(new Event('input'));return true;}
+    if(K.inArchive){kcArchiveView(false);return true;}
+    return false;
+  };
+})();
 
 })();
