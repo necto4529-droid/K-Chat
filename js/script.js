@@ -392,7 +392,10 @@ async function saveToGallery(dataUrlOrBlobId,mimeType,fileName,isBlob){
     const isVideo=mimeType&&mimeType.startsWith('video/');
     const ext=isVideo?(fileName?.split('.').pop()||'mp4'):(fileName?.split('.').pop()||'jpg');
     const name=fileName||('kchat_'+(isVideo?'video':'photo')+'_'+Date.now()+'.'+ext);
-    if(window.KChatSave)return await save819(blob,name);
+    if(window.KChatSave){
+      const type=(blob.type.startsWith('image/')?blob.type:mimeType||'image/jpeg').split(';')[0].toLowerCase().replace(/^image\/jpg$/,'image/jpeg');
+      return await save819(blob,name,!isVideo&&/^image\/(jpeg|png|gif|webp|heic|heif|avif|bmp)$/.test(type)?type:undefined);
+    }
 
     // ── Внутри приложения Median.co (Android/iOS) ──
     if(IS_MEDIAN){
@@ -527,7 +530,7 @@ async function copyToClipboard(text){try{if(navigator.clipboard?.writeText){awai
 var _vaultDEK=null,_vaultMeta=null,_vaultFailOpen=false;
 var _vaultResolve=null;
 var _vaultReady=new Promise(function(r){_vaultResolve=r;});
-const _SLS_PREFIXES=['k7.privacy805.', 'k7.scope805.','bc_fcm_token_v1','k7.thumbs73','bc_pm_cache_v1','k7.receipts.','k7.lastHidden.','k7.draft.', 'k7.position.', 'k7.keyAlert.', 'k7.folders', 'k7.status.', 'bc_outbox_v2','bc_pinned_','bc_chats'];
+const _SLS_PREFIXES=['k7.pickReturn','k7.privacy805.', 'k7.scope805.','bc_fcm_token_v1','k7.thumbs73','bc_pm_cache_v1','k7.receipts.','k7.lastHidden.','k7.draft.', 'k7.position.', 'k7.keyAlert.', 'k7.folders', 'k7.status.', 'bc_outbox_v2','bc_pinned_','bc_chats'];
 const _slsMem=new Map(),_slsChain=new Map();
 var _slsLoaded=false;
 const _slsIs=k=>typeof k==='string'&&_SLS_PREFIXES.some(p=>k===p||k.startsWith(p));
@@ -3048,7 +3051,7 @@ function _wsTakeOver(){
 }
 function kcActiveChat(){
   if(!activePid||activePid===MY_ID||K.opened!==activePid||K.transition||currentScreen!=='scr-chat'||
-    document.hidden||K.nativePaused||_bioLocked||(CALL&&!CALL.mini))return null;
+    document.hidden||K.nativePaused||K.pickerLocked||_bioLocked||(CALL&&!CALL.mini))return null;
   // Панель стикеров и клавиатура оставляют пользователя в диалоге.
   if(document.querySelector('.modal-overlay.open,.lightbox-overlay.open,#mediaViewer,#kPanel,.vid-lightbox.open'))return null;
   return activePid.toLowerCase();
@@ -7412,7 +7415,7 @@ async function progress820(stage,done=0,total=0){
 }
 
 let saving819=false;
-async function save819(blob,name){
+async function save819(blob,name,albumMime){
   const port=window.KChatSave;
   if(saving819)throw Error('Сохранение уже запущено');
   saving819=true;
@@ -7421,17 +7424,22 @@ async function save819(blob,name){
       const timer=setTimeout(()=>reject(Error('timeout')),180000);
       port.onmessage=e=>{
         clearTimeout(timer);
-        if(e.data==='ok')resolve();
+        if(e.data==='ok'||e.data==='gallery')resolve(e.data);
+        else if(e.data==='denied')reject(new DOMException('save','NotAllowedError'));
         else reject(new DOMException('save',e.data==='cancel'?'AbortError':'OperationError'));
       };
       port.postMessage(value);
     });
-    await send(JSON.stringify({name,size:blob.size}));
+    await send(JSON.stringify({name,size:blob.size,albumMime}));
     const step=192*1024;
     for(let i=0;i<blob.size;i+=step)await send(payloadToB64(await blob.slice(i,i+step).arrayBuffer()));
-    await send('finish');
-    toast('Файл сохранён','ok');
-  }catch(e){if(e.name!=='AbortError')toast('Не удалось сохранить файл','err');}
+    const result=await send('finish');
+    toast(result==='gallery'?'Фото сохранено в галерее · K-Chat':'Файл сохранён','ok');
+  }catch(e){
+    if(albumMime)try{port.postMessage('abort');}catch{}
+    if(e.name==='NotAllowedError')toast('Разрешите сохранение фото в настройках Android','warn');
+    else if(e.name!=='AbortError')toast('Не удалось сохранить файл','err');
+  }
   finally{port.onmessage=null;saving819=false;}
 }
 const hash819=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
@@ -9926,6 +9934,10 @@ const gallery816=(()=>{
     const field=$(capture?'capture816':kind==='photo'?'mediaInput':kind==='video'?'videoInput':'fileInput');
     if(capture)field.accept=kind==='photo'?'image/*':'video/*';
     picker={s:state,field,kind};_nativePickerOpen=true;ignoreNextVisibilityReturn=true;
+    if(window.KChatLife){
+      kcRemember();
+      lsSet('k7.pickReturn',{pid:activePid,owner:MY_ID,at:Date.now()});
+    }
     field.value='';field.click();
   }
   const folder=document.createElement('input');
@@ -9975,6 +9987,7 @@ const gallery816=(()=>{
   function take(field){
     const p=picker;if(!p||field!==p.field)return null;
     picker=null;_nativePickerOpen=false;ignoreNextVisibilityReturn=false;
+    if(window.KChatLife)lsDel('k7.pickReturn');
     return valid(p.s)&&(shown()||p.kind==='files')&&!p.s.busy?p:null;
   }
   for(const id of ['capture816','fileInput','mediaInput','videoInput']){
@@ -10655,7 +10668,7 @@ const gallery816=(()=>{
     if($('stickerPanel').classList.contains('open'))return closeStickerPanel();
     window._stickerUserOpen=true;openStickerPanel();
   };
-  return {open,close,reset,add,acceptFiles};
+  return {open,close,reset,add,acceptFiles,picking:()=>!!picker&&valid(picker.s)};
 })();
 window.triggerFileSelect=gallery816.open;
 function closeAttachSheet(){gallery816.close();}
@@ -13811,6 +13824,8 @@ document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='hidden'){
     wsAudit('app_hidden');
     lastHiddenTime=Date.now();
+    // Android may dispatch change/cancel before visibilitychange. Keep the reason for this trip.
+    K.pickerTrip=!!((_nativePickerOpen||gallery816.picking())&&activePid&&currentScreen==='scr-chat');
     if(_nativePickerOpen){
       wsAudit('native_media_picker_hidden');
       return;
@@ -13826,7 +13841,7 @@ document.addEventListener('visibilitychange',()=>{
     if(wsUp) wsSend({type:'presence-hide'});
   } else {
     wsAudit('app_visible');
-    const wasNativePicker=_nativePickerOpen;
+    const wasNativePicker=K.pickerTrip||_nativePickerOpen;
     _nativePickerOpen=false;
     ensureWS();
     if(IS_MEDIAN)setTimeout(_probeMedianWebSocket,350);
@@ -13834,7 +13849,7 @@ document.addEventListener('visibilitychange',()=>{
     const hd=Date.now()-lastHiddenTime;
     if(wasNativePicker){ignoreNextVisibilityReturn=false;}
     else if(ignoreNextVisibilityReturn){ignoreNextVisibilityReturn=false;}
-    else if(hd>3000){if(activePid)leaveChat();else goHome();}
+    else if(hd>3000&&!K.pickerLocked){if(activePid)leaveChat();else goHome();}
     else if(activePid&&wsUp)wsSend({type:'query-presence',target:activePid});
   }
 });
@@ -16199,6 +16214,8 @@ init803().then(async()=>{
   await migrateLocalStorageMessages();
   await hideProfilePlaceholders812().catch(()=>wsAudit('pending_preview_check'));
   initAvt();goScreen('scr-home');renderChatList();ensureWS();
+  K.homeReady=true;
+  recoverAttachmentChat().catch(storageWarning);
   const idle=window.requestIdleCallback||((fn)=>setTimeout(fn,450));
   idle(()=>warmAllChatKeys().catch(()=>{}));
 }).catch(()=>{K.credentialLocked=true;toast('Не удалось открыть локальные данные. Не очищайте хранилище.','err');});
@@ -18402,9 +18419,9 @@ function _vaultWipeEverything(){
   setTimeout(()=>location.reload(),300);
 }
 // Экран разблокировки (режим «пароль приложения»): возвращает сырой DEK после верного пароля.
-function _vaultUnlockUI(rec){
+function _vaultUnlockUI(rec,modal=false){
   return new Promise(resolve=>{
-    const box=document.createElement('div');box.id='vaultLock';
+    const box=document.createElement(modal?'dialog':'div');box.id='vaultLock';
     box.innerHTML=`<div class="vl-box"><div class="vl-ico"><svg class="lucide-icon lucide" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
       <div class="vl-title">K-Chat заблокирован</div><div class="vl-sub">Введите пароль приложения</div>
       <input class="input vl-input" id="vlPin" type="password" autocomplete="current-password" placeholder="Пароль" autocapitalize="off" spellcheck="false">
@@ -18412,6 +18429,10 @@ function _vaultUnlockUI(rec){
       <button class="btn" id="vlGo">Разблокировать</button>
       <button class="vl-reset" id="vlReset">Забыли пароль? Стереть данные</button></div>`;
     document.body.appendChild(box);
+    if(modal){
+      box.oncancel=e=>e.preventDefault();
+      box.showModal();
+    }
     const inp=box.querySelector('#vlPin'),err=box.querySelector('#vlErr'),go=box.querySelector('#vlGo');
     let busy=false;
     const fail=()=>JSON.parse(localStorage.getItem(VAULT_FAIL_KEY)||'{"n":0,"until":0}');
@@ -18424,6 +18445,7 @@ function _vaultUnlockUI(rec){
         const kek=await _vPinKek(pin,rec.salt,rec.iter||VAULT_PBKDF2_ITER);
         const dek=await _vUnwrap(kek,rec);
         localStorage.removeItem(VAULT_FAIL_KEY);
+        if(modal)box.close();
         box.remove();resolve(dek);return;
       }catch(e){
         const n=(f.n||0)+1,wait=n>=3?Math.min(Math.pow(2,n-3)*1000,300000):0;
@@ -18437,16 +18459,24 @@ function _vaultUnlockUI(rec){
     tick();setTimeout(()=>inp.focus(),150);
   });
 }
-// Автоблокировка: после ухода в фон на заданное время страница перезагружается и снова просит пароль.
+// Автоблокировка сохраняет выбор вложений до повторного ввода пароля.
 (function(){
   let hiddenAt=0;
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){hiddenAt=Date.now();return;}
-    if(!hiddenAt||_vaultMeta?.mode!=='pin')return;
+    if(document.hidden){if(!hiddenAt)hiddenAt=Date.now();return;}
+    const picking=K.pickerTrip;
+    K.pickerTrip=false;
+    if(!hiddenAt||_vaultMeta?.mode!=='pin'||K.pickerLocked){hiddenAt=0;return;}
     const sec=Number(localStorage.getItem(VAULT_AUTOLOCK_KEY)??60);
-    if(sec<0)return;                                    // «никогда»
+    if(sec<0){hiddenAt=0;return;}                       // «никогда»
     if(Date.now()-hiddenAt>=sec*1000){
-      Promise.allSettled([..._slsChain.values()]).then(()=>location.reload());
+      // Reload destroys the FileList and the pending WebView callback. Require the same PIN in a modal.
+      if(picking&&activePid&&currentScreen==='scr-chat'&&typeof HTMLDialogElement!=='undefined'){
+        K.pickerLocked=true;
+        _vaultUnlockUI(_vaultMeta,true).then(raw=>{
+          raw.fill(0);K.pickerLocked=false;kcResumeView();_sendActiveChatState();
+        }).catch(()=>location.reload());
+      }else Promise.allSettled([..._slsChain.values()]).then(()=>location.reload());
     }
     hiddenAt=0;
   });
@@ -18766,7 +18796,7 @@ Object.assign(window,{
 // K-Chat 7 · Чтение и навигация
 function kcPreview(t){return String(t||'').replace(/\|\|[\s\S]*?(?:\|\||$)/g,'••••').slice(0,55);}
 function kcVisible(pid){
-  return !!pid&&pid===activePid&&K.opened===pid&&!K.transition&&!document.hidden&&!_bioLocked&&
+  return !!pid&&pid===activePid&&K.opened===pid&&!K.transition&&!document.hidden&&!K.pickerLocked&&!_bioLocked&&
     currentScreen==='scr-chat'&&(!CALL||CALL.mini)&&!$('kPanel')&&!document.querySelector('.modal-overlay.open,.lightbox.open,#stickerPanel.open');
 }
 function kcRows(){return [...$('messagesArea').querySelectorAll('.msg-row[data-msgid],.sys-msg[data-msgid]')];}
@@ -20741,6 +20771,18 @@ function kcCalls(){
   });
 }
 
+// Recreated Activity cannot reuse the old WebView file callback. Resume only that conversation.
+async function recoverAttachmentChat(){
+  if(!K.homeReady||!K.pickerLost)return;
+  K.pickerLost=false;
+  const saved=lsGet('k7.pickReturn',null);
+  lsDel('k7.pickReturn');
+  if(!saved||saved.owner!==MY_ID||Date.now()-saved.at>86400000)return;
+  const chats=await loadChats();
+  if(currentScreen!=='scr-home'||activePid||!chats.some(c=>c.peerId===saved.pid))return;
+  await window.openChatById(saved.pid);
+  if(activePid===saved.pid)toast('Android перезапустил приложение. Выберите файл ещё раз.','warn');
+}
 function kcInit(){
   $('keyAlert').onclick=()=>{if(activePid)openSafetyCode(activePid);};
   setInterval(()=>watchKey().catch(()=>{}),45000);
@@ -20748,6 +20790,7 @@ function kcInit(){
   if(window.KChatLife){
     K.nativeBridge=true;
     window.KChatLife.onmessage=e=>{
+      if(e.data==='pickerLost'){K.pickerLost=true;recoverAttachmentChat().catch(storageWarning);}
       if(e.data==='save')kcNativeSave();
       if(e.data==='restore')kcNativeReturn();
     };
