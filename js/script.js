@@ -7512,23 +7512,24 @@ async function save819(blob,name,albumMime){
       const timer=setTimeout(()=>reject(Error('timeout')),180000);
       port.onmessage=e=>{
         clearTimeout(timer);
-        if(e.data==='ok'||e.data==='gallery')resolve(e.data);
+        if(e.data==='ok'||e.data==='gallery'||backup&&['verified','unconfirmed'].includes(e.data))resolve(e.data);
         else if(e.data==='denied')reject(new DOMException('save','NotAllowedError'));
         else reject(new DOMException('save',e.data==='cancel'?'AbortError':'OperationError'));
       };
       port.postMessage(value);
     });
-    await send(JSON.stringify({name,size:blob.size,albumMime}));
+    await send(JSON.stringify({name,size:blob.size,albumMime,verify825:backup||undefined}));
     const step=192*1024;
     for(let i=0;i<blob.size;i+=step){
       if(backup&&i%(8*step)===0){K.export823=true;await progress820('Запись файла',i,blob.size);}
       await send(payloadToB64(await blob.slice(i,i+step).arrayBuffer()));
     }
     const result=await send('finish');
+    if(backup)return result==='verified'?'verified':'unconfirmed';
     toast(result==='gallery'?'Фото сохранено в галерее · K-Chat':'Файл сохранён','ok');
   }catch(e){
     try{port.postMessage('abort');}catch{}
-    if(!albumMime&&name.endsWith('.kchat')&&e.name!=='AbortError')return 'retry';
+    if(backup)return e.name==='AbortError'?'cancel':'retry';
     if(e.name==='NotAllowedError')toast('Разрешите сохранение фото в настройках Android','warn');
     else if(e.name!=='AbortError')toast('Не удалось сохранить файл','err');
   }
@@ -7710,10 +7711,20 @@ function install824(m,a,blobId){
 async function source824(a){
   if(a.blobId){
     const src=await kcUploadSource(a.blobId).catch(()=>null);
-    if(src)return src;
+    if(src?.size)return src;
   }
-  if(a.data instanceof Blob)return a.data;
-  if(typeof a.data==='string'&&/^data:[^,]*;base64,/i.test(a.data))return new Blob([base64ToArrayBuffer(a.data.split(',')[1])]);
+  if(a.data instanceof Blob&&a.data.size)return a.data;
+  if(a.data instanceof ArrayBuffer||ArrayBuffer.isView(a.data))return new Blob([a.data]);
+  if(typeof a.data==='string'&&/^data:[^,]*;base64,/i.test(a.data)){
+    try{
+      const data=base64ToArrayBuffer(a.data.split(',')[1]);
+      if(data.byteLength)return new Blob([data]);
+    }catch{}
+  }
+  if(a.legacy825){
+    const src=await kcUploadSource(a.legacy825).catch(()=>null);
+    if(src?.size)return src;
+  }
   return null;
 }
 function issue824(x,k){x.issues824??={};x.issues824[k]=(x.issues824[k]||0)+1;}
@@ -7755,20 +7766,27 @@ async function archive819(x,password,compact=false){
       local824:{kind:'file',type:t.mime,name:t.title,blobId:pmKey(MY_ID,t.id),duration:t.duration}});
   }
   const sources=[...Object.values(x.messages),music];
-  const photos=[];let size=0,done=0,total=0;
+  const photos=[],examples=[];let size=0,done=0,total=0;
+  function unavailable(m,a,reason){
+    issue824(x,reason);
+    if(examples.length<5){
+      const label=a.name||m.title||({photo:'Фото',note:'Видеокружок',voice:'Голосовое сообщение',file:'Файл'}[a.kind]);
+      examples.push([a.chat825||'Музыка профиля',m.time?new Date(m.time).toLocaleDateString('ru-RU'):'',label].filter(Boolean).map(v=>String(v).slice(0,42)).join(' · '));
+    }
+  }
   for(const rows of sources)for(const m of rows)if(m.local824)total++;
   for(const rows of sources)for(const m of rows){
     const a=m.local824;if(!a)continue;delete m.local824;
     await progress820('Вложения',++done,total);
     const src=await source824(a).catch(()=>null);
-    if(!src?.size||(rows===music&&src.size>15*1024*1024)){issue824(x,'missing');continue;}
+    if(!src?.size||(rows===music&&src.size>15*1024*1024)){unavailable(m,a,a.pending?'pending':'missing');continue;}
     const info=descriptor824(a,src.size),n=photos.length;
     const len=src.size+28*Math.ceil(src.size/block824);
     if(size+len>max819)throw Error('Копия больше 2047 МиБ');
     const parts=[];
     for(let i=0;i<src.size;i+=block824){
       const bytes=await src.slice(i,i+block824).arrayBuffer().catch(()=>null);
-      if(!bytes||bytes.byteLength!==Math.min(block824,src.size-i)){issue824(x,'missing');break;}
+      if(!bytes||bytes.byteLength!==Math.min(block824,src.size-i)){unavailable(m,a,'unreadable');break;}
       parts.push(new Blob([await encData(bytes,key,aad819(n+'/'+i))]));
     }
     if(parts.length!==Math.ceil(src.size/block824))continue;
@@ -7778,8 +7796,8 @@ async function archive819(x,password,compact=false){
   if(x.issues824){
     hideImport820();
     const r=x.issues824;
-    const details=Object.entries(r).map(([k,v])=>({history:'Нечитаемые блоки переписки',chats:'Повторные или неверные ID чатов',ids:'Заменённые ID сообщений',contacts:'Неверные контакты',texts:'Преобразованные текстовые поля',privacy:'Повреждённые правила доступа заменены на «Никто»',missing:'Недоступные вложения',sets:'Наборы стикеров',folders:'Папки',avatar:'Аватар',settings:'Настройки',dates:'Исправленные даты'}[k]+' — '+v)).join(', ');
-    if(!await _secPrompt({title:'Часть данных недоступна',text:details+'. '+(r.missing?'Можно отменить экспорт и сначала скачать вложения. ':'')+'Сохранить копию с указанными ограничениями?',ok:'Сохранить доступное'}))throw new DOMException('cancel','AbortError');
+    const details=Object.entries(r).map(([k,v])=>({history:'Нечитаемые блоки переписки',chats:'Повторные или неверные ID чатов',ids:'Заменённые ID сообщений',contacts:'Неверные контакты',texts:'Преобразованные текстовые поля',privacy:'Повреждённые правила доступа заменены на «Никто»',pending:'Не скачано',unreadable:'Ошибка чтения части файла',missing:'Нет доступной локальной копии',sets:'Наборы стикеров',folders:'Папки',avatar:'Аватар',settings:'Настройки',dates:'Исправленные даты'}[k]+' — '+v)).join(', ');
+    if(!await _secPrompt({title:'Часть данных недоступна',text:details+'. '+(examples.length?'Примеры — '+examples.join(' / ')+'. ':'')+(r.missing||r.pending?'Можно отменить экспорт и сначала скачать вложения. ':'')+'Сохранить копию с указанными ограничениями?',ok:'Сохранить доступное'}))throw new DOMException('cancel','AbortError');
   }
   await progress820('Проверка данных');
   const raw=ENC.encode(JSON.stringify(clean803(x,true)));
@@ -8020,7 +8038,12 @@ async function make803(password,compact=false){
         for(const k of ['albumId','albumIndex','albumSize','albumTotal','sticker','setHash','setSlot','builtinPack','edited','call','reactions'])row[k]=m[k];
         row.replyTo=m.replyTo;
         const a=attachment824(m);
-        if(a)row.local824={...a,duration:m.voiceDuration??m.duration??a.duration};
+        if(a){
+          const pending=!!(m.fileAvailable||m._photoPending||m._voicePending||m._vnPending||typeof m.file==='string');
+          const suffix=m.media?'_media':m.voice?'_voice':m.file&&typeof m.file==='object'?'_file':'';
+          const legacy825=!pending&&!a.blobId&&suffix&&/^m_[a-f0-9]{32}$/.test(m.id)?m.id+suffix:null;
+          row.local824={...a,name:a.name||m.fileAvailable?.name,legacy825,pending,chat825:c.peerName,duration:m.voiceDuration??m.duration??a.duration};
+        }
       }
       return row;
     });
@@ -8155,18 +8178,7 @@ async function export819(){
       compact=true;continue;
     }finally{hideImport820();K.export823=false;}
     const name='kchat-backup-'+(compact?'light-':body.partial824?'partial-':'')+Date.now()+'.kchat';
-    if(window.KChatSave){
-      const result=await save819(body,name);
-      if(result!=='retry')return;
-    }
-    if(IS_MEDIAN||window.median?.share||window.gonative?.share||window.showSaveFilePicker||navigator.share||window.KChatSave){
-      const lighter=await saveMedian823(body,name,compact);
-      if(!lighter)return;
-      body=null;
-      if(!await compact823('Уменьшить размер файла?'))return;
-      compact=true;continue;
-    }
-    if(await _secPrompt({title:'Копия проверена',text:name,ok:'Скачать файл'}))download823(body,name);return;
+    return saveBackup825(body,name);
   }
 }
 function compact823(reason){
@@ -8176,7 +8188,6 @@ function download823(body,name){
   const url=URL.createObjectURL(body);
   const a=document.createElement('a');a.href=url;a.download=name;
   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
-  toast('Проверьте файл в загрузках');
 }
 const slice824=12*1024*1024;
 function volume824(body,id,n){
@@ -8197,50 +8208,110 @@ async function join824(files){
   }
   return new Blob(pieces);
 }
-async function saveMedian823(body,name,compact){
-  const bridge=(await waitForMedianBridge())?.share||window.gonative?.share;
-  let native=typeof bridge?.downloadFile==='function';
+async function sameBackup825(body,other){
+  if(!other||body.size!==other.size||!body.size)return false;
+  const step=1024*1024;
+  for(let i=0;i<body.size;i+=step){
+    const [a,b]=await Promise.all([body,other].map(f=>f.slice(i,i+step).arrayBuffer()));
+    if(a.byteLength!==b.byteLength||a.byteLength!==Math.min(step,body.size-i))return false;
+    const left=new Uint8Array(a),right=new Uint8Array(b);
+    for(let n=0;n<left.length;n++)if(left[n]!==right[n])return false;
+  }
+  return true;
+}
+async function writeBackup825(body,handle){
+  const writer=await handle.createWritable();
+  try{await writer.write(body);await writer.close();}
+  catch(e){try{await writer.abort();}catch{}throw e;}
+  return sameBackup825(body,await handle.getFile());
+}
+async function saveBackup825(body,name){
+  const bridge=window.median?.share||window.gonative?.share||(!window.KChatSave&&IS_MEDIAN?(await waitForMedianBridge())?.share:null);
+  const picker=typeof window.showSaveFilePicker==='function',folder=typeof window.showDirectoryPicker==='function';
+  const median=typeof bridge?.downloadFile==='function';
   const multi=body.size>=32*1024*1024,count=Math.ceil(body.size/slice824),group=crypto.getRandomValues(new Uint8Array(16));
-  let index=0;
-  let share=null;
+  let index=0,share=null;
   try{
     const files=[new File([body],name,{type:'application/octet-stream'})];
     if(navigator.share&&navigator.canShare?.({files}))share={files};
   }catch{}
-  let picker=typeof window.showSaveFilePicker==='function';
-  let note=multi&&native&&!picker?'':'После сохранения проверьте наличие файла '+name+'.';
-  for(;;){
-    const action=picker?'Сохранить в файл':native?(multi?'Сохранить часть '+(index+1)+' из '+count:'Сохранить через Median'):share?'Поделиться файлом':'Скачать файл';
-    const choice=await _secPrompt({title:'Копия зашифрована · '+(body.size/1048576).toFixed(2)+' МиБ',
-      text:native&&multi&&!picker?'Для восстановления выберите все части вместе. Проверяйте каждую загрузку перед продолжением. '+note:note,ok:action,extra:compact?'':'<button type="button" class="btn btn-ghost" data-alt>Уменьшить копию</button>'});
-    if(!choice)return false;
-    if(choice.alt)return true;
-    try{
-      if(picker){
-        const handle=await window.showSaveFilePicker({suggestedName:name});
-        const writer=await handle.createWritable();
-        try{await writer.write(body);await writer.close();}catch(e){try{await writer.abort();}catch{}throw e;}
-        toast('Файл сохранён','ok');return false;
-      }
-      if(!native&&share){await navigator.share(share);return false;}
-      if(native){
+  return new Promise(resolve=>{
+    const overlay=kcEl('div','modal-overlay open'),panel=kcEl('div','modal');
+    overlay.id='saveBackup825';overlay.style.zIndex='10050';panel.style.maxHeight='90vh';panel.style.overflowY='auto';
+    panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');
+    const status=kcEl('div','sec-dlg-text');status.setAttribute('aria-live','polite');
+    const file=kcEl('input');file.type='file';file.multiple=true;file.hidden=true;
+    const controls=kcEl('div');controls.style.display='grid';controls.style.gap='8px';
+    panel.append(kcEl('div','modal-handle'),kcEl('div','modal-title','Сохранить резервную копию'),
+      kcEl('div','sec-dlg-text',name+' · '+(body.size/1048576).toFixed(2)+' МиБ'),status,controls,file);
+    overlay.append(panel);
+    let busy=false,closed=false;
+    const finish=()=>{if(closed)return;closed=true;overlay.remove();resolve();};
+    const verified=()=>{finish();toast(body.partial824?'Неполная копия сохранена и проверена':name.includes('-light-')?'Облегчённая копия сохранена и проверена':'Копия сохранена и проверена','ok');};
+    const unconfirmed='Запись не подтверждена. Нажмите «Проверить файл» и выберите сохранённую копию или повторите сохранение.';
+    const failed='Не удалось подтвердить запись. Проверьте свободное место или выберите другую папку.';
+    async function run(fn){
+      if(busy||closed)return;
+      busy=true;
+      for(const b of controls.children)b.disabled=true;
+      status.textContent='Дождитесь окончания записи и проверки…';
+      try{await fn();}catch(e){status.textContent=e.name==='AbortError'?'Выбор отменён. Копия готова к повторному сохранению.':failed;}
+      finally{busy=false;for(const b of controls.children)b.disabled=false;}
+    }
+    function add(label,fn){
+      const b=kcEl('button',controls.childElementCount?'btn btn-ghost':'btn',label);b.type='button';
+      b.onclick=()=>run(fn);controls.append(b);return b;
+    }
+    if(window.KChatSave)add('Скачать резервную копию',async()=>{
+      overlay.style.visibility='hidden';
+      let result;
+      try{result=await save819(body,name);}finally{overlay.style.visibility='';}
+      if(result==='verified')return verified();
+      status.textContent=result==='cancel'?'Сохранение отменено. Выберите папку ещё раз.':result==='retry'?failed:unconfirmed;
+    });
+    if(picker)add(window.KChatSave?'Выбрать файл':'Скачать резервную копию',async()=>{
+      const h=await window.showSaveFilePicker({suggestedName:name,startIn:'downloads'});
+      if(await writeBackup825(body,h))verified();else status.textContent=failed;
+    });
+    if(folder)add('Выбрать папку',async()=>{
+      const dir=await window.showDirectoryPicker({mode:'readwrite'});
+      const unique=name.slice(0,-6)+'-'+uid().slice(-8)+'.kchat';
+      const h=await dir.getFileHandle(unique,{create:true});
+      if(await writeBackup825(body,h))verified();else status.textContent=failed;
+    });
+    if(share)add('Поделиться файлом',async()=>{await navigator.share(share);status.textContent=unconfirmed;});
+    if(median){
+      const label=()=>multi?'Открыть часть '+(index+1)+' из '+count:'Открыть через Median';
+      const part=add(label(),async()=>{
         const volume=multi?volume824(body,group,index):body;
         const filename=multi?name.slice(0,-6)+'-part-'+String(index+1).padStart(3,'0')+'.kchat':name;
-        const result=await bridge.downloadFile({url:await toDataURI(volume),filename,open:false});
-        if(result===false||result?.success===false||result?.error)throw Error('save');
-        if(multi&&++index<count){note='Проверьте файл '+filename;continue;}
-        native=false;
-        note='Запрос передан Median. Проверьте загрузки. Если файл уже есть, закройте окно. Иначе попробуйте скачать его ещё раз.';
-        continue;
-      }
-      download823(body,name);return false;
-    }catch(e){
-      if(e.name==='AbortError'){if(share&&!picker){share=null;note='Можно скачать копию напрямую.';continue;}return false;}
-      if(picker)picker=false;else if(native)native=false;else if(share)share=null;
-      else{toast('Не удалось сохранить файл. Проверьте свободное место и разрешения приложения.','err');return false;}
-      note='Не удалось сохранить файл выбранным способом. Попробуйте другой способ.';
+        const url=await toDataURI(volume);
+        let timer;
+        try{
+          const reply=await Promise.race([bridge.downloadFile({url,filename,open:true}),new Promise((_,no)=>{timer=setTimeout(()=>no(Error('timeout')),30000);})]);
+          if(reply===false||reply?.success===false||reply?.error)throw Error('download');
+        }finally{clearTimeout(timer);}
+        status.textContent=multi?'Сохраните '+filename+'. После последней части выберите все части вместе для проверки.':unconfirmed;
+        if(multi){index=(index+1)%count;part.textContent=label();}
+      });
     }
-  }
+    add('Скачать через браузер',()=>{download823(body,name);status.textContent=unconfirmed;});
+    add('Проверить файл',()=>{file.click();status.textContent=unconfirmed;});
+    file.onchange=()=>{
+      const files=Array.from(file.files||[]);file.value='';if(!files.length)return;
+      run(async()=>{
+        status.textContent='Сравниваем файлы…';
+        let chosen;try{chosen=await join824(files);}catch{status.textContent='Выберите один файл или все части одной копии.';return;}
+        if(await sameBackup825(body,chosen))verified();
+        else status.textContent='Файл отличается от созданной копии. Выберите другой файл или повторите сохранение.';
+      });
+    };
+    const close=add('Закрыть',finish);close.dataset.no='';
+    status.textContent=window.KChatSave||picker||folder?'Выберите место сохранения. После записи K-Chat проверит файл.':
+      'Здесь нет системного выбора папки. '+(share?'В меню «Поделиться» выберите приложение для файлов. ':'')+'После скачивания выберите файл для проверки.';
+    overlay.onclick=e=>{if(e.target===overlay&&!busy)finish();};
+    document.body.append(overlay);
+  });
 }
 async function importAllData(e){
   if(K.copy819)return;
@@ -21314,6 +21385,7 @@ kcInit();
     if(top){
       switch(top.id){
         case 'restore820':return true;
+        case 'saveBackup825':top.querySelector('[data-no]')?.click();break;
         case 'mediaViewer':top.querySelector('[data-a="close"]')?.click();break;
         case 'vidLightbox':window.closeVideoLightbox();break;
         case 'lightboxOverlay':window.closeLightbox();break;
