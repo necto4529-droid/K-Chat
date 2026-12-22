@@ -2829,3 +2829,5 @@ body.power-save .vc-track i{transition:none}
 
 #keyAlert{border:0;color:var(--warn);cursor:pointer;width:100%}
 html.median-android #scr-chat.key-changed{padding-top:0}
+dialog#vaultLock{width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;color:var(--text)}
+dialog#vaultLock::backdrop{background:var(--bg)}
