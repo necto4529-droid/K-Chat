@@ -1,17 +1,17 @@
 ﻿/* ================================================================
-   K-Chat Service Worker — v175
+   K-Chat Service Worker — v176
    Навигация получает свежий HTML с резервной копией для офлайн-запуска.
    Код запрашиваем из сети с резервной копией для офлайна.
    ================================================================ */
 
-const CACHE_NAME = 'kchat-v175';
+const CACHE_NAME = 'kchat-v176';
 
 const STATIC_ASSETS = [
   './',
-  './index.html','./backup.html','./js/backup.js?v=8.0.26',
+  './index.html',
   './manifest.json',
-  './css/style.css','./css/style.css?v=8.0.26',
-  './js/script.js','./js/script.js?v=8.0.26',
+  './css/style.css','./css/style.css?v=8.0.27',
+  './js/script.js','./js/script.js?v=8.0.27',
   './js/crop.js?v=8.0.0','./js/storage.js?v=8.0.0',
   './js/signal/protocol.js?v=8.0.20','./js/signal/signal_wasm.js?v=8.0.0','./js/signal/signal_wasm_bg.wasm?v=8.0.0',
   './js/argon/argon2-bundled.min.js?v=1.18.0',
@@ -93,7 +93,6 @@ self.addEventListener('fetch', event => {
       const res = await networkFirst(cache, req, 1500);
       // Для навигации при полном офлайне отдаём index.html.
       if ((!res || res.status >= 500) && req.mode === 'navigate') {
-        if(url.pathname.endsWith('/backup.html'))return (await cache.match('./backup.html'))||res;
         return (await cache.match('./index.html')) || (await cache.match('./')) || res;
       }
       return res;
