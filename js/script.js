@@ -527,7 +527,7 @@ async function copyToClipboard(text){try{if(navigator.clipboard?.writeText){awai
 var _vaultDEK=null,_vaultMeta=null,_vaultFailOpen=false;
 var _vaultResolve=null;
 var _vaultReady=new Promise(function(r){_vaultResolve=r;});
-const _SLS_PREFIXES=['k7.privacy805.', 'k7.scope805.','bc_fcm_token_v1','k7.thumbs73','bc_pm_cache_v1','k7.receipts.','k7.lastHidden.','k7.draft.', 'k7.position.', 'k7.folders', 'k7.status.', 'bc_outbox_v2','bc_pinned_','bc_chats'];
+const _SLS_PREFIXES=['k7.privacy805.', 'k7.scope805.','bc_fcm_token_v1','k7.thumbs73','bc_pm_cache_v1','k7.receipts.','k7.lastHidden.','k7.draft.', 'k7.position.', 'k7.keyAlert.', 'k7.folders', 'k7.status.', 'bc_outbox_v2','bc_pinned_','bc_chats'];
 const _slsMem=new Map(),_slsChain=new Map();
 var _slsLoaded=false;
 const _slsIs=k=>typeof k==='string'&&_SLS_PREFIXES.some(p=>k===p||k.startsWith(p));
@@ -2026,7 +2026,7 @@ async function kcObservePin(p,pin,pub){
     kcKeyNotice(p);return false;
   }
   if(pin.paused)await kcWritePin(p,pin,{...pin,paused:false});
-  kcHolds.delete(p);
+  kcHolds.delete(p);paintKey(p);
   kcChecks.set(p,{pub,socket:ws,time:Date.now()});return true;
 }
 function kcResumeQueue(p){
@@ -2074,7 +2074,44 @@ function kcDeferTrust(item){
   _outboxPatch(item.msgId,{awaitTrust:true,nextTry:Date.now()+20000});
 }
 const kcKeyJobs=new Map(),kcWarnings=new Map();
+const keyChanges=new Set();
+function paintKey(p){
+  if(p!==activePid)return;
+  const visible=kcHolds.has(p)||keyChanges.has(p)||lsGet('k7.keyAlert.'+p,false);
+  $('keyAlert').classList.toggle('visible',visible);
+  $('scr-chat').classList.toggle('key-changed',visible);
+}
+function keySessionChanged(p,on){
+  if(on){keyChanges.add(p);if(!lsGet('k7.keyAlert.'+p,false))lsSet('k7.keyAlert.'+p,true);}
+  else{keyChanges.delete(p);if(lsGet('k7.keyAlert.'+p,false))lsDel('k7.keyAlert.'+p);}
+  paintKey(p);
+}
+async function refreshKey(p){
+  if(!p||p===MY_ID||p.startsWith('group:'))return;
+  const pin=await kcPin(p);
+  if(p!==activePid)return;
+  if(pin?.paused)kcHolds.add(p);
+  paintKey(p);
+}
+async function watchKey(){
+  const p=activePid;
+  if(!p||p===MY_ID||p.startsWith('group:')||!wsUp||!kcVisible(p)||isContactBlocked(p)||denied810(p,'inbox'))return;
+  const pin=await kcPin(p);
+  if(!pin||p!==activePid)return;
+  const live=await _requestPublicKey(p);
+  if(!live?.publicKey||activePid!==p||(await kcPin(p))?.rev!==pin.rev)return;
+  if(!await kcObservePin(p,pin,live.publicKey))return;
+  await checkSessionKey(p,pin);
+}
+async function checkSessionKey(p,pin){
+  if(pin?.pq&&p===activePid&&pqSocket&&ws===pqSocket){
+    const peer=await pqRPC('lookup',{target:p});
+    if(peer.identity&&activePid===p&&(await kcPin(p))?.rev===pin.rev)keySessionChanged(p,peer.identity!==pin.pq);
+  }
+}
 function kcKeyNotice(p){
+  paintKey(p);
+  if(p===activePid)return;
   if(Date.now()-(kcWarnings.get(p)||0)<15000)return;
   kcWarnings.set(p,Date.now());
   toast('Ключ собеседника изменился. Сверьте код безопасности в профиле.','warn');
@@ -2108,6 +2145,7 @@ async function kcWarmSession(pid){
       catch{wsAudit('pin_restore_failed');pin=await kcPin(pid);}
     }
     if(pin&&peer?.publicKey&&!await kcObservePin(pid,pin,peer.publicKey))return;
+    if(peer?.publicKey)checkSessionKey(pid,pin).catch(()=>{});
   }
   if(keyCache[pid]){await kcDirect.start(pid);kcResumeQueue(pid);}
 }
@@ -2147,10 +2185,12 @@ async function pqGuard(p,id,receiving=false){
     const checked=recentIdentities.get(p);
     if(!checked||checked.id!==id||checked.ws!==ws||Date.now()-checked.time>60000){
       const response=await pqRPC('lookup',{target:p});
+      if(response.identity&&response.identity!==id)keySessionChanged(p,true);
       if(response.identity!==id)kcWaitKey(p,'Отправка остановлена. Проверьте новый код безопасности.');
       recentIdentities.set(p,{id,ws,time:Date.now()});
     }
   }
+  if(pin?.pq&&pin.pq!==id)keySessionChanged(p,true);
   if(pin?.pq&&pin.pq!==id)kcWaitKey(p,'Изменился ключ сеанса. Сверьте код безопасности.');
   if(!receiving&&pin?.strict&&pin.pq!==id)kcWaitKey(p,'Сверьте новый код безопасности в профиле для строгого режима.');
 }
@@ -5883,6 +5923,15 @@ function _throttle(fn, ms){
 
 function _onMessagesScroll(){
   if(K.nativePlace?.token===_openingToken||K.fixPlace?.token===_openingToken)return;
+  if(kcNativeView()&&!K.positionFrame&&opt('position')&&performance.now()-(K.savedAt||0)>140){
+    const opened=_openingToken;
+    K.positionFrame=requestAnimationFrame(()=>{
+      K.positionFrame=0;
+      if(opened===_openingToken&&kcVisible(activePid)){
+        K.savedAt=performance.now();kcRemember();
+      }
+    });
+  }
   kcScroll();
   const area=$('messagesArea');
   if(!area)return;
@@ -9551,7 +9600,7 @@ window.openChatById=async function(pid){
   _sendActiveChatState();
   const token=++_openingToken;
   gallery816.reset();closeFab();resetMsgSearch();exitSelectionMode();clearMediaPreview();
-  activePid=pid;stopPeerActivity();_sendPresenceSubscriptions();contactBar804(pid);check810(pid);
+  activePid=pid;paintKey(pid);refreshKey(pid).catch(()=>{});stopPeerActivity();_sendPresenceSubscriptions();contactBar804(pid);check810(pid);
   cancelEdit();cancelReply();kcRestoreDraft(pid);kcWallpaper(pid);
   const chat=(await loadChats()).find(c=>c.peerId===pid)||{};
   if(token!==_openingToken)return;
@@ -12510,7 +12559,7 @@ function _buildRowBase(m,silent=false){
     }
 
   }else if(m.file?.data||m.file?.blobId){
-    if(m.file.type.startsWith('audio/')){
+    if(/^audio\//i.test(m.file.type||'')||/\.(mp3|m4a|aac|ogg|opus|wav|flac)$/i.test(m.file.name||'')){
       // Аудио: плеер без пузыря — сам плеер IS the message
       bubble.style.cssText='padding:0;background:transparent;border:none;box-shadow:none;overflow:visible;';
       bubble.appendChild(buildAudioPlayer(m.file, isSent, mkMeta(m, isSent)));
@@ -13103,7 +13152,7 @@ async function loadChatHistory(pid,reset=false){
       area.appendChild(frag);
       renderedCount=total;
       if(_historyOldestTime===null&&items.length)_historyOldestTime=items[0].first;
-      if(wasBot)area.scrollTop=area.scrollHeight;
+      if(wasBot&&!K.stopAnchor&&!K.nativePlace)area.scrollTop=area.scrollHeight;
     }
   }
   updateScrollBtn();syncDeliveredStatuses();
@@ -13184,8 +13233,12 @@ function appendOrReloadMsg(pid,m){
   // Не вставляем более старое сообщение после нового — перестраиваем DOM
   // из уже отсортированной истории IndexedDB.
   if(rows.length&&newTs<lastTs){
+    const token=_openingToken,keep=!wasBot&&opt('position');
+    if(keep)kcRemember();
     loadChatHistory(pid,true).then(()=>{
-      if(activePid===pid&&wasBot)area.scrollTop=area.scrollHeight;
+      if(activePid!==pid||token!==_openingToken)return;
+      if(keep)return kcRestore(pid,{});
+      if(wasBot)area.scrollTop=area.scrollHeight;
     }).catch(()=>{});
     return;
   }
@@ -15186,6 +15239,7 @@ let currentVoiceReset=null; // функция сброса волны текущ
 // Структура: [Play] [название / полоса / таймер+мета]
 // ══════════════════════════════════════════════════════
 function buildAudioPlayer(file, isSent, metaEl){
+  const trackPid=GP.nextPid||activePid;
   const wrap = document.createElement('div');
   wrap.className = 'audio-bubble';
 
@@ -15267,7 +15321,8 @@ function buildAudioPlayer(file, isSent, metaEl){
   }
   function _initAudioWithSrc(src){
     if(audio) return;
-    audio = new Audio(src);
+    audio = musicPort?new DeviceTrack(src,{key:file.blobId||file.name,pid:trackPid,title:file.name||'Музыка'}):new Audio(src);
+    audio.addEventListener('error',()=>toast('Не удалось воспроизвести файл','err'));
     audio.addEventListener('loadedmetadata', () => {
       duration = (audio.duration && isFinite(audio.duration)) ? audio.duration : 0;
       timer.textContent = `0:00 / ${fmtT(duration)}`;
@@ -15299,23 +15354,32 @@ function buildAudioPlayer(file, isSent, metaEl){
     }
   }
 
-  btn.addEventListener('click', e => {
+  let preparing=false;
+  btn.addEventListener('click',async e=>{
     e.stopPropagation();
-    if(currentAudio && currentAudio !== audio && !currentAudio.paused)
-      currentAudio.pause();
-    initAudio();
-    if(isPlaying){
-      audio.pause();
-    } else {
-      audio.play().then(() => {
+    if(preparing)return;
+    preparing=true;
+    try{
+      await initAudio();
+      if(!audio)throw Error('missing');
+      if(!audio._kcUi){
+        audio._kcUi=true;
+        audio.addEventListener('play',()=>{
         isPlaying = true;
         btn.innerHTML = '<svg class=\"lucide-icon lucide\" xmlns=\"http://www.w3.org/2000/svg\" width=\"1em\" height=\"1em\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <rect x=\"14\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\" /> <rect x=\"5\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\" /> </svg>';
         btn.classList.add('playing');
         currentAudio = audio;
         cancelAnimationFrame(rafId);
         updateUI();
-      }).catch(console.error);
-    }
+        });
+      }
+      if(!audio.paused)audio.pause();
+      else{
+        if(currentAudio&&currentAudio!==audio&&!currentAudio.paused)currentAudio.pause();
+        await audio.play();
+      }
+    }catch{toast('Не удалось открыть аудио','err');}
+    finally{preparing=false;}
   });
 
   // Seek: клик, drag, touch
@@ -17820,28 +17884,142 @@ async function pmEnsureBlob(owner,t,onProg){
   try{return await job;}finally{_pmDl.delete(key);}
 }
 // ── ПЛЕЕР ──
-const PM={audio:new Audio(),owner:null,tracks:[],idx:-1,loading:false,prog:0,url:null,token:0,err:false};
+// Один Android MediaPlayer для музыки. Передаём только выбранный локальный Blob.
+const musicPort=window.KChatMusic;
+let musicOwner=null;
+class DeviceTrack extends EventTarget {
+  constructor(src='',meta=null){
+    super();
+    this._gp=meta;this.url=src;this.paused=true;this.rate=1;
+    this.duration=0;this.pos=0;this.tagName='AUDIO';this.buffered={length:0};
+  }
+  emit(type){
+    const e=new Event(type);this.dispatchEvent(e);this['on'+type]?.(e);
+  }
+  get src(){return this.url;}
+  set src(value){
+    if(value&&musicOwner===this){this.pause();this.detach();}
+    else this.release();
+    this.url=value;this.pos=this.duration=this.clock=0;
+  }
+  removeAttribute(attr){if(attr==='src')this.src='';}
+  load(){}
+  get playbackRate(){return this.rate;}
+  set playbackRate(v){this.rate=v;this.send('rate',{value:v});}
+  get currentTime(){
+    const elapsed=this.clock&&!this.paused?(performance.now()-this.clock)*this.rate/1000:0;
+    return Math.min(this.duration||Infinity,this.pos+elapsed);
+  }
+  set currentTime(v){
+    if(!Number.isFinite(v))return;
+    this.pos=Math.max(0,v);this.clock=0;
+    this.send('seek',{value:Math.round(this.pos*1000)});this.emit('timeupdate');
+  }
+  send(op,data={}){
+    if(musicOwner===this&&this.id)musicPort.postMessage(JSON.stringify({id:this.id,op,...data}));
+  }
+  async part(id,op,data){
+    if(this.id!==id)return false;
+    return new Promise((ok,no)=>{
+      const timer=setTimeout(()=>no(Error('music timeout')),30000);
+      this.ack=()=>{clearTimeout(timer);ok(this.id===id);};
+      this.send(op,data);
+    });
+  }
+  async transfer(id){
+    if(!/^(blob:|data:)/i.test(this.url))throw Error('source');
+    const blob=await (await fetch(this.url)).blob();
+    if(this.id!==id)return;
+    if(!blob.size||blob.size>536870912)throw Error('size');
+    const track=this===PM.audio?pmCur():null;
+    const title=track?.title||this._gp?.title||'Музыка';
+    if(!await this.part(id,'begin',{size:blob.size,title:String(title).slice(0,140),artist:String(track?.artist||'K-Chat').slice(0,140)}))return;
+    for(let i=0;i<blob.size;i+=196608){
+      const data=payloadToB64(await blob.slice(i,i+196608).arrayBuffer());
+      if(!await this.part(id,'part',{data}))return;
+    }
+    if(this.id!==id)return;
+    if(this.pos)this.send('seek',{value:Math.round(this.pos*1000)});
+    this.send('rate',{value:this.rate});
+    this.send(this.paused?'pause':'play');
+    this.send('finish');
+  }
+  async play(){
+    if(!this.url)throw Error('missing audio');
+    if(this===PM.audio&&CALL&&opt('pauseMusic'))return;
+    beforeMediaPlay.call(this);
+    if(musicOwner&&musicOwner!==this)musicOwner.detach();
+    musicOwner=this;
+    if(!this.id){
+      const id=this.id=uid().replace(/[^a-zA-Z0-9_-]/g,'').slice(-48);
+      this.transfer(id).catch(()=>{if(this.id===id)this.fail();});
+    }else this.send('play');
+    this.setPlaying(true);
+  }
+  setPlaying(on){
+    if(this.paused===!on)return;
+    if(!on){this.pos=this.currentTime;this.clock=0;}
+    this.paused=!on;this.emit(on?'play':'pause');
+  }
+  pause(){this.send('pause');this.setPlaying(false);}
+  detach(){
+    this.id=null;this.ack?.();this.ack=null;
+    if(musicOwner===this)musicOwner=null;
+    this.setPlaying(false);
+  }
+  release(){this.send('stop');this.detach();}
+  fail(){this.release();this.emit('error');}
+  receive(m){
+    if(m.event==='ack'){this.ack?.();return;}
+    if(m.event==='error'){this.fail();return;}
+    if(m.event==='loading')return;
+    if(m.event==='idle'){this.detach();return;}
+    if(m.event==='stop'){gpAct('stop');return;}
+    if(m.event==='next'||m.event==='prev'){
+      if(this===PM.audio)gpAct(m.event);
+      else if(m.event==='prev'&&this.currentTime>3)this.currentTime=0;
+      else _gpAutoNext(this,m.event==='prev'?-1:1,true).catch(()=>{});
+      return;
+    }
+    if(m.duration>0&&this.duration!==m.duration/1000){
+      this.duration=m.duration/1000;this.emit('loadedmetadata');
+    }
+    this.pos=m.pos/1000;this.clock=m.playing?performance.now():0;
+    if(m.playing&&CALL&&opt('pauseMusic')){this.pause();return;}
+    this.setPlaying(m.playing);this.emit('timeupdate');
+    if(m.event==='ended'){this.currentTime=0;this.emit('ended');}
+  }
+}
+if(musicPort)musicPort.onmessage=e=>{
+  const m=JSON.parse(e.data);
+  if(musicOwner&&m.id===musicOwner.id)musicOwner.receive(m);
+};
+const PM={audio:musicPort?new DeviceTrack():new Audio(),owner:null,tracks:[],idx:-1,loading:false,prog:0,url:null,token:0,err:false};
 PM.audio.preload='auto';
 const _pmOrigPlay=HTMLMediaElement.prototype.play;
 // Голосовое, кружок или видео запускаются — музыка уступает.
 HTMLMediaElement.prototype.play=function(){
+  if(!this.muted&&musicOwner&&this.tagName==='AUDIO'&&(this._gp||GP.pending))musicOwner.release();
+  beforeMediaPlay.call(this);
+  return _pmOrigPlay.apply(this,arguments);
+};
+function beforeMediaPlay(){
   if(!this.muted){
     if(this!==PM.audio&&!PM.audio.paused&&(!CALL||this!==CALL.out||opt('pauseMusic')))PM.audio.pause();
     if(GP.a&&GP.a!==this&&!GP.a.paused)GP.a.pause();
     if(this===PM.audio){GP.a=null;GP.key=null;}
     else if(this.tagName==='AUDIO'&&(this._gp||GP.pending)){
       this._gp=this._gp||GP.pending;GP.pending=null;GP.a=this;GP.key=this._gp.key;this.playbackRate=GP.rate;
-      try{
+      if(!(this instanceof DeviceTrack))try{
         const ms=navigator.mediaSession,a=this;
         ms.metadata=new MediaMetadata({title:a._gp.title||'Голосовое',album:'K-Chat'});
         ms.setActionHandler('play',()=>a.play());ms.setActionHandler('pause',()=>a.pause());
         ms.setActionHandler('previoustrack',null);ms.setActionHandler('nexttrack',null);
       }catch(e){}
-      if(!this._gpBound){this._gpBound=true;this.addEventListener('ended',()=>_gpAutoNext(this));for(const ev of ['play','pause','ended','timeupdate'])this.addEventListener(ev,()=>gpUpdate());}
+      if(!this._gpBound){this._gpBound=true;this.addEventListener('ended',()=>_gpAutoNext(this,1,this instanceof DeviceTrack).catch(()=>{}));for(const ev of ['play','pause','ended','timeupdate'])this.addEventListener(ev,()=>gpUpdate());}
     }
   }
-  return _pmOrigPlay.apply(this,arguments);
-};
+}
 PM.audio.addEventListener('play',()=>pmRefreshUI(true));
 PM.audio.addEventListener('play',()=>{if(CALL&&opt('pauseMusic'))PM.audio.pause();});
 PM.audio.addEventListener('pause',()=>pmRefreshUI(true));
@@ -17938,6 +18116,7 @@ function pmStop(){
   pmRefreshUI(true);
 }
 function _pmMediaSession(){
+  if(musicPort)return;
   try{
     if(!('mediaSession' in navigator)||!window.MediaMetadata)return;
     const t=pmCur();if(!t)return;
@@ -18144,7 +18323,7 @@ function gpAct(act){
   else if(act==='prev')a.currentTime=Math.max(0,a.currentTime-10);
   else if(act==='next'){if(isFinite(a.duration))a.currentTime=Math.min(a.duration,a.currentTime+10);}
   else if(act==='rate'){GP.rate=GP.rate===1?1.5:GP.rate===1.5?2:1;a.playbackRate=GP.rate;}
-  else if(act==='stop'){a.pause();GP.a=null;GP.key=null;}
+  else if(act==='stop'){a.pause();a.release?.();GP.a=null;GP.key=null;}
   else if(act==='open'&&a._gp.pid)openChatById(a._gp.pid);
   gpUpdate();
 }
@@ -18161,12 +18340,13 @@ function gpUpdate(){
   }
 }
 function _pmFloatUpdate(){gpUpdate();}
-async function _gpAutoNext(a){
+async function _gpAutoNext(a,step=1,musicOnly=false){
   if(GP.a!==a)return;
   const {pid,key}=a._gp,list=await kcSelected(pid,m=>m.audio);
   const keyOf=m=>m.voice?m.id:(m.file&&/^audio\/|\.(mp3|m4a|aac|ogg|opus|wav|flac)$/i.test((m.file.type||'')+'|'+m.file.name)||/^audio\//.test(m.file?.type||''))?(m.file.blobId||m.file.name):null;
   const i=list.findIndex(m=>keyOf(m)===key);if(i<0)return;
-  const n=list.slice(i+1).find(m=>keyOf(m)&&(m.voice?(m.voice.blobId||m.voice.data):(m.file.blobId||m.file.data)));if(!n)return;
+  if(GP.a!==a)return;
+  const n=(step>0?list.slice(i+1):list.slice(0,i).reverse()).find(m=>(!musicOnly||!m.voice)&&keyOf(m)&&(m.voice?(m.voice.blobId||m.voice.data):(m.file.blobId||m.file.data)));if(!n)return;
   const k=keyOf(n);let el=_gpNodes.get(k);
   if(!el){
     GP.nextPid=pid;const sent=n.type==='sent';
@@ -18175,7 +18355,7 @@ async function _gpAutoNext(a){
   }
   const btn=el.querySelector('button');if(!btn)return;
   btn.click();
-  setTimeout(()=>{if(GP.key!==k)btn.click();},600);
+  setTimeout(()=>{if(GP.a===a&&GP.key!==k&&!musicPort)btn.click();},600);
 }
 // Пузырь играющего сообщения переиспользуется после перерисовки чата.
 function _gpNode(key,title,build){
@@ -18507,6 +18687,7 @@ async function openSafetyCode(pid){
     }
     const changed=!!((pinned&&pub!==pinned.pub)||(pqPeer&&(pinned?.pq||previousPQ)&&(pinned?.pq||previousPQ)!==pqPeer));
     if(live&&pinned)await kcObservePin(pid,pinned,live);
+    if(pqPeer||(!changed&&live&&!pinned?.pq))keySessionChanged(pid,!!(pqPeer&&(pinned?.pq||previousPQ)&&(pinned?.pq||previousPQ)!==pqPeer));
     const checked=await kcPin(pid);
     if(checked?.pub!==pinned?.pub){
       toast('Данные чата обновились. Откройте код ещё раз.','warn');return;
@@ -18566,6 +18747,7 @@ async function openSafetyCode(pid){
         kcHolds.delete(pid);
       }else await kcInstallPeer(pid,identity,pub,true,checked,pqPeer);
       kcDirect.start(pid).catch(()=>{});kcResumeQueue(pid);updateSendBtn();_outboxDrainSoon();
+      keySessionChanged(pid,false);
       toast('Код безопасности подтверждён');
     }
   }catch{toast('Не удалось проверить код. Откройте его ещё раз.','warn');}
@@ -18619,7 +18801,7 @@ function kcNativeView(){
 function kcNativeSave(){
   if(!kcNativeView()||!activePid||currentScreen!=='scr-chat'||K.opened!==activePid||K.transition||!opt('position'))return;
   if(K.nativePlace?.token===_openingToken)return;
-  kcRemember();
+  clearTimeout(K.scrollTimer);kcRemember();
   K.nativePlace={pid:activePid,token:_openingToken,pos:lsGet('k7.position.'+activePid,null)};
 }
 function kcNativeReturn(){
@@ -18628,7 +18810,11 @@ function kcNativeReturn(){
   K.nativePlace=null;
   if(snap.token!==_openingToken||snap.pid!==activePid||K.transition||!opt('position'))return;
   const id=snap.pos?.id;
-  if(!id)return;
+  if(!id){
+    const area=$('messagesArea');
+    if(!K.after&&!K.unreadAnchor&&area.lastElementChild)area.scrollTop=area.scrollHeight;
+    return;
+  }
   const row=kcRow(id);
   if(row)kcAlign(snap.pid,row,snap.pos.offset||0,snap.token);
   else kcRestore(snap.pid,{}).catch(storageWarning);
@@ -18640,7 +18826,9 @@ function kcRemember(){
   if(!opt('position')||K.jump?.token===_openingToken||K.nativePlace?.token===_openingToken)return;
   if(K.fixPlace?.token===_openingToken&&K.fixPlace.saved)return;
   const area=$('messagesArea'),key='k7.position.'+pid;
-  if(!area.clientHeight||!area.clientWidth||!area.isConnected)return;
+  if(!area.clientHeight||!area.clientWidth||!area.isConnected||!area.children.length||currentScreen!=='scr-chat')return;
+  // A hidden WebView can report a collapsed layout before Android delivers onPause.
+  if(document.hidden&&kcNativeView()&&lsGet(key,null))return;
   if(!K.after&&area.scrollHeight-area.scrollTop-area.clientHeight<=8){
     if(lsGet(key,null))lsDel(key);
     return;
@@ -18650,7 +18838,7 @@ function kcRemember(){
   const i=rows.findIndex(r=>{const b=r.getBoundingClientRect();return b.height&&b.bottom>frame.top+1&&b.top<frame.bottom;});
   if(i<0)return;
   const row=rows[i],offset=row.getBoundingClientRect().top-frame.top;
-  const pos={id:row.dataset.msgid,offset,time:Number(row.dataset.msgtime)||0,next:rows[i+1]?.dataset.msgid,prev:rows[i-1]?.dataset.msgid};
+  const pos={id:row.dataset.msgid||row.dataset.msgids?.split(',')[0],offset,time:Number(row.dataset.msgtime)||0,next:rows[i+1]?.dataset.msgid,prev:rows[i-1]?.dataset.msgid};
   const old=lsGet(key,null);
   if(old?.id!==pos.id||Math.abs(old.offset-offset)>.5||old.next!==pos.next||old.prev!==pos.prev)lsSet(key,pos);
 }
@@ -18861,7 +19049,17 @@ async function kcRestore(pid,chat){
   if(pid!==activePid||token!==_openingToken)return;
   K.unreadAnchor=first?{pid,first}:null;
   if(first&&kcRow(first))kcDivider(kcRow(first));
-  if(row)kcAlign(pid,row,offset,token);
+  if(row){
+    // Layout of an offscreen chat and the IME is deferred in WebView.
+    if(kcNativeView()&&!document.hidden)await Promise.race([
+      new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok()))),
+      new Promise(ok=>setTimeout(ok,120))
+    ]);
+    if(token!==_openingToken||pid!==activePid)return;
+    kcAlign(pid,row,offset,token);
+  }else if(!K.after){
+    const area=$('messagesArea');area.scrollTop=area.scrollHeight;
+  }
   if(K.after)$('scrollDownBtn').classList.add('visible');
 }
 
@@ -19574,7 +19772,7 @@ function kcDue(force){
   }).catch(storageWarning);
 }
 async function kcForget(pid){
-  lsDel('k7.draft.'+pid);lsDel('k7.position.'+pid);
+  lsDel('k7.draft.'+pid);lsDel('k7.position.'+pid);keySessionChanged(pid,false);
   if(K.draftPid===pid)K.draftPid='';
   await kcSerialize(()=>kcSetSchedule(K.scheduled.filter(j=>j.pid!==pid)));
   await _metaPut('k7.wall.'+pid,null);
@@ -20544,6 +20742,17 @@ function kcCalls(){
 }
 
 function kcInit(){
+  $('keyAlert').onclick=()=>{if(activePid)openSafetyCode(activePid);};
+  setInterval(()=>watchKey().catch(()=>{}),45000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)watchKey().catch(()=>{});});
+  if(window.KChatLife){
+    K.nativeBridge=true;
+    window.KChatLife.onmessage=e=>{
+      if(e.data==='save')kcNativeSave();
+      if(e.data==='restore')kcNativeReturn();
+    };
+    window.KChatLife.postMessage('ready');
+  }
   kcArchiveInit();kcWatchChatCover();
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(kcFitPresence).observe($('peerStatus'));
   else window.addEventListener('resize',kcFitPresence);
