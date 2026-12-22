@@ -2826,6 +2826,7 @@ function kcSendQueue(packet,priority){
 }
 const kcInFlight=new Map();
 async function kcInbound(d){
+  if(d.type==='backup826-result'){wait826.get(d.ticket)?.(d);return;}
   if(!d.eventId)return onWS(d);
   if(kcInFlight.has(d.eventId))return kcInFlight.get(d.eventId);
   const task=onWS(d);kcInFlight.set(d.eventId,task);
@@ -8225,12 +8226,49 @@ async function writeBackup825(body,handle){
   catch(e){try{await writer.abort();}catch{}throw e;}
   return sameBackup825(body,await handle.getFile());
 }
+const wait826=new Map();
+function request826(socket,params){
+  return new Promise((ok,no)=>{
+    if(!wsUp||ws!==socket||socket.readyState!==WebSocket.OPEN)return no(Error('offline'));
+    const ticket=uid();
+    const end=()=>{clearTimeout(timer);wait826.delete(ticket);socket.removeEventListener('close',lost);};
+    const lost=()=>{end();no(Error('offline'));};
+    const timer=setTimeout(lost,45000);
+    socket.addEventListener('close',lost,{once:true});
+    wait826.set(ticket,msg=>{end();if(msg.error)no(Error(msg.error));else ok(msg);});
+    try{socket.send(encodeMessage({type:'backup826',ticket,...params}));}catch{lost();}
+  });
+}
+async function prepare826(body,progress,signal){
+  const socket=ws;
+  if(!socket||!wsUp||socket._kcWaiting)throw Error('offline');
+  const raw=crypto.getRandomValues(new Uint8Array(32));
+  const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt']);
+  const secret=Array.from(raw,v=>v.toString(16).padStart(2,'0')).join('');raw.fill(0);
+  const size=body.size,step=512*1024;
+  const {token}=await request826(socket,{op:'start',size});
+  if(!/^[a-f0-9]{64}$/.test(token))throw Error('invalid');
+  try{
+    for(let offset=0;offset<size;offset+=step){
+      if(signal?.aborted)throw Error('cancel');
+      const start=Date.now();
+      const chunk=await body.slice(offset,offset+step).arrayBuffer();
+      const box=await encData(chunk,key,ENC.encode('KChat/export/826/'+token+'/'+size+'/'+offset));
+      const reply=await request826(socket,{op:'chunk',token,offset,data:arrayBufferToBase64(box)});
+      if(reply.offset!==offset+chunk.byteLength||reply.ready!==(reply.offset===size))throw Error('invalid');
+      if(signal?.aborted)throw Error('cancel');
+      progress(reply.offset,size);
+      if(!reply.ready&&Date.now()-start<85)await new Promise(r=>setTimeout(r,85-(Date.now()-start)));
+    }
+    const url=new URL('./backup.html',location.href);
+    url.hash=[token,secret,size,body.partial824?'partial':'archive'].join('.');
+    return {link:url.href,expires:Date.now()+600000,token};
+  }catch(e){request826(socket,{op:'cancel',token}).catch(()=>{});throw e;}
+}
 async function saveBackup825(body,name){
-  const bridge=window.median?.share||window.gonative?.share||(!window.KChatSave&&IS_MEDIAN?(await waitForMedianBridge())?.share:null);
+  const inMedian=!window.KChatSave&&!!(IS_MEDIAN||window.median?.window||window.gonative?.window||window.median?.share||window.gonative?.share);
   const picker=typeof window.showSaveFilePicker==='function',folder=typeof window.showDirectoryPicker==='function';
-  const median=typeof bridge?.downloadFile==='function';
-  const multi=body.size>=32*1024*1024,count=Math.ceil(body.size/slice824),group=crypto.getRandomValues(new Uint8Array(16));
-  let index=0,share=null;
+  let share=null;
   try{
     const files=[new File([body],name,{type:'application/octet-stream'})];
     if(navigator.share&&navigator.canShare?.({files}))share={files};
@@ -8262,6 +8300,50 @@ async function saveBackup825(body,name){
       const b=kcEl('button',controls.childElementCount?'btn btn-ghost':'btn',label);b.type='button';
       b.onclick=()=>run(fn);controls.append(b);return b;
     }
+    if(inMedian){
+      let ready=null;
+      const intro='Передать копию во внешний браузер через сервер K-Chat? Файл дополнительно шифруется на телефоне. Ссылка действует 10 минут после загрузки. Не пересылайте её.';
+      const note='Если браузер не открылся, скопируйте ссылку и вставьте её в адресную строку Chrome. Ссылка одноразовая. Никому не передавайте её.';
+      const usable=()=>ready&&ready.expires>Date.now();
+      const launch=async()=>{
+        status.textContent=note;
+        const api=window.median?.window||window.gonative?.window;
+        if(api?.open){
+          try{Promise.resolve(api.open(ready.link,'external')).catch(()=>{});return;}catch{}
+        }
+        status.textContent='Скопируйте временную ссылку и откройте её в отдельном браузере.';
+      };
+      const send=add('Передать и открыть в браузере',async()=>{
+        if(usable())return launch();
+        status.textContent='Подготовка передачи… Оставьте Median открытым.';
+        const controller=new AbortController();
+        const stop=kcEl('button','btn btn-ghost','Отменить передачу');stop.type='button';
+        stop.onclick=()=>{controller.abort();stop.disabled=true;status.textContent='Отменяем передачу…';};
+        panel.append(stop);
+        try{
+          ready=await prepare826(body,(done,total)=>{status.textContent='Передача в браузер · '+Math.floor(100*done/total)+' %. Оставьте Median открытым.';},controller.signal);
+        }catch(e){
+          status.textContent=controller.signal.aborted?'Передача отменена. Копия осталась на телефоне.':e.message==='limit'?'Сервер занят или достигнут лимит. Повторите позже.':'Передача прервана. Проверьте подключение и обновление сервера K-Chat. Копия осталась в этом окне.';
+          return;
+        }finally{stop.remove();}
+        send.textContent='Открыть в браузере ещё раз';copy.hidden=revoke.hidden=false;
+        await launch();
+      });
+      const copy=add('Скопировать временную ссылку',async()=>{
+        if(!usable()){status.textContent='Срок ссылки истёк. Повторите передачу.';return;}
+        try{await navigator.clipboard.writeText(ready.link);status.textContent='Вставьте ссылку в адресную строку Chrome. Не отправляйте её другим людям.';}
+        catch{
+          const field=kcEl('textarea','input');field.readOnly=true;field.value=ready.link;
+          status.textContent='Скопируйте ссылку вручную и откройте в браузере.';status.append(field);field.focus();field.select();
+        }
+      });
+      const revoke=add('Отозвать ссылку',async()=>{
+        if(usable())try{await request826(ws,{op:'cancel',token:ready.token});}
+        catch(e){if(e.message!=='expired'){status.textContent='Не удалось отозвать ссылку. Повторите при подключении к серверу.';return;}}
+        ready=null;copy.hidden=revoke.hidden=true;send.textContent='Передать и открыть в браузере';status.textContent=intro;
+      });
+      copy.hidden=revoke.hidden=true;status.textContent=intro;
+    }
     if(window.KChatSave)add('Скачать резервную копию',async()=>{
       overlay.style.visibility='hidden';
       let result;
@@ -8269,34 +8351,19 @@ async function saveBackup825(body,name){
       if(result==='verified')return verified();
       status.textContent=result==='cancel'?'Сохранение отменено. Выберите папку ещё раз.':result==='retry'?failed:unconfirmed;
     });
-    if(picker)add(window.KChatSave?'Выбрать файл':'Скачать резервную копию',async()=>{
+    if(!inMedian&&picker)add(window.KChatSave?'Выбрать файл':'Скачать резервную копию',async()=>{
       const h=await window.showSaveFilePicker({suggestedName:name,startIn:'downloads'});
       if(await writeBackup825(body,h))verified();else status.textContent=failed;
     });
-    if(folder)add('Выбрать папку',async()=>{
+    if(!inMedian&&folder)add('Выбрать папку',async()=>{
       const dir=await window.showDirectoryPicker({mode:'readwrite'});
       const unique=name.slice(0,-6)+'-'+uid().slice(-8)+'.kchat';
       const h=await dir.getFileHandle(unique,{create:true});
       if(await writeBackup825(body,h))verified();else status.textContent=failed;
     });
     if(share)add('Поделиться файлом',async()=>{await navigator.share(share);status.textContent=unconfirmed;});
-    if(median){
-      const label=()=>multi?'Открыть часть '+(index+1)+' из '+count:'Открыть через Median';
-      const part=add(label(),async()=>{
-        const volume=multi?volume824(body,group,index):body;
-        const filename=multi?name.slice(0,-6)+'-part-'+String(index+1).padStart(3,'0')+'.kchat':name;
-        const url=await toDataURI(volume);
-        let timer;
-        try{
-          const reply=await Promise.race([bridge.downloadFile({url,filename,open:true}),new Promise((_,no)=>{timer=setTimeout(()=>no(Error('timeout')),30000);})]);
-          if(reply===false||reply?.success===false||reply?.error)throw Error('download');
-        }finally{clearTimeout(timer);}
-        status.textContent=multi?'Сохраните '+filename+'. После последней части выберите все части вместе для проверки.':unconfirmed;
-        if(multi){index=(index+1)%count;part.textContent=label();}
-      });
-    }
-    add('Скачать через браузер',()=>{download823(body,name);status.textContent=unconfirmed;});
-    add('Проверить файл',()=>{file.click();status.textContent=unconfirmed;});
+    if(!inMedian)add('Скачать через браузер',()=>{download823(body,name);status.textContent=unconfirmed;});
+    if(!inMedian||share)add('Проверить файл',()=>{file.click();status.textContent=unconfirmed;});
     file.onchange=()=>{
       const files=Array.from(file.files||[]);file.value='';if(!files.length)return;
       run(async()=>{
@@ -8307,7 +8374,7 @@ async function saveBackup825(body,name){
       });
     };
     const close=add('Закрыть',finish);close.dataset.no='';
-    status.textContent=window.KChatSave||picker||folder?'Выберите место сохранения. После записи K-Chat проверит файл.':
+    if(!inMedian)status.textContent=window.KChatSave||picker||folder?'Выберите место сохранения. После записи K-Chat проверит файл.':
       'Здесь нет системного выбора папки. '+(share?'В меню «Поделиться» выберите приложение для файлов. ':'')+'После скачивания выберите файл для проверки.';
     overlay.onclick=e=>{if(e.target===overlay&&!busy)finish();};
     document.body.append(overlay);
