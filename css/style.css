@@ -49,7 +49,7 @@ html.median-android .screen{position:fixed;height:var(--app-height,100dvh);min-h
 html.median-android #scr-chat{
   padding-top:var(--chat-header-height,64px);
 }
-html.median-android #scr-chat:not(.key-changed)>.chat-header{
+html.median-android #scr-chat>.chat-header{
   position:absolute!important;top:0;left:0;right:0;
   width:100%;flex:none!important;transform:translateZ(0);
 }
@@ -2622,12 +2622,12 @@ body.kc-background * {animation-play-state:paused!important}
 body.power-save .vc-track i{transition:none}
 
 /* Use the same bar, buttons and profile rows as the rest of the chat. */
-#contactBar804[hidden],#profileContacts804[hidden]{display:none!important}
-#contactBar804{display:flex;align-items:center;flex:none;padding:0 14px;gap:10px;background:var(--bar);border-bottom:1px solid var(--hairline)}
-#contactBar804 .contact-act804{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;min-height:44px;background:none;border:0;color:var(--g);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
-#contactBar804 .settings-tog-icon{display:flex;align-items:center;justify-content:center}
-#contactBar804 .pinned-close svg{width:15px;height:15px}
-#contactBar804 .contact-act804:active{opacity:.65}
+:is(#contactBar804,#keyBar823)[hidden],#profileContacts804[hidden]{display:none!important}
+:is(#contactBar804,#keyBar823){display:flex;align-items:center;flex:none;padding:0 14px;gap:10px;background:var(--bar);border-bottom:1px solid var(--hairline)}
+:is(#contactBar804,#keyBar823) .contact-act804{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;min-height:44px;background:none;border:0;color:var(--g);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+:is(#contactBar804,#keyBar823) .settings-tog-icon{display:flex;align-items:center;justify-content:center}
+:is(#contactBar804,#keyBar823) .pinned-close svg{width:15px;height:15px}
+:is(#contactBar804,#keyBar823) .contact-act804:active{opacity:.65}
 #profileContacts804 .settings-tog-row{padding-inline:0}
 #profileContacts804 .settings-tog-icon,#profileContacts804 .settings-tog-title{color:var(--g)}
 #kPanel .autodel-options>.sec-dlg-text{margin:0;padding:0 14px 10px}
@@ -2827,7 +2827,6 @@ body.power-save .vc-track i{transition:none}
 @keyframes restoreWait820{from{transform:translateX(0)}to{transform:translateX(212%)}}
 @media(prefers-reduced-motion:reduce){#restore820 .waiting i{animation:none}}
 
-#keyAlert{border:0;color:var(--warn);cursor:pointer;width:100%}
-html.median-android #scr-chat.key-changed{padding-top:0}
+
 dialog#vaultLock{width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;color:var(--text)}
 dialog#vaultLock::backdrop{background:var(--bg)}
