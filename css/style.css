@@ -49,7 +49,7 @@ html.median-android .screen{position:fixed;height:var(--app-height,100dvh);min-h
 html.median-android #scr-chat{
   padding-top:var(--chat-header-height,64px);
 }
-html.median-android #scr-chat>.chat-header{
+html.median-android #scr-chat:not(.key-changed)>.chat-header{
   position:absolute!important;top:0;left:0;right:0;
   width:100%;flex:none!important;transform:translateZ(0);
 }
@@ -2826,3 +2826,6 @@ body.power-save .vc-track i{transition:none}
 #restore820 .waiting i{animation:restoreWait820 1.25s ease-in-out infinite alternate;transition:none}
 @keyframes restoreWait820{from{transform:translateX(0)}to{transform:translateX(212%)}}
 @media(prefers-reduced-motion:reduce){#restore820 .waiting i{animation:none}}
+
+#keyAlert{border:0;color:var(--warn);cursor:pointer;width:100%}
+html.median-android #scr-chat.key-changed{padding-top:0}
